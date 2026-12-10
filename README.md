@@ -89,7 +89,7 @@ build/agent-venv/bin/python agent/ci.py test --device "$DEVICE_UDID" --project "
 4. **导出可复现的失败证据**。合并截图、UI 树、日志、录屏、提交和设备状态，方便开发者或下一个 AI 会话复跑。
 5. **复用设备环境和测试数据**。保存已安装应用、权限、测试账号和本地夹具，每次从可重复的初始状态开始。
 
-## 尚未覆盖和需要外部验收的功能
+## 尚未覆盖的功能
 
 ### 仍需实现或扩展
 
@@ -106,15 +106,6 @@ build/agent-venv/bin/python agent/ci.py test --device "$DEVICE_UDID" --project "
 | HTTP 与 Webhook | 已有 HTTP 工具调用和设备连接／断开事件。与上游完整 HTTP 路由、命名 API 和桥接事件的兼容还需扩展。 |
 | Android 外观 | 已支持通用 Android 前框。按机型匹配机身尺寸、玻璃圆角、挖孔及侧键位置仍待补。 |
 
-### 已有入口，待在目标环境验收
-
-| 项目 | 完整验收条件 |
-| --- | --- |
-| 真机 Safari 与 Android USB | 模拟器端流程已跑通。真机 Safari 需要在线且授权的 iPhone、WebDriverAgent 签名和 Web 检查器。Android 输入需要已授权的 USB 真机。实体 Duo 的折叠行为也待验收。 |
-| 真机性能 | Android 应用帧、电池采样及录屏分析已在专用模拟器运行。Android USB 和 iOS 真机的 FPS、功耗以及设备支持范围需实机验证。 |
-| 三家付费云设备与发布 | BrowserStack、Sauce Labs、AWS Device Farm 已有设备入口。TestFlight 和 Google Play 已有上传入口。真实租用、签名与发布需要对应账号、权限和测试产物。 |
-| 跨平台开发工具链 | Android Gradle 完整设备测试链路、React Native／Expo 真机热重载、Maestro 真机、外网或 Tailscale 的实际接入，以及 Windows／Linux 主机均还有验收项。 |
-
 [逐功能实现与测试证据](docs/PARITY.md)
 
 ## 第三方组件与工具
@@ -129,7 +120,3 @@ build/agent-venv/bin/python agent/ci.py test --device "$DEVICE_UDID" --project "
 | [Appium](https://appium.io/) · [Maestro](https://maestro.dev/) · [FFmpeg](https://ffmpeg.org/) · [fastlane](https://fastlane.tools/) | 按需接入真机与浏览器自动化、测试、录屏分析及商店上传。 |
 | [Flutter](https://flutter.dev/) · [React Native](https://reactnative.dev/) · [Expo](https://expo.dev/) · [Node.js](https://nodejs.org/) · [Gradle](https://gradle.org/) | 调用项目自带或独立安装的开发工具，提供调试、热重载、e2e 和 Android 构建。 |
 | [ios-builder](https://github.com/MobAI-App/ios-builder) · [GitHub Actions upload-artifact](https://github.com/actions/upload-artifact) | 按需调用 ios-builder 派发远端 iOS 构建。仓库提供的复合 Action 通过 upload-artifact 收集测试产物。 |
-
-## 分享给其他开发者
-
-运行 `./scripts/package.sh` 生成 `build/DeviceLoomAI-source.tar.gz`。压缩包包含安装脚本、应用及 MCP 源码、项目配置和测试。接收者解压后按本文档安装。可私下发送给试用者，也可通过团队仓库分发。
