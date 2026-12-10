@@ -1,8 +1,10 @@
 # 桌面设备工作台
 
-从项目的 `build/DeviceLoomAI.app` 打开工作台。工作台会扫描本机已启动的 iOS 模拟器和 ADB 已授权的 Android 设备。窗口可见时每六秒更新列表，也可以手动刷新。点击「运行台」进入本机 Web 运行台，首次使用该入口先执行 `./scripts/setup.sh`。
+从项目的 `build/DeviceLoomAI.app` 打开工作台。工作台会扫描已启动的 iOS 模拟器、ADB 已授权的 Android 设备，以及已配对并通过 USB 连接的 iPhone、iPad。窗口可见时每六秒更新列表，也可以手动刷新。点击「运行台」进入本机 Web 运行台，首次使用该入口先执行 `./scripts/setup.sh`。
 
-每台设备正下方都有一排快捷按钮。左侧依次为回到主屏幕、截图和录屏，右侧单独放置旋转按钮。网格、单设备放大和置顶小窗都显示此栏。录屏期间按钮变红，再点一次即可结束。普通 iOS 的旋转依赖当前 Xcode 支持设备方向命令，应用按自身规则响应方向变化。
+USB 真机首次连接时，iPhone、iPad 需要解锁并信任 Mac，在 Xcode 中完成配对并准备开发者模式。工作台使用 `devicectl device capture screenshot` 更新屏幕预览，正常情况下约每秒尝试截图一次，也可保存 PNG。iOS 真机触控使用已有的 MCP 与 Appium 桥。Android 需要开启 USB 调试并授权 ADB，连接后可在工作台操作。 [Apple 信任电脑说明](https://support.apple.com/en-us/109054) · [Android USB 调试](https://developer.android.com/studio/run/device#connect)
+
+模拟器和 Android 设备正下方有快捷按钮。左侧依次为回到主屏幕、截图和录屏，右侧单独放置旋转按钮。USB iPhone、iPad 卡片下方提供截图按钮。网格、单设备放大和置顶小窗都显示设备可用的快捷按钮。录屏期间按钮变红，再点一次即可结束。iOS 模拟器的旋转依赖当前 Xcode 支持设备方向命令，应用按自身规则响应方向变化。
 
 在卡片右上角点击「…」或右键设备画面打开完整操作菜单。窗口变窄时可以选择单台设备或缩为置顶小窗。
 

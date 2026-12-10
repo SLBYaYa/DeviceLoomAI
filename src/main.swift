@@ -20,6 +20,8 @@ final class SimTile: NSView {
     var deviceName = "?"
     var curSurface: AnyObject?
     let android: AndroidDevice?
+    let wiredIPhone: WiredIPhone?
+    private lazy var wiredStatus = NSTextField(wrappingLabelWithString: "正在读取 USB 真机屏幕…")
     private let androidPreview: AndroidPreview?
     private let androidTouch: AndroidTouchStream?
     private var androidFrame: AndroidPreview.Frame?
@@ -45,7 +47,7 @@ final class SimTile: NSView {
     private var header: NSStackView!
     let indexLabel = NSTextField(labelWithString: "")
     var onDisplayResize: (() -> Void)?
-    var androidAspect: CGFloat? { android != nil && surfH > 0 ? surfW / surfH : nil }
+    var attachedAspect: CGFloat? { (android != nil || wiredIPhone != nil) && surfH > 0 ? surfW / surfH : nil }
     var onFocus: (() -> Void)?
     var onMini: (() -> Void)?
     var onRefresh: (() -> Void)?
@@ -83,7 +85,10 @@ final class SimTile: NSView {
     private var framePending = false
 
     let udid: String
-    var inventoryKey: String { android == nil ? udid : "android:" + udid }
+    var inventoryKey: String {
+        if wiredIPhone != nil { return "iphone:" + udid }
+        return android == nil ? udid : "android:" + udid
+    }
 
     private func refreshChromeColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -97,11 +102,13 @@ final class SimTile: NSView {
         refreshChromeColors()
     }
 
-    init(device: AnyObject?, name: String, udid: String, index: Int, android: AndroidDevice? = nil, foldable: Bool = false) {
+    init(device: AnyObject?, name: String, udid: String, index: Int, android: AndroidDevice? = nil,
+         wiredIPhone: WiredIPhone? = nil, foldable: Bool = false) {
         self.udid = udid
         self.foldable = foldable
         input = DeviceTools.Input(device: udid)
         self.android = android
+        self.wiredIPhone = wiredIPhone
         androidPreview = android.map(AndroidPreview.init)
         androidTouch = android.map { AndroidTouchStream(serial: $0.serial) }
         digitizer = device.map { SGTouchChannel(device: $0) }
@@ -131,7 +138,11 @@ final class SimTile: NSView {
         let contextMenu = NSMenu()
         deviceMenu.populate(contextMenu)
         self.menu = contextMenu
-        recordingChanged(DeviceRecording.isRecording(udid))
+        if wiredIPhone == nil {
+            recordingChanged(DeviceRecording.isRecording(udid))
+        } else {
+            resources.item(at: 0)?.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "真机操作")
+        }
         let focus = NSButton(image: NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right",
             accessibilityDescription: "切换单设备视图")!, target: self, action: #selector(focusDevice))
         focus.isBordered = false
@@ -146,10 +157,22 @@ final class SimTile: NSView {
         header.translatesAutoresizingMaskIntoConstraints = false
 
         displayView.wantsLayer = true
-        displayView.layerContentsPlacement = android == nil ? .scaleAxesIndependently : .scaleProportionallyToFit
+        displayView.layerContentsPlacement = android == nil && wiredIPhone == nil ? .scaleAxesIndependently : .scaleProportionallyToFit
         displayView.setAccessibilityElement(true)
         displayView.setAccessibilityRole(.image)
-        displayView.setAccessibilityLabel(name + " 模拟器屏幕")
+        displayView.setAccessibilityLabel(name + (wiredIPhone == nil ? " 模拟器屏幕" : " USB 真机屏幕"))
+        if wiredIPhone != nil {
+            wiredStatus.alignment = .center
+            wiredStatus.textColor = .white
+            wiredStatus.translatesAutoresizingMaskIntoConstraints = false
+            displayView.layer?.backgroundColor = NSColor.black.cgColor
+            displayView.addSubview(wiredStatus)
+            NSLayoutConstraint.activate([
+                wiredStatus.centerYAnchor.constraint(equalTo: displayView.centerYAnchor),
+                wiredStatus.leadingAnchor.constraint(equalTo: displayView.leadingAnchor, constant: 10),
+                wiredStatus.trailingAnchor.constraint(equalTo: displayView.trailingAnchor, constant: -10),
+            ])
+        }
         bezel.addSubview(displayView)
         addSubview(header)
         addSubview(bezel)
@@ -288,6 +311,10 @@ final class SimTile: NSView {
 
     func tick() {
         let now = ProcessInfo.processInfo.systemUptime
+        if let wiredIPhone {
+            updateWiredPreview(wiredIPhone, now: now)
+            return
+        }
         updateFoldablePanel(now)
         if let android, let androidPreview {
             androidTouch?.prepare()
@@ -299,7 +326,7 @@ final class SimTile: NSView {
                 let nativeRatio = androidSnapshotSize.width / androidSnapshotSize.height
                 if abs(ratio / nativeRatio - 1) < 0.025 {
                     androidFrame = video
-                    applyAndroidContents(video.surface)
+                    applyScreenContents(video.surface)
                 }
             }
             guard now >= nextFrame, !framePending else { return }
@@ -327,7 +354,7 @@ final class SimTile: NSView {
                             androidPreview.reconfigure(now: ProcessInfo.processInfo.systemUptime)
                             self.androidFrame = nil
                         }
-                        if !androidPreview.isLive || self.androidFrame == nil { self.applyAndroidContents(image) }
+                        if !androidPreview.isLive || self.androidFrame == nil { self.applyScreenContents(image) }
                     case let .failure(error):
                         if !androidPreview.isLive {
                             self.displayView.toolTip = error.localizedDescription
@@ -371,7 +398,32 @@ final class SimTile: NSView {
 
     func pauseAndroidPreview(now: TimeInterval) { androidPreview?.hide(now: now) }
 
-    private func applyAndroidContents(_ contents: AnyObject) {
+    private func updateWiredPreview(_ phone: WiredIPhone, now: TimeInterval) {
+        guard now >= nextFrame, !framePending else { return }
+        nextFrame = now + 1
+        framePending = true
+        frames.async { [weak self] in
+            let result = Result { try phone.capture() }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.framePending = false
+                switch result {
+                case let .success(image):
+                    self.wiredStatus.isHidden = true
+                    self.setDimensions(width: image.width, height: image.height)
+                    self.applyScreenContents(image)
+                case let .failure(error):
+                    self.nextFrame = ProcessInfo.processInfo.systemUptime + 3
+                    self.displayView.layer?.contents = nil
+                    self.wiredStatus.stringValue = "请解锁手机，检查信任与开发者模式。"
+                    self.wiredStatus.isHidden = false
+                    self.displayView.toolTip = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func applyScreenContents(_ contents: AnyObject) {
         displayView.toolTip = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -388,7 +440,7 @@ final class SimTile: NSView {
         guard w > 0, h > 0, CGFloat(w) != surfW || CGFloat(h) != surfH else { return }
         if android != nil { cancelContact() }
         surfW = CGFloat(w); surfH = CGFloat(h)
-        if android != nil { onDisplayResize?() }
+        if android != nil || wiredIPhone != nil { onDisplayResize?() }
         needsLayout = true
     }
 
@@ -444,7 +496,7 @@ final class SimTile: NSView {
     }
 
     override func mouseDown(with e: NSEvent) {
-        guard displayView.bounds.contains(displayView.convert(e.locationInWindow, from: nil)),
+        guard wiredIPhone == nil, displayView.bounds.contains(displayView.convert(e.locationInWindow, from: nil)),
               let point = fraction(e) else { return }
         lastLocation = point
         do {
@@ -715,6 +767,7 @@ final class Workspace: NSView {
         let request = inventoryRequest
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { try AndroidDevice.connected() }
+            let wired = Result { try WiredIPhone.connected() }
             let bootable = Result {
                 let data = try DeviceTools.run("xcrun", ["simctl", "list", "--json"])
                 return try JSONDecoder().decode(Catalog.self, from: data)
@@ -726,23 +779,28 @@ final class Workspace: NSView {
                 case .success(let catalog): self.catalog = catalog; self.catalogError = nil
                 case .failure(let error): self.catalogError = error.localizedDescription
                 }
-                do { self.showDevices(android: try result.get()) }
-                catch {
-                    self.showDevices(android: self.tiles.compactMap(\.android))
-                    self.summary.toolTip = error.localizedDescription
-                }
+                let android = (try? result.get()) ?? self.tiles.compactMap(\.android)
+                let wiredIPhones = (try? wired.get()) ?? self.tiles.compactMap(\.wiredIPhone)
+                self.showDevices(android: android, wiredIPhones: wiredIPhones)
+                if case .failure(let error) = result { self.summary.toolTip = error.localizedDescription }
+                else { self.summary.toolTip = nil }
             }
         }
     }
 
-    private func showDevices(android: [AndroidDevice]) {
+    private func showDevices(android: [AndroidDevice], wiredIPhones: [WiredIPhone]) {
         guard let records = SGFetchBooted() as? [[String: Any]] else {
             presentError(DeviceTools.failure("无法读取模拟器。请检查 Xcode 和已安装的 iOS 运行时。"))
             return
         }
         let old = Dictionary(uniqueKeysWithValues: tiles.map { ($0.inventoryKey, $0) })
         let androidRecords: [[String: Any]] = android.map { ["android": $0, "udid": $0.serial, "name": $0.name] }
-        let sorted = (records + androidRecords).sorted {
+        let wiredRecords: [[String: Any]] = wiredIPhones.map { ["wiredIPhone": $0, "udid": $0.udid, "name": $0.name] }
+        func inventoryKey(_ row: [String: Any], _ id: String) -> String {
+            if row["wiredIPhone"] != nil { return "iphone:" + id }
+            return row["android"] == nil ? id : "android:" + id
+        }
+        let sorted = (records + androidRecords + wiredRecords).sorted {
             let a = $0["name"] as? String ?? "", b = $1["name"] as? String ?? ""
             if a.contains("Duo") != b.contains("Duo") { return !a.contains("Duo") }
             if a == b { return ($0["udid"] as? String ?? "") < ($1["udid"] as? String ?? "") }
@@ -750,20 +808,21 @@ final class Workspace: NSView {
         }
         let snapshot = sorted.compactMap { row -> (String, String)? in
             guard let id = row["udid"] as? String, let name = row["name"] as? String else { return nil }
-            return (row["android"] == nil ? id : "android:" + id, name)
+            return (inventoryKey(row, id), name)
         }
         if let lastInventory, snapshot.elementsEqual(lastInventory, by: ==) { return }
         lastInventory = snapshot
         tiles = sorted.enumerated().compactMap { index, record in
             guard let id = record["udid"] as? String else { return nil }
             let name = record["name"] as? String ?? id
-            let key = record["android"] == nil ? id : "android:" + id
+            let key = inventoryKey(record, id)
             if let tile = old[key], tile.deviceName == name {
                 tile.indexLabel.stringValue = String(index + 1)
                 return tile
             }
             let tile = SimTile(device: record["dev"].map { $0 as AnyObject }, name: name, udid: id, index: index + 1,
-                               android: record["android"] as? AndroidDevice, foldable: record["foldable"] as? Bool ?? false)
+                               android: record["android"] as? AndroidDevice, wiredIPhone: record["wiredIPhone"] as? WiredIPhone,
+                               foldable: record["foldable"] as? Bool ?? false)
             tile.isMini = savedWorkspace != nil && selected == key
             tile.onDisplayResize = { [weak self, weak tile] in
                 guard let self, let tile else { return }
@@ -812,7 +871,7 @@ final class Workspace: NSView {
 
     private func fitMini(_ tile: SimTile) {
         guard let window else { return }
-        guard let aspect = tile.androidAspect else {
+        guard let aspect = tile.attachedAspect else {
             let size = tile.rotateScreen ? NSSize(width: 418, height: 265) : NSSize(width: 230, height: 510)
             positionMini(window, size: NSSize(width: size.width, height: size.height + DeviceShortcuts.reservedHeight))
             return
@@ -887,7 +946,7 @@ final class Workspace: NSView {
         for rowStart in stride(from: 0, to: visible.count, by: columns) {
             let row = visible[rowStart..<min(rowStart + columns, visible.count)]
             let height = selected == nil ? ceil(row.map { tile in
-                if let aspect = tile.androidAspect { return max(150, (columnWidth - 26) / aspect + 55 + DeviceShortcuts.reservedHeight) }
+                if let aspect = tile.attachedAspect { return max(150, (columnWidth - 26) / aspect + 55 + DeviceShortcuts.reservedHeight) }
                 return max(280, (columnWidth - 32) / 0.46 + 55 + DeviceShortcuts.reservedHeight)
             }.max() ?? 280) : max(180, viewport.height - 2 * gap)
             for (column, tile) in row.enumerated() {

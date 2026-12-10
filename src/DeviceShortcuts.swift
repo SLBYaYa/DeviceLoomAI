@@ -11,9 +11,11 @@ final class DeviceShortcuts: NSView {
     private let row = NSStackView()
     private let record = NSButton()
     private let rotate = NSButton()
+    private let screenshotOnly: Bool
 
     init(owner: SimTile) {
         self.owner = owner
+        screenshotOnly = owner.wiredIPhone != nil
         super.init(frame: .zero)
         let home = makeButton(symbol: "square.grid.3x3.fill", label: "回到主屏幕", action: #selector(goHome))
         let capture = makeButton(symbol: "camera", label: "保存截图", action: #selector(screenshot))
@@ -23,10 +25,11 @@ final class DeviceShortcuts: NSView {
         row.spacing = 0
         row.alignment = .centerY
         row.distribution = .fillEqually
-        for button in [home, capture, record] {
+        for button in screenshotOnly ? [capture] : [home, capture, record] {
             row.addArrangedSubview(button)
             button.heightAnchor.constraint(equalToConstant: Self.height - 4).isActive = true
         }
+        rotate.isHidden = screenshotOnly
         for view in [group, rotate] {
             view.wantsLayer = true
             view.layer?.cornerRadius = Self.height / 2
@@ -41,7 +44,8 @@ final class DeviceShortcuts: NSView {
 
     override func layout() {
         super.layout()
-        group.frame = NSRect(x: 0, y: 0, width: bounds.width - Self.height - 8, height: Self.height)
+        let width: CGFloat = screenshotOnly ? 40 : bounds.width - Self.height - 8
+        group.frame = NSRect(x: screenshotOnly ? bounds.midX - width / 2 : 0, y: 0, width: width, height: Self.height)
         row.frame = group.bounds.insetBy(dx: 3, dy: 2)
         rotate.frame = NSRect(x: bounds.width - Self.height, y: 0, width: Self.height, height: Self.height)
     }

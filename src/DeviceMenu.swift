@@ -38,6 +38,11 @@ final class DeviceMenu: NSObject {
     }
 
     func populate(_ menu: NSMenu) {
+        if tile?.wiredIPhone != nil {
+            item("保存截图…", "screenshot", in: menu)
+            item("复制设备 ID", "copy", in: menu)
+            return
+        }
         item("回到主屏幕", "home", in: menu)
         item("粘贴文字…", "paste", in: menu)
         item("保存截图…", "screenshot", in: menu)
@@ -227,7 +232,7 @@ final class DeviceMenu: NSObject {
             run("sim-use", ["gesture", key, "--device", id], write: true)
         case "copy":
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(id, forType: .string)
+            NSPasteboard.general.setString(tile?.wiredIPhone == nil ? id : "iphone:" + id, forType: .string)
         case "paste":
             if let text = ask("粘贴文字") {
                 let observedRevision = tile?.workflowCapture.revision
@@ -257,7 +262,9 @@ final class DeviceMenu: NSObject {
             }
         case "screenshot":
             guard let url = save("保存截图", type: .png, suffix: ".png") else { return }
-            if android {
+            if let phone = tile?.wiredIPhone {
+                job({ try phone.screenshot().write(to: url, options: .atomic) }) { }
+            } else if android {
                 job({ try DeviceTools.run("adb", ["-s", self.id, "exec-out", "screencap", "-p"]).write(to: url, options: .atomic) }) { }
             } else if let tile, tile.foldable {
                 guard let display = tile.activeDisplayID else { tile.presentError(DeviceTools.failure("请等待设备画面加载后重试")); return }

@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | iOS 模拟器 | 完整 Xcode、已启动的设备、sim-use | 读取 UI、点按、滑动、文字、PNG 截屏、MP4 录屏、日志、定位、外观、模拟推送、应用安装与启动 |
 | Android 模拟器和 USB / 无线调试真机 | 安装 Android SDK Platform-Tools，在设备上授权 ADB。可执行文件位于 PATH 或 Android SDK 目录 | ADB 截屏、录屏、按键、坐标输入、日志、APK 安装、应用启动与终止、深色模式。Android 模拟器还支持模拟定位 |
-| iPhone / iPad | macOS 与 Xcode，设备启用开发者模式并完成配对，`devicectl list devices` 显示已连接 | 列出、安装及启动兼容的签名 App。提供 capture 子命令的 Xcode 与设备组合可直接截屏和录屏。控制 UI 与读取 syslog 需要 Appium XCUITest |
+| iPhone / iPad | macOS 与 Xcode，设备启用开发者模式并完成配对，`devicectl list devices` 显示已连接 | USB 连接可在桌面预览并保存截图。MCP 可列出、安装及启动兼容的签名 App，提供 capture 子命令的 Xcode 与设备组合可录屏。控制 UI 与读取 syslog 需要 Appium XCUITest |
 
 Android 的设备 ID 以 `android:` 开头，真机 iOS 的设备 ID 以 `iphone:` 开头。ID 中的前缀需要一并传入。模拟器沿用原来的 UUID。
 
