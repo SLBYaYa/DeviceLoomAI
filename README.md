@@ -4,7 +4,7 @@
 
 在一个 macOS 窗口观看和操作多台 iOS 模拟器及已授权的 Android 设备。支持 MCP 的 AI 客户端可在同一会话中领取并操作多台设备，每次调用指定设备 ID。
 
-![DeviceLoomAI 同时显示 7 台 Android 和 iOS 模拟器的设备工作台](docs/screenshots/workspace.png)
+![DeviceLoomAI 在同一台 iPhone 模拟器上展示问题标注和主屏幕、截图、录屏、旋转快捷操作](docs/screenshots/workspace.png)
 
 ## 已有功能
 
@@ -12,7 +12,7 @@
 - **设备操作与 USB 真机**。支持点按、拖动、输入、截图、录屏、应用安装、UI 树和日志。Android 通过 USB 调试授权后可预览和触控，已配对且支持 Xcode 截图的 iPhone、iPad 接线后可预览和截图。iPhone Duo 模拟器支持折叠操作，真机与手机网页可接入 Appium。
 - **SimSlim 精简**。可一键精简启动 iOS 模拟器，也可查看内存、恢复服务和清理磁盘。同一台 iOS 18.6 模拟器实测内存从 2.48 GiB 降到 1.27 GiB，约减少 49%。[实测记录](STATUS.md)
 - **MCP 和开发 Agent**。Codex、Claude Code、Cursor 等支持 MCP 的客户端可领取设备。操作后可以等待目标出现，读取 UI 差异并保存截图。内置 Agent 也能调用设备、构建和测试。
-- **跨设备问题标注**。通过设备下方的 Agent 气泡按钮在画面上打点、写说明并确认。所有设备的问题共用一张表。MCP 客户端可以读取带气泡的截图、领取问题生成临时 Markdown，完成整批后自动清理文档和截图副本。
+- **跨设备问题标注**。在设备画面上打点，保存说明和带气泡的截图。所有设备的问题汇总到一张表，可直接点缩略图看大图。
 - **测试与 CI**。可把桌面操作录成可编辑的 `.mob`，为 iOS 和 Android 并行构建或安装并执行同一流程，汇总每台设备的首个失败步骤与证据。也支持 Maestro、TypeScript e2e、XCTest 和 GitHub Actions。
 - **测试状态与视觉回归**。保存和恢复 Android AVD 快照，用 iOS 模板克隆和初始化测试设备。可按机型、主题和折叠姿态保存截图基线，批量比较并输出差异图。
 - **热重载与团队共享**。支持已接入的 SwiftUI Debug 组件、Flutter、React Native 和 Expo 开发流程。运行记录可通过 S3 或自托管服务共享，也可接入已配置的 SSH 设备主机。
@@ -44,9 +44,13 @@ codex mcp add simgrid-local -- "$PWD/build/agent-venv/bin/python" "$PWD/agent/se
 
 接入后，可在同一个 AI 会话中发出「在一台 iPhone 模拟器和一台 Android 模拟器上跑同一份登录测试，汇总结果和失败截图」。
 
-在工作台打开「问题清单」，也可以对 AI 说「领取待处理的设备问题，查看标注截图，修复并验证后标记完成」。[问题标注与 MCP 工具](docs/DESKTOP.md#问题标注)
-
 [桌面工作台](docs/DESKTOP.md) · [设备接入](docs/DEVICES.md) · [测试与 CI](docs/WORKFLOWS.md) · [测试状态与视觉回归](docs/FIXTURES_AND_VISUAL.md) · [e2e 配置](docs/E2E.md) · [SwiftUI 热重载](docs/SWIFTUI.md) · [SSH 和团队共享](docs/HOST.md) · [功能与实测](docs/PARITY.md)
+
+## 问题标注与 Agent 协作
+
+1. 点击设备下方的 **Agent → 标注问题**，在画面上点出问题位置，写好说明后点击 **✓ 保存**。
+2. 在顶部打开「问题清单」。所有设备的标注汇总在这里，可以按设备和状态筛选。点击缩略图查看带气泡的大图。
+3. 让接入 MCP 的 Agent 读取并领取待处理问题。领取会生成一份带截图的临时 Markdown。Agent 修复并验证整批问题后，临时文档和截图副本会自动清理。问题记录和原图留在清单里。[MCP 工具说明](docs/DESKTOP.md#问题标注)
 
 ## 第三方组件与工具
 
