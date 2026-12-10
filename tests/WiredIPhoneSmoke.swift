@@ -15,6 +15,10 @@ import AppKit
         let id = "00008110-001C24580280401E"
         let devices = try WiredIPhone.connected()
         guard devices.map(\.udid) == [id] else { throw DeviceTools.failure("Only the paired wired iPhone should be listed") }
+        let observed = try WiredIPhone.connected(usbSerials: ["00008110001C245802804020"])
+        guard Set(observed.map(\.udid)) == Set([id, "00008110-001C245802804020"]) else {
+            throw DeviceTools.failure("A physically attached iPhone should appear before the CoreDevice tunnel connects")
+        }
 
         _ = NSApplication.shared
         guard SGLoadFrameworks() else { throw DeviceTools.failure("Could not load CoreSimulator") }

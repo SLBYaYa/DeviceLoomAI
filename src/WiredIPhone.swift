@@ -1,11 +1,13 @@
 import Foundation
 import ImageIO
+import IOKit
 
 struct WiredIPhone {
     let udid: String
     let name: String
 
-    static func connected() throws -> [WiredIPhone] {
+    static func connected(usbSerials: Set<String>? = nil) throws -> [WiredIPhone] {
+        let attached = usbSerials ?? attachedUSBSerials()
         let data = try withDeviceOutput("devices.json") { output in
             _ = try DeviceTools.run("xcrun", ["devicectl", "list", "devices", "--timeout", "5", "--json-output", output.path])
         }
@@ -22,15 +24,42 @@ struct WiredIPhone {
             guard hardware?["platform"] as? String == "iOS",
                   (hardware?["reality"] as? String ?? "physical") == "physical",
                   connection?["pairingState"] as? String == "paired",
-                  (connection?["state"] ?? connection?["tunnelState"]) as? String == "connected",
-                  let transport = connection?["transportType"] as? String,
-                  ["wired", "usb"].contains(transport.lowercased()),
                   let id = hardware?["udid"] as? String,
                   id.range(of: #"^(?:[a-f0-9]{8}-[a-f0-9]{16}|[a-f0-9]{40})$"#, options: [.regularExpression, .caseInsensitive]) != nil else {
                 return nil
             }
+            let transport = (connection?["transportType"] as? String)?.lowercased()
+            let linkState = (connection?["state"] ?? connection?["tunnelState"]) as? String
+            let connectedByCable = (transport == "wired" || transport == "usb") && linkState == "connected"
+            // CoreDevice can defer opening the tunnel until a device command is issued.
+            guard connectedByCable || attached.contains(serialKey(id)) else { return nil }
             return WiredIPhone(udid: id.uppercased(), name: state?["name"] as? String ?? "iPhone")
         }
+    }
+
+    private static func attachedUSBSerials() -> Set<String> {
+        var devices: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &devices) == KERN_SUCCESS else {
+            return []
+        }
+        defer { IOObjectRelease(devices) }
+        var serials = Set<String>()
+        while case let device = IOIteratorNext(devices), device != 0 {
+            defer { IOObjectRelease(device) }
+            func property(_ key: String) -> Any? {
+                IORegistryEntryCreateCFProperty(device, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+            }
+            guard (property("idVendor") as? NSNumber)?.intValue == 1452,
+                  let product = (property("USB Product Name") as? String)?.lowercased(),
+                  product.hasPrefix("iphone") || product.hasPrefix("ipad"),
+                  let serial = property("USB Serial Number") as? String else { continue }
+            serials.insert(serialKey(serial))
+        }
+        return serials
+    }
+
+    private static func serialKey(_ value: String) -> String {
+        value.replacingOccurrences(of: "-", with: "").uppercased()
     }
 
     func screenshot() throws -> Data {
