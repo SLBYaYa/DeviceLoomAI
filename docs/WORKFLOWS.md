@@ -1,5 +1,20 @@
 # 应用、工作流和 CI
 
+## 多设备矩阵和操作反馈
+
+支持 MCP 的客户端可调用 `run_device_matrix`，传入同一份工作流与一组设备。每个目标可按需指定应用、安装产物或构建工程。报告聚合各设备的阶段、结果、首个失败步骤和证据文件。
+
+```sh
+build/agent-venv/bin/python agent/ci.py matrix ./login.mob \
+  --device "$IOS_UDID" --device "android:$ANDROID_SERIAL"
+```
+
+要为设备指定不同应用、安装产物或构建工程，改用 `--targets matrix.json`。目标数组支持 `device`、`app`、`artifact`、`project`、`scheme`、`module` 和 `variant`。MCP 使用相同字段。
+
+对已经领取的设备，`interact_and_observe` 可执行一条原生输入动作。传 `until` 可等待指定控件出现，`screenshot=true` 时同时保存截图。结果返回新增和消失的控件。若读取超时，检查 `action_executed` 后再决定是否重试。
+
+桌面录制生成的 `.mob` 使用可编辑的 JSON 工作流格式。粘贴步骤会生成 `recorded_input_1` 等参数，运行时用 `--param recorded_input_1=测试数据` 或 MCP 的 `params` 填写。
+
 ## 在指定设备上运行测试
 
 先按 README 安装。以下命令从 DeviceLoomAI 根目录执行。命令行自动领取设备并在退出时释放。多个 CLI、MCP 会话和 Dashboard 共用设备锁。MCP 中先调用 `claim_device`，然后将该设备的 ID 和本机测试文件绝对路径传给 `run_workflow`。

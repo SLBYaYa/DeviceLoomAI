@@ -16,7 +16,11 @@ from fold_device import touch_panel
 from mobile_web import register as register_browser_tools
 from recording import Recordings
 from device_tools import register as register_device_tools
+from device_fixtures import register as register_fixture_tools
+from device_matrix import register as register_matrix_tools
 from extensions import register_extensions
+from interactive_observation import register as register_observation_tools
+from visual_regression import register as register_visual_tools
 from xcode import perform
 
 iphone = AppiumSessions()
@@ -437,6 +441,10 @@ async def screenshot(device: str):
 
 register_device_tools(mcp, leases, queues, run, iphone, recordings)
 register_browser_tools(mcp, leases, queues, run, iphone)
+register_fixture_tools(mcp, leases, queues, run)
+register_matrix_tools(mcp, leases, queues, run, close_controls)
+register_observation_tools(mcp, leases, queues, run)
+register_visual_tools(mcp, leases, queues, run)
 cleanup_extensions = register_extensions(mcp, leases, queues, run)
 
 

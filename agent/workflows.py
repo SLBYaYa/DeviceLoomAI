@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 from devices import canonical_device, device_kind, target_id
 from device_backend import tool_path
-from run_records import Run
+from run_records import Run, RunFailure
 from workflow_dsl import execute, parse, ui, validate, matches
 from run_records import write_json
 from workflow_blocks import run_step
@@ -103,7 +103,7 @@ async def tracked(record, operation):
     except Exception as error:
         message = str(error) or type(error).__name__
         record.finish("failed", message)
-        raise ValueError(f"{message}. Run: {record.path}") from error
+        raise RunFailure(f"{message}. Run: {record.path}", record) from error
     record.finish("passed")
     return record.result()
 

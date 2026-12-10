@@ -7,6 +7,7 @@ final class DeviceMenu: NSObject {
     private let id: String
     private let name: String
     private let android: Bool
+    private var captureItems: [NSMenuItem] = []
 
     init(tile: SimTile) {
         self.tile = tile
@@ -41,6 +42,14 @@ final class DeviceMenu: NSObject {
         item("粘贴文字…", "paste", in: menu)
         item("保存截图…", "screenshot", in: menu)
         item("开始或停止录屏…", "record", in: menu)
+        let workflows = menu.addItem(withTitle: "回归测试", action: nil, keyEquivalent: "")
+        let recorder = NSMenu()
+        workflows.submenu = recorder
+        let capture = recorder.addItem(withTitle: "开始录制操作", action: #selector(performAction(_:)), keyEquivalent: "")
+        capture.target = self
+        capture.representedObject = "captureWorkflow"
+        captureItems.append(capture)
+        item("添加文字断言…", "captureAssertion", in: recorder)
         group("查看与调试", [("实时设备日志", "logs"), ("读取 UI 树", "tree"), ("运行中的应用", "runningApps")] +
             (android ? [("崩溃日志", "crashes")] : [("记录源码断点调用栈…", "breakpoint"), ("导出诊断包…", "diagnose")]), in: menu)
         group("应用", [("打开网址或深层链接…", "url"), ("安装应用…", "install"), ("启动应用…", "launch"),
@@ -140,13 +149,14 @@ final class DeviceMenu: NSObject {
     }
 
     private func run(_ tool: String, _ args: [String], report: String? = nil, write: Bool = false,
-                     refresh: Bool = false, input: Data? = nil) {
+                     refresh: Bool = false, input: Data? = nil, after: (() -> Void)? = nil) {
         job(write: write, { try DeviceTools.run(tool, args, input: input) }) { data in
             if let report {
                 let body = String(decoding: data, as: UTF8.self)
                 _ = DeviceReport(title: self.name + " · " + report, body: body.isEmpty ? "已完成" : body)
             }
             if refresh { self.tile?.onRefresh?() }
+            after?()
         }
     }
 
@@ -203,10 +213,16 @@ final class DeviceMenu: NSObject {
             }
         case "rotatePreview": tile?.togglePreviewRotation()
         case "home", "lock", "back", "recents":
+            let observedRevision = tile?.workflowCapture.revision
+            let remember = { [weak tile] in
+                guard let tile, tile.workflowCapture.active, tile.workflowCapture.revision == observedRevision else { return }
+                tile.workflowCapture.button(key)
+                tile.refreshWorkflowSnapshot()
+            }
             if android {
                 let keys = ["home": "KEYCODE_HOME", "lock": "KEYCODE_POWER", "back": "KEYCODE_BACK", "recents": "KEYCODE_APP_SWITCH"]
-                run("adb", shell(["input", "keyevent", keys[key]!]), write: true)
-            } else { run("sim-use", ["button", key, "--device", id], write: true) }
+                run("adb", shell(["input", "keyevent", keys[key]!]), write: true, after: remember)
+            } else { run("sim-use", ["button", key, "--device", id], write: true, after: remember) }
         case "pinch-out", "pinch-in", "rotate-cw", "rotate-ccw", "swipe-from-left-edge":
             run("sim-use", ["gesture", key, "--device", id], write: true)
         case "copy":
@@ -214,7 +230,30 @@ final class DeviceMenu: NSObject {
             NSPasteboard.general.setString(id, forType: .string)
         case "paste":
             if let text = ask("粘贴文字") {
-                run("sim-use", ["paste", "--stdin", "--device", id], write: true, input: Data(text.utf8))
+                let observedRevision = tile?.workflowCapture.revision
+                run("sim-use", ["paste", "--stdin", "--device", id], write: true, input: Data(text.utf8)) { [weak tile] in
+                    guard let tile, tile.workflowCapture.active, tile.workflowCapture.revision == observedRevision else { return }
+                    tile.workflowCapture.pasteParameter()
+                    tile.refreshWorkflowSnapshot()
+                }
+            }
+        case "captureWorkflow":
+            guard let tile else { return }
+            if !tile.workflowCapture.active {
+                tile.workflowCapture.start()
+                tile.refreshWorkflowSnapshot()
+            } else if !tile.workflowCapture.hasSteps {
+                tile.workflowCapture.stopEmpty()
+            } else {
+                guard let url = save("保存回归测试", type: UTType(filenameExtension: "mob", conformingTo: .plainText) ?? .plainText, suffix: ".mob") else { return }
+                do { try tile.workflowCapture.save(to: url) }
+                catch { tile.presentError(error) }
+            }
+            for item in captureItems { item.title = tile.workflowCapture.active ? "停止并保存录制…" : "开始录制操作" }
+        case "captureAssertion":
+            guard let tile, tile.workflowCapture.active else { return }
+            if let text = ask("添加文字断言", hint: "输入回归测试中应该出现的文字。") {
+                tile.workflowCapture.assertText(text)
             }
         case "screenshot":
             guard let url = save("保存截图", type: .png, suffix: ".png") else { return }

@@ -2,7 +2,16 @@
 import argparse
 import asyncio
 import json
+from pathlib import Path
 import sys
+
+
+def add_workflow_arguments(job):
+    job.add_argument("path")
+    job.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
+    job.add_argument("--recording", action="store_true")
+    job.add_argument("--device-logs", action="store_true")
+    job.add_argument("--planner", choices=["model", "codex", "external"])
 
 
 async def main():
@@ -22,25 +31,37 @@ async def main():
             job.add_argument("--bundle-id", required=True)
             job.add_argument("files", nargs="+")
         elif action == "workflow":
-            job.add_argument("path")
+            add_workflow_arguments(job)
             job.add_argument("--bundle-id", help="Installed app for upstream .e2e.ts tests")
-            job.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
-            job.add_argument("--recording", action="store_true")
-            job.add_argument("--device-logs", action="store_true")
             job.add_argument("--failures-only", action="store_true", help="Capture UI and screenshots only on failure")
-            job.add_argument("--planner", choices=["model", "codex", "external"])
         else:
             job.add_argument("--module", default="app")
             job.add_argument("--variant", default="debug")
             job.add_argument("--package", required=action == "android-build", default="")
+    matrix = jobs.add_parser("matrix", help="Build, install and test on multiple devices with one report")
+    add_workflow_arguments(matrix)
+    targets = matrix.add_mutually_exclusive_group(required=True)
+    targets.add_argument("--device", action="append", help="Device ID with a prepared app. Repeat to add devices.")
+    targets.add_argument("--targets", type=Path, help="JSON array of target specs with optional build or install fields")
+    matrix.add_argument("--parallelism", type=int, default=4, help="Maximum simultaneous device jobs")
+    matrix.add_argument("--screenshots", action="store_true", help="Capture UI and screenshots on successful steps too")
     args = parser.parse_args()
-    if args.action == "workflow":
+    if args.action in {"workflow", "matrix"}:
         args.parameters = {}
         for assignment in args.param:
             key, sep, value = assignment.partition("=")
             if not sep or not key or key in args.parameters:
                 parser.error("Supply unique --param NAME=VALUE assignments")
             args.parameters[key] = value
+    if args.action == "matrix":
+        from device_matrix import execute_matrix
+        from server import close_controls, leases, queues, run
+        targets = json.loads(args.targets.read_text()) if args.targets else [{"device": device} for device in args.device]
+        if not isinstance(targets, list):
+            parser.error("--targets must contain a JSON array of devices")
+        return await execute_matrix(run, leases, queues, close_controls, args.path, targets,
+                                    params=args.parameters, screenshots=args.screenshots, recording=args.recording,
+                                    device_logs=args.device_logs, planner=args.planner, parallelism=args.parallelism)
     if not 0 <= args.hold_on_failure <= 86400:
         parser.error("hold-on-failure must be between 0 and 86400 seconds")
     devices = [canonical_device(value) for value in args.device]

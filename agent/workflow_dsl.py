@@ -256,7 +256,7 @@ def validate(step, depth=0):
 
 def parse(path, platform=None, params=None):
     source = path.read_text(encoding="utf-8")
-    if path.suffix.lower() == ".json":
+    if path.suffix.lower() == ".json" or (path.suffix.lower() == ".mob" and source.lstrip().startswith("{")):
         numbered = json_source(source, params or {}, normalize)
     else:
         numbered = text_source(path, source, platform, params or {}, parse_line, with_qualifiers)

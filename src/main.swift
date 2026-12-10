@@ -21,8 +21,12 @@ final class SimTile: NSView {
     var curSurface: AnyObject?
     let android: AndroidDevice?
     private let androidPreview: AndroidPreview?
+    private let androidTouch: AndroidTouchStream?
     private var androidFrame: AndroidPreview.Frame?
     private var androidSnapshotSize = CGSize.zero
+    let workflowCapture = WorkflowCapture()
+    let workflowCaptureQueue = DispatchQueue(label: "DeviceLoom.WorkflowCapture", qos: .utility)
+    var pendingWorkflowSnapshot: DispatchWorkItem?
     private lazy var deviceMenu = DeviceMenu(tile: self)
     private lazy var shortcuts = DeviceShortcuts(owner: self)
     weak var debuggerLease: DeviceTools.Lease?
@@ -30,6 +34,8 @@ final class SimTile: NSView {
     private let digitizer: SGTouchChannel?
     var readyForTouch: Bool { digitizer?.readyForTouch == true && (!foldable || digitizer?.displayUUID != nil) }
     private var directContact = false
+    private var androidContact = false
+    private var pendingAndroidTouches = 0
     private var pendingFallbackGestures = 0
     private var lastLocation = CGPoint.zero
     private var nextFrame: TimeInterval = 0
@@ -97,6 +103,7 @@ final class SimTile: NSView {
         input = DeviceTools.Input(device: udid)
         self.android = android
         androidPreview = android.map(AndroidPreview.init)
+        androidTouch = android.map { AndroidTouchStream(serial: $0.serial) }
         digitizer = device.map { SGTouchChannel(device: $0) }
         deviceName = name
         self.device = device
@@ -283,6 +290,7 @@ final class SimTile: NSView {
         let now = ProcessInfo.processInfo.systemUptime
         updateFoldablePanel(now)
         if let android, let androidPreview {
+            androidTouch?.prepare()
             if let video = androidPreview.update(now: now, nativeSize: androidSnapshotSize) {
                 let shape = CGSize(width: video.width, height: video.height)
                 // Some encoders keep their original output dimensions on rotation.
@@ -448,6 +456,8 @@ final class SimTile: NSView {
             return
         }
         directContact = pendingFallbackGestures == 0 && digitizer?.begin(at: point) == true
+        androidContact = pendingFallbackGestures == 0 &&
+            androidTouch?.begin(at: point, pixels: CGSize(width: surfW, height: surfH)) == true
         fastFramesUntil = ProcessInfo.processInfo.systemUptime + 0.35
         nextFrame = 0
         showContact(e)
@@ -460,6 +470,7 @@ final class SimTile: NSView {
         guard press != nil, let point = fraction(e) else { return }
         lastLocation = point
         if directContact { digitizer?.move(to: point) }
+        if androidContact { androidTouch?.move(to: point) }
         showContact(e)
         if let press, hypot(e.locationInWindow.x - press.windowPoint.x,
                             e.locationInWindow.y - press.windowPoint.y) > 3 { dragged = true }
@@ -469,27 +480,56 @@ final class SimTile: NSView {
         defer { press = nil; showContact(nil) }
         guard let press else { return }
         let end = fraction(e) ?? lastLocation
+        if workflowCapture.active {
+            workflowCapture.touch(from: press.point, to: end, duration: e.timestamp - press.time, dragged: dragged)
+        }
         fastFramesUntil = ProcessInfo.processInfo.systemUptime + 0.35
         if directContact {
             digitizer?.end(at: end)
+            refreshWorkflowSnapshot()
             directContact = false
             gestureLease = nil
             return
         }
         let duration = min(5, max(0.05, e.timestamp - press.time))
         let pixels = CGSize(width: surfW, height: surfH)
+        let start = press.point, wasDragged = dragged
+        if androidContact, let androidTouch {
+            androidContact = false
+            pendingAndroidTouches += 1
+            androidTouch.finish(at: end) { outcome in
+                self.pendingAndroidTouches -= 1
+                self.nextFrame = 0
+                switch outcome {
+                case .delivered: self.refreshWorkflowSnapshot()
+                case .unavailable:
+                    self.sendFallbackGesture(from: start, to: end, dragged: wasDragged, duration: duration, pixels: pixels)
+                case .uncertain:
+                    self.refreshWorkflowSnapshot()
+                    NSSound.beep()
+                }
+                self.releaseGestureLeaseWhenIdle()
+            }
+            return
+        }
+        sendFallbackGesture(from: start, to: end, dragged: wasDragged, duration: duration, pixels: pixels)
+    }
+
+    private func sendFallbackGesture(from start: CGPoint, to end: CGPoint, dragged: Bool,
+                                     duration: Double, pixels: CGSize) {
         pendingFallbackGestures += 1
         inputQueue.async { [input, dragged] in
             defer { DispatchQueue.main.async {
                 self.pendingFallbackGestures -= 1
                 if self.android != nil { self.nextFrame = 0 }
-                if self.pendingFallbackGestures == 0 && self.press == nil { self.gestureLease = nil }
+                self.refreshWorkflowSnapshot()
+                self.releaseGestureLeaseWhenIdle()
             } }
             do {
                 if let android = self.android {
-                    try android.gesture(from: press.point, to: end, dragged: dragged, duration: duration, pixels: pixels)
+                    try android.gesture(from: start, to: end, dragged: dragged, duration: duration, pixels: pixels)
                 } else {
-                    try input.gesture(start: press.point, end: end, dragged: dragged, duration: duration, pixels: pixels)
+                    try input.gesture(start: start, end: end, dragged: dragged, duration: duration, pixels: pixels)
                 }
             } catch {
                 DispatchQueue.main.async { self.presentError(error) }
@@ -501,8 +541,20 @@ final class SimTile: NSView {
         if directContact { digitizer?.end(at: lastLocation) }
         directContact = false
         press = nil
-        if pendingFallbackGestures == 0 { gestureLease = nil }
+        if androidContact, let androidTouch {
+            androidContact = false
+            pendingAndroidTouches += 1
+            androidTouch.finish(at: lastLocation, cancelled: true) { _ in
+                self.pendingAndroidTouches -= 1
+                self.releaseGestureLeaseWhenIdle()
+            }
+        }
+        releaseGestureLeaseWhenIdle()
         showContact(nil)
+    }
+
+    private func releaseGestureLeaseWhenIdle() {
+        if pendingFallbackGestures == 0 && pendingAndroidTouches == 0 && press == nil { gestureLease = nil }
     }
 
     override func viewDidHide() {

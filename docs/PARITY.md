@@ -11,7 +11,7 @@
 | SimSlim 资源优化 | 内存、CPU、进程、精简与恢复、类别与配置、磁盘、克隆与创建。此前实测 iOS 18.6 精简后内存 2.48 → 1.27 GiB |
 | MCP、CLI、HTTP、Webhook | MCP、CLI 控制设备。HTTP 有鉴权、租约、设备实况和历史。Webhook 有设备在线和离线，桥接与命名 API 尚缺对应事件 |
 | .mob、自然语言 Workflow、Maestro、TypeScript | 支持确定性脚本、条件、循环、重试、JSON、TypeScript、自然语言模型、失败重放。实测 .mob、TypeScript 和模型适配。Maestro 命令入口依赖 Maestro 安装，已用原版 TypeScript e2e 引擎在 iOS 和 Android 模拟器运行用例。完整 DSL 与所有上游插件的兼容还需补 |
-| AI 生成与修复、性能及探索 | 运行台支持逐行调整、生成测试草稿和查看差异。支持记录 iOS Time Profiler，实际读回 3 秒采样。Android 帧时间、电池样本与录屏逐帧转场已实测。完整的自主探索待补，实体 iPhone 和 Android 的性能采样待验收 |
+| AI 生成与修复、性能及探索 | 运行台支持逐行调整、生成测试草稿和查看差异。MCP 支持操作后读取 UI 变化、按预置比较截图基线。支持记录 iOS Time Profiler，实际读回 3 秒采样。Android 帧时间、电池样本与录屏逐帧转场已实测。完整的自主探索待补，实体 iPhone 和 Android 的性能采样待验收 |
 | iOS、Android 构建和真机安装 | Xcode 模拟器构建安装与 XCTest 通过。Gradle 构建、测试和安装已有入口，Android 设备链路待实测 |
 | Flutter、React Native、Expo、SwiftUI 热重载 | Flutter 原生热重载、Flutter Web 与接入 Debug 渲染位置的 SwiftUI 组件热重载已实测。提供 Metro/Expo 开发服务器，真机联调待验收。SwiftUI 无 Mac 预览待补 |
 | 并行 Agent 与工作树 | 支持独立 Git 工作树、查看改动、快进合并与移除干净工作树，隔离用例通过。提供原生 Agent 面板和多个编辑器的项目 MCP 配置。通用源码编辑、多轮开发对话和 PR 界面待补 |

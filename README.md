@@ -2,7 +2,7 @@
 
 <img src="assets/DeviceLoomAI.png" width="96" height="96" alt="DeviceLoomAI 应用图标">
 
-在一个 macOS 窗口观看和操作多台 iOS 模拟器及已授权的 Android 设备。Codex 通过 MCP 领取设备，可以在同一个会话中操作多台。每次操作都指定设备 ID。
+在一个 macOS 窗口观看和操作多台 iOS 模拟器及已授权的 Android 设备。支持 MCP 的 AI 客户端可在同一会话中领取并操作多台设备，每次调用指定设备 ID。
 
 ![DeviceLoomAI 同时显示 7 台 Android 和 iOS 模拟器的设备工作台](docs/screenshots/workspace.png)
 
@@ -11,16 +11,15 @@
 - **多设备工作台**。在同一个窗口实时预览和操作 iOS 模拟器与 Android 设备，支持网格、单台放大、置顶小窗和浅色／深色主题。
 - **设备操作**。支持点按、拖动、输入、截图、录屏、应用安装、UI 树和日志。iPhone Duo 模拟器支持折叠操作，真机与手机网页可接入 Appium。
 - **SimSlim 精简**。可一键精简启动 iOS 模拟器，也可查看内存、恢复服务和清理磁盘。同一台 iOS 18.6 模拟器实测内存从 2.48 GiB 降到 1.27 GiB，约减少 49%。[实测记录](STATUS.md)
-- **MCP 和开发 Agent**。一个 Codex 会话可领取并操作多台设备。内置 Agent 能调用设备操作、构建和测试，也能为项目配置编辑器的 MCP 连接。
-- **测试与 CI**。支持 `.mob`、Maestro、TypeScript e2e、XCTest 和 GitHub Actions。运行台可看执行历史、失败截图和日志，也可接管仍在线的测试设备。
+- **MCP 和开发 Agent**。Codex、Claude Code、Cursor 等支持 MCP 的客户端可领取设备。操作后可以等待目标出现，读取 UI 差异并保存截图。内置 Agent 也能调用设备、构建和测试。
+- **测试与 CI**。可把桌面操作录成可编辑的 `.mob`，为 iOS 和 Android 并行构建或安装并执行同一流程，汇总每台设备的首个失败步骤与证据。也支持 Maestro、TypeScript e2e、XCTest 和 GitHub Actions。
+- **测试状态与视觉回归**。保存和恢复 Android AVD 快照，用 iOS 模板克隆和初始化测试设备。可按机型、主题和折叠姿态保存截图基线，批量比较并输出差异图。
 - **热重载与团队共享**。支持已接入的 SwiftUI Debug 组件、Flutter、React Native 和 Expo 开发流程。运行记录可通过 S3 或自托管服务共享，也可接入已配置的 SSH 设备主机。
 
 ## 规划中的功能
 
-- 将多台设备的构建、安装和测试串成一条指令，并汇总各设备的结果。
-- 把手动演示录制为可编辑、可重放的测试，扩展 OCR 定位、系统弹窗处理和复杂测试脚本。
-- 为不同系统、尺寸、主题和折叠姿态建立截图基线，自动定位界面差异。
-- 导出可复现的失败证据，关联截图、录屏、日志和代码提交，并复用设备状态及测试数据。
+- 扩展 OCR 定位、系统弹窗处理和复杂测试脚本。
+- 将测试状态和视觉基线自动串入设备矩阵，关联失败截图、录屏、日志与代码提交。
 - 扩展 SwiftUI 自动接入与真机热重载，以及开发 Agent 的源码编辑、多轮会话和工作树管理。
 - 完善设备主机发现、跨主机并行测试、远程串流、团队托管和云构建发布。
 
@@ -36,13 +35,13 @@ open build/DeviceLoomAI.app
 
 用「启动设备」选择模拟器。Android 需要 SDK Platform Tools 和 ADB 授权。iOS 服务精简和资源管理需要单独安装 SimSlim。
 
-用 Codex 打开项目并加载自带的 MCP 配置。其他项目也可从 DeviceLoomAI 源码根目录执行以下命令，注册本机的 MCP 服务：
+支持 MCP 的客户端可以把 `build/agent-venv/bin/python` 和 `agent/server.py` 配成 stdio 服务，使用它们在本机的绝对路径。桌面「开发 Agent」面板支持生成编辑器配置。以 Codex CLI 为例，从源码根目录执行：
 
 ```sh
 codex mcp add simgrid-local -- "$PWD/build/agent-venv/bin/python" "$PWD/agent/server.py"
 ```
 
-[桌面工作台](docs/DESKTOP.md) · [设备接入](docs/DEVICES.md) · [测试与 CI](docs/WORKFLOWS.md) · [e2e 配置](docs/E2E.md) · [SwiftUI 热重载](docs/SWIFTUI.md) · [SSH 和团队共享](docs/HOST.md) · [功能与实测](docs/PARITY.md)
+[桌面工作台](docs/DESKTOP.md) · [设备接入](docs/DEVICES.md) · [测试与 CI](docs/WORKFLOWS.md) · [测试状态与视觉回归](docs/FIXTURES_AND_VISUAL.md) · [e2e 配置](docs/E2E.md) · [SwiftUI 热重载](docs/SWIFTUI.md) · [SSH 和团队共享](docs/HOST.md) · [功能与实测](docs/PARITY.md)
 
 ## 第三方组件与工具
 

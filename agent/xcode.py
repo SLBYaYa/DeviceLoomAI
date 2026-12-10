@@ -38,6 +38,7 @@ async def perform(run, project, scheme, device, *, test):
         raise
     except Exception as error:
         record.finish("failed", str(error) or type(error).__name__)
+        error.run_result = record.result()
         raise
     record.finish("passed")
     return {**result, "id": record.data["id"], "directory": str(record.path)}

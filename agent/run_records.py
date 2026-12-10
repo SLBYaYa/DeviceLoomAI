@@ -24,6 +24,14 @@ def write_json(path, value):
     temporary.replace(path)
 
 
+class RunFailure(ValueError):
+    """A failed operation with its persisted evidence available to callers."""
+
+    def __init__(self, message, record):
+        super().__init__(message)
+        self.run_result = record.result()
+
+
 class Run:
     def __init__(self, kind, name, device):
         directory = root()
