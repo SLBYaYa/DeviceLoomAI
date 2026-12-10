@@ -4,7 +4,7 @@
 
 在一个 macOS 窗口观看和操作多台 iOS 模拟器及已授权的 Android 设备。支持 MCP 的 AI 客户端可在同一会话中领取并操作多台设备，每次调用指定设备 ID。
 
-![DeviceLoomAI 在同一台 iPhone 模拟器上展示问题标注和主屏幕、截图、录屏、旋转快捷操作](docs/screenshots/workspace.png)
+![DeviceLoomAI 工作台的四台 iPhone 模拟器并排展示深色设置、主屏幕、问题标注和正在录屏](docs/screenshots/workspace.png)
 
 ## 已有功能
 
