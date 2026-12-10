@@ -61,31 +61,59 @@ import Cocoa
         window.isReleasedWhenClosed = false
         func views(_ parent: NSView) -> [NSView] { [parent] + parent.subviews.flatMap(views) }
         func editorViews() -> [NSView] { app.windows.compactMap(\.contentView).flatMap(views) }
-        func test(_ name: String, _ phone: WiredIPhone? = nil, save: Bool) async throws {
+        func capture(_ view: NSView, as name: String) throws {
+            guard let directory = ProcessInfo.processInfo.environment["SIMGRID_TEST_ISSUE_PREVIEWS"],
+                  let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let destination = URL(fileURLWithPath: directory).appendingPathComponent(name + ".png")
+            try bitmap.representation(using: .png, properties: [:])?.write(to: destination)
+        }
+        func test(_ name: String, _ phone: WiredIPhone? = nil, save: Bool,
+                  size: CGSize, corner: CGPoint, theme: NSAppearance.Name) async throws {
             let tile = SimTile(device: nil, name: name, udid: phone?.udid ?? UUID().uuidString,
                                index: 1, wiredIPhone: phone)
             tile.surfW = CGFloat(frame.width)
             tile.surfH = CGFloat(frame.height)
             tile.displayView.layer?.contents = frame
+            window.appearance = NSAppearance(named: theme)
+            window.setContentSize(size)
             window.contentView = tile
-            window.orderFront(nil)
+            window.makeKeyAndOrderFront(nil)
             tile.layoutSubtreeIfNeeded()
-            let devicePoint = CGPoint(x: tile.displayView.bounds.midX, y: tile.displayView.bounds.midY)
+            let devicePoint = CGPoint(x: tile.displayView.bounds.width * corner.x, y: tile.displayView.bounds.height * corner.y)
             let event = NSEvent.mouseEvent(with: .leftMouseDown, location: tile.displayView.convert(devicePoint, to: nil),
                                            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                                            context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-            tile.toggleIssueAnnotation()
+            guard let agent = views(tile).compactMap({ $0 as? NSButton }).first(where: { $0.accessibilityLabel() == "Agent" })
+            else { throw DeviceTools.failure("Missing Agent button") }
+            agent.performClick(nil)
+            guard let mark = views(tile).compactMap({ $0 as? NSButton }).first(where: { $0.title == "标注问题" }),
+                  tile.bounds.contains(tile.convert(mark.bounds, from: mark)) else {
+                throw DeviceTools.failure("Agent actions extend outside the device card")
+            }
+            if theme == .aqua, save { try capture(tile, as: "agent-menu") }
+            mark.performClick(nil)
             tile.mouseDown(with: event)
-            guard let field = try await waitFor({ editorViews().compactMap { $0 as? NSTextField }
-                .first { $0.placeholderString == "描述这里的问题…" && $0.window?.isVisible == true } }) else {
+            guard let field = try await waitFor({ editorViews().compactMap { $0 as? NSTextView }
+                .first { $0.accessibilityLabel() == "问题说明" && $0.window?.isVisible == true } }) else {
                 throw DeviceTools.failure("Annotation bubble did not open")
+            }
+            guard field.window === window,
+                  tile.bounds.contains(tile.convert(field.bounds, from: field)) else {
+                throw DeviceTools.failure("The annotation editor extends outside the device card")
             }
             let buttons = field.window?.contentView.map(views)?.compactMap { $0 as? NSButton } ?? []
             if save {
-                field.stringValue = name + " 的测试标注"
-                field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
                 guard let check = buttons.first(where: { $0.toolTip == "确认标注" }),
-                      check.isEnabled else { throw DeviceTools.failure("Confirmation button did not enable") }
+                      !check.isEnabled else { throw DeviceTools.failure("Empty annotation can be saved") }
+                field.string = String(repeating: "测", count: 121)
+                field.didChangeText()
+                guard !check.isEnabled else { throw DeviceTools.failure("Overlong annotation can be saved") }
+                field.string = name + " 的测试标注\n保存后可在问题清单查看。"
+                field.didChangeText()
+                guard check.isEnabled else { throw DeviceTools.failure("Confirmation button did not enable") }
+                if theme == .aqua { try capture(tile, as: "annotation-light") }
+                else { try capture(tile, as: "annotation-dark") }
                 check.performClick(nil)
             } else {
                 guard let button = buttons.first(where: { $0.title == "取消" }) else {
@@ -97,9 +125,13 @@ import Cocoa
                 throw DeviceTools.failure("Annotation mode did not end for " + name)
             }
         }
-        try await test("模拟器", save: true)
-        try await test("取消测试", save: false)
-        try await test("USB iPhone", WiredIPhone(udid: "00008110-001C24580280401E", name: "USB iPhone"), save: true)
+        try await test("模拟器", save: true, size: CGSize(width: 290, height: 490),
+                       corner: CGPoint(x: 0.92, y: 0.53), theme: .aqua)
+        try await test("取消测试", save: false, size: CGSize(width: 170, height: 295),
+                       corner: CGPoint(x: 0.06, y: 0.92), theme: .darkAqua)
+        try await test("USB iPhone", WiredIPhone(udid: "00008110-001C24580280401E", name: "USB iPhone"),
+                       save: true, size: CGSize(width: 220, height: 450),
+                       corner: CGPoint(x: 0.08, y: 0.08), theme: .darkAqua)
         IssueInbox.shared.show()
         guard let table = try await waitFor({
             editorViews().compactMap { $0 as? NSTableView }.first { $0.numberOfRows == 2 }

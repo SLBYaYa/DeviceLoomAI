@@ -494,14 +494,17 @@ final class SimTile: NSView {
         let width = height * ratio
         let verticalSpace = max(0, deviceHeight - height - 2 * edge)
         let shortcutY = bottomSpace + verticalSpace / 2
-        shortcuts.frame = NSRect(x: (bounds.width - DeviceShortcuts.width) / 2, y: shortcutY,
-                                 width: DeviceShortcuts.width, height: DeviceShortcuts.height)
+        let dockWidth = min(DeviceShortcuts.width, max(1, bounds.width - 10))
+        shortcuts.frame = NSRect(x: (bounds.width - dockWidth) / 2, y: shortcutY,
+                                 width: dockWidth, height: DeviceShortcuts.height)
         bezel.frame = NSRect(x: (bounds.width - width - 2 * edge) / 2,
                              y: shortcutY + DeviceShortcuts.reservedHeight,
                              width: width + 2 * edge, height: height + 2 * edge)
         displayView.frame = bezel.bounds.insetBy(dx: edge, dy: edge)
         displayView.layer?.cornerRadius = bezel.screenRadius(inset: edge)
         updateIssuePin()
+        shortcuts.placeAgentActions()
+        layoutIssueEditor()
     }
 
     func toggleIssueAnnotation() {
@@ -541,6 +544,14 @@ final class SimTile: NSView {
         CATransaction.commit()
     }
 
+    private func layoutIssueEditor() {
+        guard let issueEditor, let issuePoint else { return }
+        let viewport = convert(displayView.bounds, from: displayView)
+        issueEditor.frame = bounds
+        issueEditor.position(in: viewport, at: CGPoint(x: viewport.minX + issuePoint.x * viewport.width,
+                                                       y: viewport.maxY - issuePoint.y * viewport.height))
+    }
+
     private func openIssueEditor(at location: CGPoint) {
         guard issueEditor == nil else { return }
         guard let contents = displayView.layer?.contents else {
@@ -562,7 +573,7 @@ final class SimTile: NSView {
         let point = CGPoint(x: location.x / displayView.bounds.width, y: 1 - location.y / displayView.bounds.height)
         let draft = IssueAnnotation(frame: frame, point: point)
         applyScreenContents(frame)
-        let editor = IssueAnnotationEditor()
+        let editor = IssueAnnotationEditor(frame: bounds)
         issueEditor = editor
         issuePoint = point
         updateIssuePin()
@@ -583,7 +594,10 @@ final class SimTile: NSView {
                 }
             }
         }
-        editor.show(at: location, in: displayView)
+        addSubview(editor)
+        layoutIssueEditor()
+        editor.layoutSubtreeIfNeeded()
+        editor.startEditing()
     }
 
     private func showContact(_ event: NSEvent?) {
@@ -716,6 +730,7 @@ final class SimTile: NSView {
     override func viewDidHide() {
         super.viewDidHide()
         cancelContact()
+        shortcuts.hideAgentActions()
         if isAnnotatingIssue { toggleIssueAnnotation() }
     }
 
@@ -723,6 +738,7 @@ final class SimTile: NSView {
         if let window {
             NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
             cancelContact()
+            shortcuts.hideAgentActions()
             if isAnnotatingIssue { toggleIssueAnnotation() }
         }
         if let newWindow {

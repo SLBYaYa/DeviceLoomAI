@@ -1,7 +1,7 @@
 import Cocoa
 
 final class DeviceShortcuts: NSView {
-    static let width: CGFloat = 186
+    static let width: CGFloat = 218
     static let height: CGFloat = 32
     static let gap: CGFloat = 7
     static let reservedHeight: CGFloat = height + gap
@@ -13,6 +13,8 @@ final class DeviceShortcuts: NSView {
     private let rotate = NSButton()
     private let agent = NSButton()
     private let screenshotOnly: Bool
+    private var agentActions: IssuePanelSurface?
+    private var eventMonitor: Any?
 
     init(owner: SimTile) {
         self.owner = owner
@@ -44,15 +46,26 @@ final class DeviceShortcuts: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+    }
+
     override func layout() {
         super.layout()
-        let width: CGFloat = screenshotOnly ? 40 : bounds.width - 2 * (Self.height + 7)
-        let start = screenshotOnly ? (bounds.width - width - Self.height - 7) / 2 : 0
+        let labelled = bounds.width >= 200
+        let agentWidth: CGFloat = labelled ? 64 : Self.height
+        let width: CGFloat = screenshotOnly ? 40 : max(1, bounds.width - Self.height - agentWidth - 14)
+        let start = screenshotOnly ? max(0, (bounds.width - width - agentWidth - 7) / 2) : 0
         group.frame = NSRect(x: start, y: 0, width: width, height: Self.height)
         row.frame = group.bounds.insetBy(dx: 3, dy: 2)
         rotate.frame = NSRect(x: group.frame.maxX + 7, y: 0, width: Self.height, height: Self.height)
         agent.frame = NSRect(x: (screenshotOnly ? group.frame.maxX : rotate.frame.maxX) + 7,
-                             y: 0, width: Self.height, height: Self.height)
+                             y: 0, width: agentWidth, height: Self.height)
+        agent.title = labelled ? "Agent" : ""
+        agent.font = .systemFont(ofSize: 11, weight: .semibold)
+        agent.imageHugsTitle = true
+        agent.imagePosition = labelled ? .imageLeft : .imageOnly
+        placeAgentActions()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -70,16 +83,22 @@ final class DeviceShortcuts: NSView {
 
     func showAnnotationMode(_ active: Bool) {
         agent.image = icon(active ? "ellipsis.bubble.fill" : "ellipsis.bubble")
-        agent.contentTintColor = active ? .controlAccentColor : nil
+        refreshColors()
         agent.toolTip = active ? "点设备画面标注问题" : "Agent · 问题标注与问题清单"
     }
 
     private func refreshColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            for view in [group, rotate, agent] {
+            for view in [group, rotate] {
                 view.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
                 view.layer?.borderColor = NSColor.separatorColor.cgColor
             }
+            let active = owner?.isAnnotatingIssue == true
+            agent.layer?.backgroundColor = (active ? IssuePanelSurface.color(0xE8EEFF, 0x263A6C) :
+                IssuePanelSurface.color(0xF5F7FB, 0x2A2F3C)).cgColor
+            agent.layer?.borderColor = (active ? IssuePanelSurface.color(0xB6C8FF, 0x516DB9) :
+                IssuePanelSurface.color(0xE0E6F1, 0x444A5A)).cgColor
+            agent.contentTintColor = IssuePanelSurface.color(0x3154A1, 0xBACEFF)
         }
     }
 
@@ -110,13 +129,120 @@ final class DeviceShortcuts: NSView {
     @objc private func rotateScreen() { owner?.invokeDeviceShortcut("rotate") }
 
     @objc private func openAgentMenu() {
-        let menu = NSMenu()
-        let title = owner?.isAnnotatingIssue == true ? "退出标注模式" : "标注问题"
-        menu.addItem(withTitle: title, action: #selector(toggleAnnotation), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "查看全部问题", action: #selector(openIssueList), keyEquivalent: "").target = self
-        menu.popUp(positioning: nil, at: NSPoint(x: agent.frame.minX, y: agent.frame.maxY), in: self)
+        if agentActions != nil {
+            hideAgentActions()
+            return
+        }
+        guard let owner else { return }
+        let panel = IssuePanelSurface()
+        let active = owner.isAnnotatingIssue
+        let mark = ActionRow(title: active ? "退出标注模式" : "标注问题",
+                             symbol: active ? "xmark.circle" : "mappin.circle",
+                             target: self, action: #selector(toggleAnnotation))
+        let all = ActionRow(title: "查看全部问题", symbol: "list.bullet.rectangle",
+                            target: self, action: #selector(openIssueList))
+        for row in [all, mark] { panel.addSubview(row) }
+        agentActions = panel
+        owner.addSubview(panel)
+        placeAgentActions()
+        window?.makeFirstResponder(mark)
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+            guard let self, let panel = self.agentActions else { return event }
+            if event.type == .keyDown {
+                if event.keyCode == 53 {
+                    self.hideAgentActions()
+                    self.window?.makeFirstResponder(self.agent)
+                    return nil
+                }
+                return event
+            }
+            if event.window !== panel.window ||
+                (!panel.bounds.contains(panel.convert(event.locationInWindow, from: nil)) &&
+                 !self.agent.bounds.contains(self.agent.convert(event.locationInWindow, from: nil))) {
+                self.hideAgentActions()
+            }
+            return event
+        }
     }
 
-    @objc private func toggleAnnotation() { owner?.toggleIssueAnnotation() }
-    @objc private func openIssueList() { IssueInbox.shared.show() }
+    func placeAgentActions() {
+        guard let owner, let panel = agentActions else { return }
+        let width = min(182, owner.bounds.width - 16)
+        guard width > 0 else { return }
+        let button = owner.convert(agent.bounds, from: agent)
+        let x = min(owner.bounds.maxX - width - 8, max(owner.bounds.minX + 8, button.maxX - width))
+        let height: CGFloat = 74
+        panel.frame = CGRect(x: x, y: min(button.maxY + 7, owner.bounds.maxY - height - 8),
+                             width: width, height: height).integral
+        for (index, row) in panel.subviews.enumerated() {
+            row.frame = CGRect(x: 5, y: 5 + CGFloat(index) * 32, width: width - 10, height: 32)
+        }
+    }
+
+    func hideAgentActions() {
+        agentActions?.removeFromSuperview()
+        agentActions = nil
+        if let eventMonitor {
+            NSEvent.removeMonitor(eventMonitor)
+            self.eventMonitor = nil
+        }
+    }
+
+    @objc private func toggleAnnotation() {
+        hideAgentActions()
+        owner?.toggleIssueAnnotation()
+    }
+
+    @objc private func openIssueList() {
+        hideAgentActions()
+        IssueInbox.shared.show()
+    }
+
+    private final class ActionRow: NSButton {
+        private var hover: NSTrackingArea?
+
+        init(title: String, symbol: String, target: AnyObject, action: Selector) {
+            super.init(frame: .zero)
+            cell = ItemCell()
+            self.title = title
+            self.target = target
+            self.action = action
+            alignment = .left
+            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+            imagePosition = .imageLeft
+            imageHugsTitle = true
+            font = .systemFont(ofSize: 12, weight: .medium)
+            isBordered = false
+            focusRingType = .exterior
+            wantsLayer = true
+            layer?.cornerRadius = 7
+            contentTintColor = .labelColor
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let hover { removeTrackingArea(hover) }
+            let next = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .activeInKeyWindow],
+                                      owner: self, userInfo: nil)
+            addTrackingArea(next)
+            hover = next
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                layer?.backgroundColor = IssuePanelSurface.color(0xEFF3FC, 0x343E56).cgColor
+            }
+        }
+
+        override func mouseExited(with event: NSEvent) { layer?.backgroundColor = nil }
+
+        private final class ItemCell: NSButtonCell {
+            override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+                super.drawInterior(withFrame: cellFrame.insetBy(dx: 7, dy: 0), in: controlView)
+            }
+        }
+    }
 }
