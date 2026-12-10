@@ -6,11 +6,27 @@
 
 ![DeviceLoomAI 同时显示 7 台 Android 和 iOS 模拟器的设备工作台](docs/screenshots/workspace.png)
 
-## 安装和打开
+## 已有功能
 
-需要 Mac、完整的 Xcode、至少一个 iOS 模拟器运行时、Homebrew 和 Python 3.10 或更新版本。首次打开 Xcode 完成初始化。用 `xcode-select -p` 检查是否指向完整的 Xcode，再用 `xcrun simctl list devices available` 查看可用模拟器。已在 Apple Silicon、macOS 27.2 和 Xcode 27.2 上验证源码安装。
+- **多设备工作台**。在同一个窗口实时预览和操作 iOS 模拟器与 Android 设备，支持网格、单台放大、置顶小窗和浅色／深色主题。
+- **设备操作**。支持点按、拖动、输入、截图、录屏、应用安装、UI 树和日志。iPhone Duo 模拟器支持折叠操作，真机与手机网页可接入 Appium。
+- **SimSlim 精简**。可一键精简启动 iOS 模拟器，也可查看内存、恢复服务和清理磁盘。同一台 iOS 18.6 模拟器实测内存从 2.48 GiB 降到 1.27 GiB，约减少 49%。[实测记录](STATUS.md)
+- **MCP 和开发 Agent**。一个 Codex 会话可领取并操作多台设备。内置 Agent 能调用设备操作、构建和测试，也能为项目配置编辑器的 MCP 连接。
+- **测试与 CI**。支持 `.mob`、Maestro、TypeScript e2e、XCTest 和 GitHub Actions。运行台可看执行历史、失败截图和日志，也可接管仍在线的测试设备。
+- **热重载与团队共享**。支持已接入的 SwiftUI Debug 组件、Flutter、React Native 和 Expo 开发流程。运行记录可通过 S3 或自托管服务共享，也可接入已配置的 SSH 设备主机。
 
-从项目源码压缩包解压，或从团队仓库克隆后进入项目根目录，运行：
+## 规划中的功能
+
+- 将多台设备的构建、安装和测试串成一条指令，并汇总各设备的结果。
+- 把手动演示录制为可编辑、可重放的测试，扩展 OCR 定位、系统弹窗处理和复杂测试脚本。
+- 为不同系统、尺寸、主题和折叠姿态建立截图基线，自动定位界面差异。
+- 导出可复现的失败证据，关联截图、录屏、日志和代码提交，并复用设备状态及测试数据。
+- 扩展 SwiftUI 自动接入与真机热重载，以及开发 Agent 的源码编辑、多轮会话和工作树管理。
+- 完善设备主机发现、跨主机并行测试、远程串流、团队托管和云构建发布。
+
+## 快速开始
+
+Mac 上安装完整的 Xcode、至少一个 iOS 模拟器运行时、Homebrew 和 Python 3.10+。克隆仓库后在项目根目录运行：
 
 ```sh
 brew install lycorp-jp/tap/sim-use
@@ -18,95 +34,15 @@ brew install lycorp-jp/tap/sim-use
 open build/DeviceLoomAI.app
 ```
 
-如果只用桌面端，安装 sim-use 后可运行 `./build.sh` 并打开应用。若默认 Python 较旧，通过 `PYTHON=/path/to/python3 ./scripts/setup.sh` 选择解释器。Android 需安装 SDK Platform Tools 并在 `adb devices` 中看到已授权设备。使用 iOS 服务精简、资源查看或磁盘清理时，另需把 `simslim` 安装到 PATH。
+用「启动设备」选择模拟器。Android 需要 SDK Platform Tools 和 ADB 授权。iOS 服务精简和资源管理需要单独安装 SimSlim。
 
-## 使用工作台
-
-1. 点击「启动设备」选择已安装的模拟器，或点击刷新同步从 Xcode 启动的设备。
-2. 在网格中点按或拖动设备画面。用密度选择器调整布局，用设备下拉框或卡片上的展开按钮切换单台放大视图。卡片右上角的「缩为悬浮小窗」按钮将这台设备置顶，支持点按、长按和拖动。点「返回工作台」恢复原来的窗口和设备选择。
-3. 工具栏的外观按钮可选「跟随系统、浅色、深色」。悬浮小窗、开发 Agent 和网页运行台同步使用这一偏好。
-4. 每台设备画面下方可直接返回主屏幕、保存截图、开始或停止录屏、切换竖屏和横屏。通过设备操作菜单可查看内存或精简服务。精简可能影响推送、搜索等功能。恢复全部服务会重启选中的模拟器。
-
-桌面端在可用的运行时上为每台可见设备预先连接触摸服务，鼠标按下、移动和松开都会直接送入对应模拟器。连接未就绪时，桌面端在松手后通过 sim-use 执行整个手势。MCP 根据目标设备使用 sim-use、Duo 原生触控、ADB 或 Appium。触摸协议参考 [idb 的模拟器实现](https://github.com/facebook/idb)。
-
-Android 预览优先使用连续视频流，支持横竖屏切换。iPhone、Android 和 Duo 使用各自的窄边框与圆角。
-
-桌面卡片可录屏、看日志、读 UI、调试和管理设备。在顶部点击「运行台」打开测试编辑器、运行历史与设备接管。
-
-[桌面设备](docs/DESKTOP.md) · [设备与 Appium](docs/DEVICES.md) · [SwiftUI 热重载](docs/SWIFTUI.md) · [工作流和 CI](docs/WORKFLOWS.md) · [运行台、SSH 和团队共享](docs/HOST.md) · [功能与验收](docs/PARITY.md)
-
-## iOS 模拟器内存精简
-
-在「启动设备 → SimSlim 精简启动」选择一台已关机的 iOS 模拟器。DeviceLoomAI 通过官方 CLI 启动，再在当前会话应用默认精简配置。已经开机的设备可从卡片菜单选择「精简后台服务」。
-
-同一台 iOS 18.6 测试模拟器启用「精简服务」后，模拟器进程的内存占用从 **2.48 GiB 降到 1.27 GiB**，少 **1.21 GiB（约 49%）**，进程数从 **167 降到 83**。这是一次精简前后的同设备测量，实际节省量取决于运行时和测试负载。[本机实测记录](STATUS.md#2026-12-10-本机验收)
-
-**上游依赖**。DeviceLoomAI 的桌面和 MCP 会调用独立安装的 SimSlim CLI（MIT 许可证），执行 iOS 模拟器资源测量、服务精简和恢复。桌面也用它分析和清理模拟器磁盘。SimSlim 按需单独安装。[SimSlim 源码与安装说明](https://github.com/MobAI-App/simslim)
-
-## 在 Codex 中使用
-
-把此项目根目录作为 Codex 的工作目录打开，在受信任的项目中载入自带的 MCP 配置。可用 `codex mcp get simgrid` 检查配置。也可以在其他项目中注册本机这一份工具：
+用 Codex 打开项目并加载自带的 MCP 配置。其他项目也可从 DeviceLoomAI 源码根目录执行以下命令，注册本机的 MCP 服务：
 
 ```sh
-# 在 DeviceLoomAI 源码根目录执行一次
 codex mcp add simgrid-local -- "$PWD/build/agent-venv/bin/python" "$PWD/agent/server.py"
 ```
 
-例如告诉 Codex「用 DeviceLoomAI 列出设备，领取两台 iPhone；在第一台构建并运行这个工程的 App，在第二台跑测试，把测试结果的路径给我」。具体操作为 `list_devices`、对每台设备调用 `claim_device`、然后使用 `build_and_run` 或 `run_xcode_tests`。传入应用工程的 .xcworkspace 或 .xcodeproj 路径和 scheme 名称。可用 `read_ui`、`tap`、`swipe`、`screenshot` 检查运行结果。完成后调用 `release_device`，MCP 进程退出也会释放设备锁。
-
-构建与测试日志及 .xcresult 位于 `~/Library/Developer/SimGrid/Runs`，编译缓存位于同目录的上一级 DerivedData 中。测试使用所选模拟器并关闭 Xcode 并行克隆。模拟器显示和操作都在本机执行，Xcode 工程自己的脚本及网络依赖按工程配置运行。
-
-[功能范围与实测记录](STATUS.md)
-
-## 本地或 CI 运行测试
-
-在有 Xcode 和已启动模拟器的 macOS runner 上完成上述安装，然后运行：
-
-```sh
-build/agent-venv/bin/python agent/ci.py test --device "$DEVICE_UDID" --project "$XCODE_PROJECT" --scheme "$SCHEME"
-```
-
-成功时输出包含运行日志及 .xcresult 路径的 JSON，失败时退出码为 1。CI 可按这些路径收集产物。将 `test` 改为 `build` 可构建、安装并启动应用。同一台设备在 CLI 和 MCP 之间使用同一把锁。
-
-使用多次 `--device` 可并发运行同一测试。GitHub Actions 使用 `action.yml`，其他 CI 可调用 `scripts/ci-runner.py`。无桌面主机可执行 `python3 scripts/setup-agent.py` 安装 CLI 和运行台。
-
-## 开发 Agent、测试和团队
-
-- 在工具栏打开「开发 Agent」，选一台或多台设备，描述要检查的行为。可从同一面板给选定项目生成 Codex、Claude Code、Cursor 或 VS Code 的 MCP 配置。
-- 运行台可以跑 DeviceLoomAI 工作流和 TypeScript e2e 项目。e2e 项目安装自己的 Node 依赖，并在项目根目录提供设备引擎配置。
-- 团队共享可以用 S3 或自托管 HTTP 服务。自托管服务提供每人独立凭据、成员角色与项目总配额，运行台可以管理成员和配额。
-- 设备性能工具可读取 Android 应用帧时间与电池指标，并逐帧分析录屏。指标覆盖取决于目标设备和系统提供的数据。
-
-[工作流与 e2e](docs/WORKFLOWS.md) · [e2e 项目配置](docs/E2E.md) · [团队部署与模型配置](docs/HOST.md) · [性能和设备设置](docs/DEVICES.md)
-
-## 面向 AI 开发的路线
-
-以下是计划推进的开发能力。
-
-1. **一条指令完成开发验收**。从同一 Codex 会话为多台设备分配任务，串联构建、安装、启动、测试，汇总每台设备的结果。
-2. **把手动演示保存为回归用例**。从桌面记录点击、拖动、输入和界面状态，生成可编辑、可重放的 `.mob` 或 e2e 测试。
-3. **对比多设备和主题**。固定相同步骤，对比 iOS、Android、深浅色、屏幕尺寸和折叠姿态，标出布局差异。
-4. **导出可复现的失败证据**。合并截图、UI 树、日志、录屏、提交和设备状态，方便开发者或下一个 AI 会话复跑。
-5. **复用设备环境和测试数据**。保存已安装应用、权限、测试账号和本地夹具，每次从可重复的初始状态开始。
-
-## 尚未覆盖的功能
-
-### 仍需实现或扩展
-
-| 项目 | 目前边界 |
-| --- | --- |
-| SwiftUI 通用热重载 | 已支持 Debug 模拟器内预先接入的组件。现有工程的自动接入、宿主代码、资源与依赖变更后的热更新、真机热重载和 Linux SwiftUI 预览待补。 |
-| 内置 Agent 与工作区 | 已能操作选定设备和执行指定项目的构建、测试。通用源码编辑、多轮项目会话、自动分配工作树及设备、PR 管理仍需补。 |
-| .mob / e2e / Maestro | 已支持常用脚本和 Web 动作，已运行原版 TypeScript e2e 用例。完整 DSL 谓词、系统弹窗策略、OCR 选择、凭据与复杂夹具等互操作能力仍有差距。 |
-| 测试探索与故障分析 | 已能生成测试草稿、根据失败结果修复和逐帧分析录屏。完整的自主探索、多设备视觉基线及应用崩溃证据关联待补。 |
-| 远端与 CI | 已支持配置好的 SSH 主机与失败接管。设备主机自动发现、托管 CI 反向连接、跨 runner 自动分片、低延迟远程串流、Mac 离线后的 iPhone 直连和云手机会话待补。 |
-| 团队服务 | 已有自托管服务、成员权限、总配额和自动同步。仍缺由 DeviceLoomAI 运营的账号服务、组织登录、生产托管和备份。 |
-| 云构建与分发 | 已有远端构建及签名成品上传入口。按需云 Mac 的创建与回收、OTA 安装链接和完整发布管理待补。 |
-| 测试环境模拟 | 已有定位、深浅色、部分生物识别等设备环境控制。通用相机、网络响应、权限状态和登录状态 mock 待补。 |
-| HTTP 与 Webhook | 已有 HTTP 工具调用和设备连接／断开事件。与上游完整 HTTP 路由、命名 API 和桥接事件的兼容还需扩展。 |
-| Android 外观 | 已支持通用 Android 前框。按机型匹配机身尺寸、玻璃圆角、挖孔及侧键位置仍待补。 |
-
-[逐功能实现与测试证据](docs/PARITY.md)
+[桌面工作台](docs/DESKTOP.md) · [设备接入](docs/DEVICES.md) · [测试与 CI](docs/WORKFLOWS.md) · [e2e 配置](docs/E2E.md) · [SwiftUI 热重载](docs/SWIFTUI.md) · [SSH 和团队共享](docs/HOST.md) · [功能与实测](docs/PARITY.md)
 
 ## 第三方组件与工具
 
