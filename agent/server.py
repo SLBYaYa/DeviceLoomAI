@@ -1,0 +1,447 @@
+import asyncio
+import json
+import os
+from collections import defaultdict
+from pathlib import Path
+from contextlib import asynccontextmanager
+import struct
+
+from mcp.server.fastmcp import FastMCP, Image
+
+import android_ui
+from devices import Leases, canonical_device, device_kind, target_id
+from device_backend import adb, app_action, app_id, capture, inventory, local_duo, physical_devices, tool_path
+from iphone import AppiumSessions
+from fold_device import touch_panel
+from mobile_web import register as register_browser_tools
+from recording import Recordings
+from device_tools import register as register_device_tools
+from extensions import register_extensions
+from xcode import perform
+
+iphone = AppiumSessions()
+recordings = Recordings()
+
+
+async def close_controls(device):
+    from metro import sessions as metro_sessions
+    from flutter_reload import sessions as flutter_sessions
+    from swiftui_reload import watches as swiftui_watches
+    from performance import metrics
+    async def finish_metrics_and_controls():
+        try:
+            await metrics.release(device)
+        finally:
+            await iphone.close(device)
+
+    tasks = [finish_metrics_and_controls(), metro_sessions.stop(device), flutter_sessions.stop(device),
+             swiftui_watches.stop_device(device)]
+    if device in recordings.active:
+        tasks.append(recordings.stop(device))
+    try:
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+    finally:
+        recordings.active.pop(device, None)
+
+
+@asynccontextmanager
+async def lifespan(server):
+    try:
+        yield {}
+    finally:
+        try:
+            await asyncio.gather(*(close_controls(d) for d in list(leases.files)), return_exceptions=True)
+            await cleanup_extensions()
+        finally:
+            leases.close()
+
+
+mcp = FastMCP("SimGrid", lifespan=lifespan)
+leases = Leases(Path.home() / "Library/Application Support/SimGrid/leases")
+# Serialize the whole operation, including releases, on each device.
+queues = defaultdict(asyncio.Lock)
+
+
+def process_env():
+    paths = [os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    adb_path = tool_path("adb")
+    if adb_path:
+        paths.append(str(Path(adb_path).parent))
+    return {**os.environ, "PATH": os.pathsep.join(paths)}
+
+
+async def run(*args, input_data=None, timeout=45):
+    process = await asyncio.create_subprocess_exec(
+        *args, env=process_env(),
+        stdin=asyncio.subprocess.PIPE if input_data is not None else asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(input_data), timeout=timeout)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    if process.returncode:
+        detail = (stderr or stdout).decode(errors="replace").strip()
+        raise ValueError(f"{args[0]} exited {process.returncode}: {detail}")
+    return stdout
+
+
+async def booted():
+    return [dict(d, claimed_here=d["udid"] in leases.files) for d in await inventory(run)]
+
+
+@mcp.tool()
+async def list_devices() -> list[dict]:
+    """List booted iOS simulators, connected Android devices/emulators and paired connected iOS devices."""
+    return await booted()
+
+
+@mcp.tool()
+async def ios_device_readiness(appium_port: int = 4723) -> dict:
+    """Report paired devices and local Appium/signing prerequisites without opening an app or reading device screens."""
+    import httpx
+    if not 1 <= appium_port <= 65535:
+        raise ValueError("Invalid Appium TCP port")
+    devices = await physical_devices(run, include_unavailable=True)
+    try:
+        output = await run("security", "find-identity", "-v", "-p", "codesigning", timeout=5)
+        signing_identity = any(b"Apple Development:" in line or b"iPhone Developer:" in line for line in output.splitlines())
+    except (OSError, ValueError, TimeoutError):
+        signing_identity = None
+    try:
+        async with httpx.AsyncClient(trust_env=False, timeout=2) as client:
+            response = await client.get(f"http://127.0.0.1:{appium_port}/status")
+            ready = response.is_success and response.json()["value"].get("ready") is True
+    except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError):
+        ready = False
+    return {"devices": devices, "local_appium_ready": ready, "development_identity_present": signing_identity,
+            "requires_device_test": ["WebDriverAgent provisioning", "Safari Web Inspector"]}
+
+
+@mcp.tool()
+async def claim_device(device: str) -> str:
+    """Claim one device from list_devices for this session. Repeat for additional devices."""
+    canonical = canonical_device(device)
+    async with queues[canonical]:
+        if canonical not in leases.files and canonical not in {d["udid"] for d in await inventory(run, device_kind(canonical))}:
+            raise ValueError(f"{canonical} is not connected and available")
+        return leases.claim(canonical)
+
+
+@mcp.tool()
+async def release_device(device: str) -> str:
+    """Release this device and stop its recording and iOS control session."""
+    canonical = canonical_device(device)
+    async with queues[canonical]:
+        leases.require(canonical)
+        try:
+            await close_controls(canonical)
+        finally:
+            leases.release(canonical)
+        return f"Released {canonical}"
+
+
+async def simuse(canonical, *args, input_data=None):
+    output = await run("sim-use", *args, "--device", target_id(canonical), input_data=input_data)
+    return output.decode().strip()
+
+
+async def android_bridge(canonical, *args, input_data=None):
+    """Return None when native ADB should handle the request."""
+    if not tool_path("sim-use"):
+        return None
+    try:
+        output = await simuse(canonical, *args, input_data=input_data)
+        if output.startswith("{"):
+            try:
+                response = json.loads(output)
+            except json.JSONDecodeError:
+                response = {}
+            if response.get("ok") is False:
+                raise ValueError(str(response.get("error", "Android bridge request failed")))
+        return output
+    except FileNotFoundError:
+        return None
+    except (ValueError, TimeoutError) as error:
+        # Reading the hierarchy is repeatable. Retry a mutation only if the
+        # bridge failed its adb lookup before it could contact the device.
+        if args[0] == "ui" or "adb is not on path" in str(error).lower():
+            return None
+        raise
+
+
+@mcp.tool()
+async def initialize_android_controls(device: str) -> str:
+    """Install and initialize the sim-use accessibility bridge on the claimed Android device."""
+    async with queues[canonical_device(device)]:
+        canonical = leases.require(device)
+        if device_kind(canonical) != "android":
+            raise ValueError("An Android target is required")
+        return (await run("sim-use", "android", "init", "--device", target_id(canonical), timeout=180)).decode().strip()
+
+
+@mcp.tool()
+async def connect_ios_controls(device: str, appium_port: int = 4723, wda_port: int = 0) -> str:
+    """Start a local Appium XCUITest session for a paired iPhone. Uses the claimed hardware UDID."""
+    async with queues[canonical_device(device)]:
+        canonical = leases.require(device)
+        if device_kind(canonical) != "iphone":
+            raise ValueError("A physical iOS target is required")
+        return await iphone.connect(canonical, appium_port, wda_port)
+
+
+@mcp.tool()
+async def read_ui(device: str) -> str:
+    """Read the current accessibility outline or physical iOS XCTest XML source."""
+    async with queues[canonical_device(device)]:
+        canonical = leases.require(device)
+        kind = device_kind(canonical)
+        if kind == "iphone":
+            result = await iphone.command(canonical, "GET", "/source")
+        elif kind == "android":
+            result = await android_bridge(canonical, "ui")
+            if result is None:
+                tree = await android_ui.source(run, target_id(canonical))
+                result = android_ui.ET.tostring(tree, encoding="unicode")
+        else:
+            result = await simuse(canonical, "ui")
+        return f"{canonical}\n{result}"
+
+
+async def tap_element(device, selector, value):
+    async with queues[canonical_device(device)]:
+        canonical = leases.require(device)
+        if device_kind(canonical) == "iphone":
+            await iphone.tap_element(canonical, selector, value)
+            return canonical
+        if device_kind(canonical) == "android":
+            result = await android_bridge(canonical, "tap", "--" + selector, value)
+            if result is None:
+                await android_ui.tap_element(run, target_id(canonical), selector, value)
+                return canonical
+            return canonical + "\n" + result
+        return canonical + "\n" + await simuse(canonical, "tap", "--" + selector, value)
+
+
+@mcp.tool()
+async def tap(device: str, label: str) -> str:
+    """Tap an element by its accessibility label."""
+    return await tap_element(device, "label", label)
+
+
+@mcp.tool()
+async def tap_id(device: str, identifier: str) -> str:
+    """Tap an element by its accessibility identifier."""
+    return await tap_element(device, "id", identifier)
+
+
+async def point_input(canonical, x, y, *, visual=False):
+    if device_kind(canonical) == "iphone":
+        await iphone.mobile(canonical, "tap", {"x": x, "y": y})
+    elif device_kind(canonical) == "android":
+        await run(adb(), "-s", target_id(canonical), "shell", "input", "tap", str(x), str(y))
+    elif local_duo(target_id(canonical)):
+        await touch_panel(canonical, (x, y), space="visual" if visual else "native")
+    elif visual:
+        await simuse(canonical, "touch", "--x", str(x), "--y", str(y), "--coordinate-space", "ui",
+                     "--down", "--up", "--delay", "0.05")
+    else:
+        await simuse(canonical, "tap", "--point", f"{x},{y}")
+    return canonical
+
+
+@mcp.tool()
+async def tap_point(device: str, x: int, y: int) -> str:
+    """Tap in iOS simulator native portrait points, iPhone viewport points, or Android display pixels."""
+    async with queues[canonical_device(device)]:
+        return await point_input(leases.require(device), x, y)
+
+
+@mcp.tool()
+async def tap_fraction(device: str, x: float, y: float) -> str:
+    """Tap a normalized [0,1] point in the screenshot's displayed orientation."""
+    if not 0 <= x <= 1 or not 0 <= y <= 1:
+        raise ValueError("Coordinates must be in [0, 1]")
+    async with queues[canonical_device(device)]:
+        canonical = leases.require(device)
+        kind = device_kind(canonical)
+        if kind == "simulator" and local_duo(target_id(canonical)):
+            await touch_panel(canonical, (x, y), space="fraction")
+            return canonical
+        if kind == "iphone":
+            screen = await iphone.command(canonical, "GET", "/window/rect")
+            width, height = screen["width"], screen["height"]
+        elif kind == "android":
+            image = await capture(run, canonical)
+            width, height = struct.unpack(">II", image[16:24])
+        else:
+            data = json.loads(await simuse(canonical, "ui", "--json", "--no-raw"))["data"]["screen"]
+            width, height = data["width"], data["height"]
+        if width <= 0 or height <= 0:
+            raise ValueError("Device reported an empty screen")
+        return await point_input(canonical, round((width - 1) * x), round((height - 1) * y), visual=True)
+
+
+@mcp.tool()
+async def swipe(device: str, x1: int, y1: int, x2: int, y2: int) -> str:
+    """Swipe between device points (iOS) or display pixels (Android)."""
+    async with queues[canonical_device(device)]:
+        canonical = leases.require(device)
+        kind = device_kind(canonical)
+        if kind == "iphone":
+            await iphone.mobile(canonical, "dragFromToForDuration",
+                                {"fromX": x1, "fromY": y1, "toX": x2, "toY": y2, "duration": 0.5})
+        elif kind == "android":
+            await run(adb(), "-s", target_id(canonical), "shell", "input", "swipe", *map(str, [x1, y1, x2, y2, 300]))
+        elif local_duo(target_id(canonical)):
+            await touch_panel(canonical, (x1, y1), (x2, y2), space="native")
+        else:
+            await simuse(canonical, "swipe", "--from", f"{x1},{y1}", "--to", f"{x2},{y2}")
+        return canonical
+
+
+async def enter_text(device, text, verb):
+    async with queues[canonical_device(device)]:
+        canonical = leases.require(device)
+        if device_kind(canonical) == "iphone":
+            await iphone.type_text(canonical, text)
+        elif device_kind(canonical) == "android":
+            if await android_bridge(canonical, verb, "--stdin", input_data=text.encode()) is None:
+                await android_ui.enter_text(run, target_id(canonical), text)
+        else:
+            if device_kind(canonical) == "simulator" and verb == "type" and not text.isascii():
+                raise ValueError("Use paste_text for Unicode input on an iOS simulator")
+            await simuse(canonical, verb, "--stdin", input_data=text.encode())
+        return canonical
+
+
+@mcp.tool()
+async def type_text(device: str, text: str) -> str:
+    """Enter characters into the focused control (US keyboard on iOS Simulator)."""
+    return await enter_text(device, text, "type")
+
+
+@mcp.tool()
+async def paste_text(device: str, text: str) -> str:
+    """Enter Unicode text. Simulator paste requires a connected hardware keyboard."""
+    return await enter_text(device, text, "paste")
+
+
+async def application(device, action, value=None):
+    async with queues[canonical_device(device)]:
+        canonical = leases.require(device)
+        if action == "terminate" and device_kind(canonical) == "iphone":
+            result = await iphone.mobile(canonical, "terminateApp", {"bundleId": app_id(value)})
+        else:
+            result = await app_action(run, canonical, action, value)
+        return f"{canonical}\n{result}"
+
+
+@mcp.tool()
+async def launch_app(device: str, bundle_id: str) -> str:
+    """Launch the installed application by its bundle ID or Android package name."""
+    return await application(device, "launch", bundle_id)
+
+
+@mcp.tool()
+async def list_apps(device: str) -> str:
+    """List applications installed on the claimed target."""
+    return await application(device, "list")
+
+
+@mcp.tool()
+async def install_app(device: str, path: str) -> str:
+    """Install a local .apk on Android or a compatible .app bundle on iOS."""
+    return await application(device, "install", path)
+
+
+@mcp.tool()
+async def terminate_app(device: str, bundle_id: str) -> str:
+    """Terminate an application by its bundle ID or Android package name."""
+    return await application(device, "terminate", bundle_id)
+
+
+def require_apple(device):
+    canonical = leases.require(device)
+    if device_kind(canonical) == "android":
+        raise ValueError("This operation requires an iOS simulator or physical device")
+    return canonical
+
+
+def require_simulator(device):
+    canonical = leases.require(device)
+    if device_kind(canonical) != "simulator":
+        raise ValueError("This operation requires an iOS simulator")
+    return canonical
+
+
+@mcp.tool()
+async def build_and_run(device: str, project: str, scheme: str) -> dict:
+    """Build a local Xcode application scheme, install and launch it on the claimed device."""
+    async with queues[canonical_device(device)]:
+        return await perform(run, project, scheme, require_apple(device), test=False)
+
+
+@mcp.tool()
+async def run_xcode_tests(device: str, project: str, scheme: str) -> dict:
+    """Run an Xcode scheme's tests on the claimed iOS device. Keep the log and xcresult."""
+    async with queues[canonical_device(device)]:
+        return await perform(run, project, scheme, require_apple(device), test=True)
+
+
+@mcp.tool()
+async def memory_report(device: str) -> dict:
+    """Measure simulator process footprint and inspect its managed background services."""
+    async with queues[canonical_device(device)]:
+        udid = require_simulator(device)
+        memory, services = await asyncio.gather(
+            run("simslim", "measure", udid, "--json"),
+            run("simslim", "status", udid, "--json"),
+        )
+        return {"udid": udid, "memory": json.loads(memory), "services": json.loads(services)}
+
+
+@mcp.tool()
+async def slim_device(device: str, keep_categories: list[str] | None = None) -> str:
+    """Disable optional simulator services live. Keep needed categories such as store or photos."""
+    async with queues[canonical_device(device)]:
+        udid = require_simulator(device)
+        args = ["simslim", "on", udid, "--no-reboot"]
+        if keep_categories:
+            args.extend(["--except", ",".join(keep_categories)])
+        result = await run(*args, timeout=660)
+        return f"{udid}\n{result.decode().strip()}"
+
+
+@mcp.tool()
+async def restore_services(device: str) -> str:
+    """Restore all SimSlim-managed services to stock. Reboots the simulator."""
+    async with queues[canonical_device(device)]:
+        udid = require_simulator(device)
+        result = await run("simslim", "off", udid, timeout=660)
+        return f"{udid}\n{result.decode().strip()}"
+
+
+@mcp.tool()
+async def screenshot(device: str):
+    """Return the target ID and a PNG image of its current display."""
+    async with queues[canonical_device(device)]:
+        udid = leases.require(device)
+        return [udid, Image(data=await capture(run, udid), format="png")]
+
+
+register_device_tools(mcp, leases, queues, run, iphone, recordings)
+register_browser_tools(mcp, leases, queues, run, iphone)
+cleanup_extensions = register_extensions(mcp, leases, queues, run)
+
+
+if __name__ == "__main__":
+    try:
+        mcp.run(transport="stdio")
+    finally:
+        leases.close()

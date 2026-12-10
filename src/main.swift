@@ -1,0 +1,995 @@
+import UniformTypeIdentifiers
+import Cocoa
+import IOSurface
+import ObjectiveC
+
+@_silgen_name("SGLoadFrameworks") func SGLoadFrameworks() -> Bool
+@_silgen_name("SGFetchBooted") func SGFetchBooted() -> NSArray?
+@_silgen_name("SGFrameForSize") func SGFrameForSize(_ dev: AnyObject, _ width: Int32, _ height: Int32) -> AnyObject?
+
+final class FlippedView: NSView { override var isFlipped: Bool { true } }
+
+// MARK: - Tile (card with phone bezel + live IOSurface)
+
+final class SimTile: NSView {
+    let displayView = NSView(frame: .zero)
+    let bezel = BezelView()
+    private let contact = CALayer()
+    private let resources = NSPopUpButton(frame: .zero, pullsDown: true)
+    var device: AnyObject?
+    var deviceName = "?"
+    var curSurface: AnyObject?
+    let android: AndroidDevice?
+    private let androidPreview: AndroidPreview?
+    private var androidFrame: AndroidPreview.Frame?
+    private var androidSnapshotSize = CGSize.zero
+    private lazy var deviceMenu = DeviceMenu(tile: self)
+    private lazy var shortcuts = DeviceShortcuts(owner: self)
+    weak var debuggerLease: DeviceTools.Lease?
+    private var gestureLease: DeviceTools.Lease?
+    private let digitizer: SGTouchChannel?
+    var readyForTouch: Bool { digitizer?.readyForTouch == true && (!foldable || digitizer?.displayUUID != nil) }
+    private var directContact = false
+    private var pendingFallbackGestures = 0
+    private var lastLocation = CGPoint.zero
+    private var nextFrame: TimeInterval = 0
+    private var displayGeneration = 0
+    private var fastFramesUntil: TimeInterval = 0
+    private let input: DeviceTools.Input
+    private var header: NSStackView!
+    let indexLabel = NSTextField(labelWithString: "")
+    var onDisplayResize: (() -> Void)?
+    var androidAspect: CGFloat? { android != nil && surfH > 0 ? surfW / surfH : nil }
+    var onFocus: (() -> Void)?
+    var onMini: (() -> Void)?
+    var onRefresh: (() -> Void)?
+    var isMini = false {
+        didSet {
+            header.isHidden = isMini
+            needsLayout = true
+        }
+    }
+    private let inputQueue = DispatchQueue(label: "SimGrid.device")
+    private var press: (point: CGPoint, time: TimeInterval, windowPoint: CGPoint)?
+    private var dragged = false
+    let foldable: Bool
+    private(set) var activeDisplayID: Int?
+    private var panelTurns = 0
+    private var manualTurns = 0
+    private var panelSize: (Int32, Int32) = (0, 0)
+    private var nextPanelCheck: TimeInterval = 0
+    private var panelPending = false
+    private var previewTurns: Int { (panelTurns + manualTurns) % 4 }
+    var rotateScreen: Bool { previewTurns % 2 == 1 }
+    var isDeviceLandscape: Bool { rotateScreen ? surfH > surfW : surfW > surfH }
+
+    struct Panel: Decodable {
+        let nativeSize: [Int32]
+        let displayId: Int?
+        let currentOrientation, backlightState, uniqueId: String?
+    }
+    private struct PanelTable: Decodable { let displays: [Panel] }
+
+    var surfW: CGFloat = 0
+    var surfH: CGFloat = 0
+    private lazy var ciCtx = CIContext()
+    private let frames = DispatchQueue(label: "SimGrid.frames", qos: .userInitiated)
+    private var framePending = false
+
+    let udid: String
+    var inventoryKey: String { android == nil ? udid : "android:" + udid }
+
+    private func refreshChromeColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+            layer?.borderColor = NSColor.separatorColor.cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshChromeColors()
+    }
+
+    init(device: AnyObject?, name: String, udid: String, index: Int, android: AndroidDevice? = nil, foldable: Bool = false) {
+        self.udid = udid
+        self.foldable = foldable
+        input = DeviceTools.Input(device: udid)
+        self.android = android
+        androidPreview = android.map(AndroidPreview.init)
+        digitizer = device.map { SGTouchChannel(device: $0) }
+        deviceName = name
+        self.device = device
+        super.init(frame: .zero)
+        wantsLayer = true
+        refreshChromeColors()
+        layer?.cornerRadius = 10
+        layer?.borderWidth = 0.6
+
+        // header: index + name + icon
+        let idx = indexLabel
+        idx.stringValue = String(index)
+        idx.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        idx.textColor = .secondaryLabelColor
+        let tl = NSTextField(labelWithString: name)
+        tl.font = .systemFont(ofSize: 13, weight: .semibold)
+        tl.toolTip = name
+        tl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tl.lineBreakMode = .byTruncatingTail
+        resources.isBordered = false
+        resources.addItem(withTitle: "")
+        resources.setAccessibilityLabel("设备操作")
+        resources.toolTip = "设备操作 · " + name
+        if let menu = resources.menu { deviceMenu.populate(menu) }
+        let contextMenu = NSMenu()
+        deviceMenu.populate(contextMenu)
+        self.menu = contextMenu
+        recordingChanged(DeviceRecording.isRecording(udid))
+        let focus = NSButton(image: NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right",
+            accessibilityDescription: "切换单设备视图")!, target: self, action: #selector(focusDevice))
+        focus.isBordered = false
+        focus.toolTip = "切换单设备视图"
+        let mini = NSButton(image: NSImage(systemSymbolName: "pip.enter", accessibilityDescription: "缩为悬浮小窗")!,
+                            target: self, action: #selector(openMini))
+        mini.isBordered = false
+        mini.toolTip = "缩为悬浮小窗"
+        header = NSStackView(views: [idx, tl, NSView(), resources, mini, focus])
+        header.orientation = .horizontal
+        header.spacing = 6
+        header.translatesAutoresizingMaskIntoConstraints = false
+
+        displayView.wantsLayer = true
+        displayView.layerContentsPlacement = android == nil ? .scaleAxesIndependently : .scaleProportionallyToFit
+        displayView.setAccessibilityElement(true)
+        displayView.setAccessibilityRole(.image)
+        displayView.setAccessibilityLabel(name + " 模拟器屏幕")
+        bezel.addSubview(displayView)
+        addSubview(header)
+        addSubview(bezel)
+        addSubview(shortcuts)
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            header.heightAnchor.constraint(equalToConstant: 22)
+        ])
+        displayView.layer?.masksToBounds = true
+        contact.bounds = CGRect(x: 0, y: 0, width: 18, height: 18)
+        contact.cornerRadius = 9
+        contact.borderWidth = 1.5
+        contact.borderColor = NSColor.white.cgColor
+        contact.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.65).cgColor
+        contact.isHidden = true
+        displayView.layer?.addSublayer(contact)
+
+        digitizer?.prepare()
+        bezel.deviceStyle = android != nil ? .android : (foldable ? .duo : .iphone)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func openMini() { onMini?() }
+    @objc private func focusDevice() { onFocus?() }
+    func invokeDeviceShortcut(_ key: String) { deviceMenu.invokeShortcut(key) }
+
+    func recordingChanged(_ active: Bool) {
+        shortcuts.showRecording(active)
+        let symbol = active ? "record.circle.fill" : "ellipsis.circle"
+        resources.item(at: 0)?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: active ? "正在录屏" : "设备操作")
+        resources.contentTintColor = active ? .systemRed : nil
+        for menu in [resources.menu, self.menu] {
+            menu?.items.first { $0.representedObject as? String == "record" }?.title = active ? "停止录屏" : "开始录屏…"
+        }
+    }
+
+    func measureMemory() { resourceAction(nil) }
+    func slimDevice() { resourceAction("on") }
+    func restoreDevice() { resourceAction("off") }
+
+    private func resourceAction(_ mode: String?) {
+        if let mode {
+            let prompt = NSAlert()
+            prompt.messageText = deviceName
+            prompt.informativeText = mode == "on" ? "精简会停用部分后台服务，可能影响推送、搜索和照片。"
+                                                  : "恢复所有托管服务将重新启动这台模拟器。"
+            prompt.addButton(withTitle: mode == "on" ? "精简服务" : "恢复并重启")
+            prompt.addButton(withTitle: "取消")
+            guard prompt.runModal() == .alertFirstButtonReturn else { return }
+        }
+        resources.isEnabled = false
+        resources.item(at: 0)?.image = NSImage(systemSymbolName: "hourglass", accessibilityDescription: "正在读取或更新设备资源")
+        inputQueue.async {
+            defer {
+                DispatchQueue.main.async {
+                    self.resources.isEnabled = true
+                    self.recordingChanged(DeviceRecording.isRecording(self.udid))
+                }
+            }
+            do {
+                if let mode {
+                    try DeviceTools.changeServices(device: self.udid, mode: mode)
+                }
+                let memory = try DeviceTools.run("simslim", ["measure", self.udid, "--json"])
+                let status = try DeviceTools.run("simslim", ["status", self.udid, "--json"])
+                struct Memory: Decodable { let bytes: Int64; let processes: Int }
+                struct Services: Decodable { let managedDisabled, managedTotal: Int }
+                let usage = try JSONDecoder().decode(Memory.self, from: memory)
+                let services = try JSONDecoder().decode(Services.self, from: status)
+                let size = ByteCountFormatter.string(fromByteCount: usage.bytes, countStyle: .memory)
+                DispatchQueue.main.async {
+                    let info = NSAlert()
+                    info.messageText = self.deviceName
+                    info.informativeText = "内存占用 \(size) · \(usage.processes) 个进程\n已禁用 \(services.managedDisabled) / \(services.managedTotal) 项托管服务"
+                    if let window = self.window { info.beginSheetModal(for: window) }
+                }
+            } catch { DispatchQueue.main.async { self.presentError(error) } }
+        }
+    }
+
+    func togglePreviewRotation() {
+        showDeviceOrientation(turns: (manualTurns + 1) % 4)
+    }
+
+    func showDeviceOrientation(turns: Int) {
+        guard turns != manualTurns else { return }
+        let oldShape = rotateScreen
+        cancelContact()
+        manualTurns = turns
+        refreshDisplay()
+        if oldShape != rotateScreen { onDisplayResize?() }
+    }
+
+    func showPanel(_ panel: Panel) {
+        let orientations = ["rot0": 0, "rot90": 1, "rot180": 2, "rot270": 3]
+        guard let uuid = panel.uniqueId, UUID(uuidString: uuid) != nil, panel.nativeSize.count == 2, panel.nativeSize.allSatisfy({ $0 > 0 }),
+              let turns = panel.currentOrientation.flatMap({ orientations[$0] }) else { return }
+        let size = (panel.nativeSize[0], panel.nativeSize[1])
+        guard size != panelSize || turns != panelTurns || digitizer?.displayUUID != uuid.uppercased() else { return }
+        cancelContact()
+        activeDisplayID = panel.displayId
+        digitizer?.displayUUID = uuid.uppercased()
+        digitizer?.prepare()
+        panelSize = size
+        let oldShape = rotateScreen
+        panelTurns = turns
+        manualTurns = 0
+        refreshDisplay()
+        if oldShape != rotateScreen { onDisplayResize?() }
+    }
+
+    private func updateFoldablePanel(_ now: TimeInterval) {
+        guard foldable, !panelPending, now >= nextPanelCheck,
+              let helper = Bundle.main.url(forResource: "simgrid-fold", withExtension: nil) else { return }
+        nextPanelCheck = now + 4
+        panelPending = true
+        DispatchQueue.global(qos: .utility).async {
+            let table = try? JSONDecoder().decode(PanelTable.self, from: DeviceTools.run("xcrun",
+                ["simctl", "spawn", self.udid, helper.path, "panels"]))
+            let active = table?.displays.filter { $0.backlightState == "activeOn" || $0.backlightState == "activeDimmed" }
+            DispatchQueue.main.async {
+                self.panelPending = false
+                if let active, active.count == 1 { self.showPanel(active[0]) }
+            }
+        }
+    }
+
+    private func refreshDisplay() {
+        displayGeneration += 1
+        curSurface = nil
+        needsLayout = true
+        nextFrame = 0
+    }
+
+    func tick() {
+        let now = ProcessInfo.processInfo.systemUptime
+        updateFoldablePanel(now)
+        if let android, let androidPreview {
+            if let video = androidPreview.update(now: now, nativeSize: androidSnapshotSize) {
+                let shape = CGSize(width: video.width, height: video.height)
+                // Some encoders keep their original output dimensions on rotation.
+                // The periodic snapshot below refreshes the native touch geometry.
+                let ratio = shape.width / shape.height
+                let nativeRatio = androidSnapshotSize.width / androidSnapshotSize.height
+                if abs(ratio / nativeRatio - 1) < 0.025 {
+                    androidFrame = video
+                    applyAndroidContents(video.surface)
+                }
+            }
+            guard now >= nextFrame, !framePending else { return }
+            let live = androidPreview.isLive && androidFrame != nil
+            let previousSnapshot = androidSnapshotSize
+            nextFrame = now + (live ? 1.25 : 0.25)
+            framePending = true
+            frames.async { [weak self] in
+                if live, previousSnapshot != .zero, (try? android.viewportSize()) == previousSnapshot {
+                    DispatchQueue.main.async { self?.framePending = false }
+                    return
+                }
+                let result = Result { try android.capture() }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.framePending = false
+                    switch result {
+                    case let .success(image):
+                        let size = CGSize(width: image.width, height: image.height)
+                        let geometryChanged = size != self.androidSnapshotSize
+                        self.androidSnapshotSize = size
+                        self.setDimensions(width: image.width, height: image.height)
+                        if geometryChanged, let old = self.androidFrame,
+                           abs(Double(old.width) / Double(old.height) / (size.width / size.height) - 1) >= 0.025 {
+                            androidPreview.reconfigure(now: ProcessInfo.processInfo.systemUptime)
+                            self.androidFrame = nil
+                        }
+                        if !androidPreview.isLive || self.androidFrame == nil { self.applyAndroidContents(image) }
+                    case let .failure(error):
+                        if !androidPreview.isLive {
+                            self.displayView.toolTip = error.localizedDescription
+                            self.nextFrame = ProcessInfo.processInfo.systemUptime + 2
+                        }
+                    }
+                }
+            }
+            return
+        }
+        guard !framePending, now + 0.002 >= nextFrame, let device else { return }
+        digitizer?.prepare()
+        nextFrame = now + (directContact || now < fastFramesUntil ? 1.0 / 60 : 1.0 / 30)
+        framePending = true
+        let generation = displayGeneration
+        let turns = previewTurns
+        let size = panelSize
+        let previous = curSurface
+        frames.async { [weak self] in
+            guard let self else { return }
+            autoreleasepool {
+                let surface = SGFrameForSize(device, size.0, size.1)
+                var rotated: CGImage?
+                if turns != 0, let surface, surface !== previous {
+                    let image = CIImage(ioSurface: surface as! IOSurface).oriented(forExifOrientation: [1, 6, 3, 8][turns])
+                    rotated = self.ciCtx.createCGImage(image, from: image.extent)
+                }
+                DispatchQueue.main.async {
+                    self.framePending = false
+                    guard generation == self.displayGeneration, let surface, surface !== self.curSurface, self.window != nil else { return }
+                    self.curSurface = surface
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    self.displayView.layer?.contents = turns != 0 ? rotated as AnyObject? : surface
+                    CATransaction.commit()
+                    self.setSurfaceAspect(surface)
+                }
+            }
+        }
+    }
+
+    func pauseAndroidPreview(now: TimeInterval) { androidPreview?.hide(now: now) }
+
+    private func applyAndroidContents(_ contents: AnyObject) {
+        displayView.toolTip = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        displayView.layer?.contents = contents
+        CATransaction.commit()
+    }
+
+    func setSurfaceAspect(_ s: AnyObject) {
+        let surf = s as! IOSurface
+        setDimensions(width: IOSurfaceGetWidth(surf), height: IOSurfaceGetHeight(surf))
+    }
+
+    private func setDimensions(width w: Int, height h: Int) {
+        guard w > 0, h > 0, CGFloat(w) != surfW || CGFloat(h) != surfH else { return }
+        if android != nil { cancelContact() }
+        surfW = CGFloat(w); surfH = CGFloat(h)
+        if android != nil { onDisplayResize?() }
+        needsLayout = true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === displayView ? self : hit
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    private func fraction(_ event: NSEvent) -> CGPoint? {
+        let p = displayView.convert(event.locationInWindow, from: nil)
+        let bounds = displayView.bounds
+        guard surfW > 0, bounds.width > 0, bounds.height > 0 else { return nil }
+        let x = min(1, max(0, p.x / bounds.width))
+        let y = min(1, max(0, 1 - p.y / bounds.height))
+        switch previewTurns {
+        case 1: return CGPoint(x: y, y: 1 - x)
+        case 2: return CGPoint(x: 1 - x, y: 1 - y)
+        case 3: return CGPoint(x: 1 - y, y: x)
+        default: return CGPoint(x: x, y: y)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let ratio = surfH > 0 ? (rotateScreen ? surfH / surfW : surfW / surfH) : 0.46
+        let available = bounds.insetBy(dx: isMini ? 0 : 12, dy: 0)
+        let topSpace: CGFloat = isMini ? 4 : 37
+        let bottomSpace: CGFloat = isMini ? 4 : 9
+        let deviceHeight = max(1, bounds.height - topSpace - bottomSpace - DeviceShortcuts.reservedHeight)
+        let fittedHeight = min(deviceHeight, max(1, available.width) / ratio)
+        let edge = bezel.inset(for: fittedHeight * min(1, ratio))
+        let height = max(1, min(deviceHeight - 2 * edge, max(1, available.width - 2 * edge) / ratio))
+        let width = height * ratio
+        let verticalSpace = max(0, deviceHeight - height - 2 * edge)
+        let shortcutY = bottomSpace + verticalSpace / 2
+        shortcuts.frame = NSRect(x: (bounds.width - DeviceShortcuts.width) / 2, y: shortcutY,
+                                 width: DeviceShortcuts.width, height: DeviceShortcuts.height)
+        bezel.frame = NSRect(x: (bounds.width - width - 2 * edge) / 2,
+                             y: shortcutY + DeviceShortcuts.reservedHeight,
+                             width: width + 2 * edge, height: height + 2 * edge)
+        displayView.frame = bezel.bounds.insetBy(dx: edge, dy: edge)
+        displayView.layer?.cornerRadius = bezel.screenRadius(inset: edge)
+    }
+
+    private func showContact(_ event: NSEvent?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let event { contact.position = displayView.convert(event.locationInWindow, from: nil) }
+        contact.isHidden = event == nil
+        CATransaction.commit()
+    }
+
+    override func mouseDown(with e: NSEvent) {
+        guard displayView.bounds.contains(displayView.convert(e.locationInWindow, from: nil)),
+              let point = fraction(e) else { return }
+        lastLocation = point
+        do {
+            if gestureLease == nil { gestureLease = try debuggerLease ?? DeviceTools.Lease(android == nil ? udid.uppercased() : "android:" + udid) }
+        } catch { presentError(error); return }
+        if foldable && !readyForTouch {
+            gestureLease = nil
+            NSSound.beep()
+            return
+        }
+        directContact = pendingFallbackGestures == 0 && digitizer?.begin(at: point) == true
+        fastFramesUntil = ProcessInfo.processInfo.systemUptime + 0.35
+        nextFrame = 0
+        showContact(e)
+        press = (point, e.timestamp, e.locationInWindow)
+        dragged = false
+        if directContact { tick() }
+    }
+
+    override func mouseDragged(with e: NSEvent) {
+        guard press != nil, let point = fraction(e) else { return }
+        lastLocation = point
+        if directContact { digitizer?.move(to: point) }
+        showContact(e)
+        if let press, hypot(e.locationInWindow.x - press.windowPoint.x,
+                            e.locationInWindow.y - press.windowPoint.y) > 3 { dragged = true }
+    }
+
+    override func mouseUp(with e: NSEvent) {
+        defer { press = nil; showContact(nil) }
+        guard let press else { return }
+        let end = fraction(e) ?? lastLocation
+        fastFramesUntil = ProcessInfo.processInfo.systemUptime + 0.35
+        if directContact {
+            digitizer?.end(at: end)
+            directContact = false
+            gestureLease = nil
+            return
+        }
+        let duration = min(5, max(0.05, e.timestamp - press.time))
+        let pixels = CGSize(width: surfW, height: surfH)
+        pendingFallbackGestures += 1
+        inputQueue.async { [input, dragged] in
+            defer { DispatchQueue.main.async {
+                self.pendingFallbackGestures -= 1
+                if self.android != nil { self.nextFrame = 0 }
+                if self.pendingFallbackGestures == 0 && self.press == nil { self.gestureLease = nil }
+            } }
+            do {
+                if let android = self.android {
+                    try android.gesture(from: press.point, to: end, dragged: dragged, duration: duration, pixels: pixels)
+                } else {
+                    try input.gesture(start: press.point, end: end, dragged: dragged, duration: duration, pixels: pixels)
+                }
+            } catch {
+                DispatchQueue.main.async { self.presentError(error) }
+            }
+        }
+    }
+
+    @objc private func cancelContact() {
+        if directContact { digitizer?.end(at: lastLocation) }
+        directContact = false
+        press = nil
+        if pendingFallbackGestures == 0 { gestureLease = nil }
+        showContact(nil)
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        cancelContact()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let window {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
+            cancelContact()
+        }
+        if let newWindow {
+            NotificationCenter.default.addObserver(self, selector: #selector(cancelContact),
+                name: NSWindow.didResignKeyNotification, object: newWindow)
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+}
+
+// MARK: - Device workspace
+
+final class Workspace: NSView {
+    private let document = FlippedView()
+    private let scroll = NSScrollView()
+    private let chooser = NSPopUpButton()
+    private let density = NSSegmentedControl(labels: ["紧凑", "标准", "宽松"], trackingMode: .selectOne, target: nil, action: nil)
+    private let title = NSTextField(labelWithString: "设备工作台")
+    private let summary = NSTextField(labelWithString: "")
+    private let empty = NSTextField(wrappingLabelWithString: "启动一台 iOS 模拟器，或连接 Android 设备后刷新。")
+    private lazy var restore = NSButton(title: "返回工作台", target: self, action: #selector(exitMini))
+    private var savedWorkspace: (frame: NSRect, selection: String?)?
+    private var tiles: [SimTile] = []
+    private struct Catalog: Decodable {
+        struct Runtime: Decodable {
+            struct Model: Decodable { let identifier, name: String }
+            let identifier, name: String
+            let isAvailable: Bool
+            let supportedDeviceTypes: [Model]?
+        }
+        struct Device: Decodable { let udid, name, state: String; let isAvailable: Bool }
+        let runtimes: [Runtime]
+        let devices: [String: [Device]]
+        var iOS: [Runtime] {
+            runtimes.filter { $0.isAvailable && $0.identifier.contains(".iOS-") }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedDescending }
+        }
+    }
+    private var catalog: Catalog?
+    private var catalogError: String?
+    private var inventoryTimer: Timer?
+    private var inventoryPending = false
+    private var lastInventory: [(String, String)]?
+    private var inventoryRequest = 0
+    private var selected: String?
+    private var refreshTimer: Timer?
+    private var toolbar: NSStackView!
+    private lazy var agentPanel = AgentPanel()
+    private let launch = NSPopUpButton(frame: .zero, pullsDown: true)
+
+    override var isFlipped: Bool { true }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshWorkspaceColor()
+    }
+
+    private func refreshWorkspaceColor() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        refreshWorkspaceColor()
+        title.font = .systemFont(ofSize: 22, weight: .semibold)
+        summary.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        summary.textColor = .secondaryLabelColor
+        chooser.target = self
+        chooser.action = #selector(selectDevice)
+        chooser.setAccessibilityLabel("选择设备视图")
+        density.selectedSegment = 1
+        density.target = self
+        density.action = #selector(changeDensity)
+        density.toolTip = "调整网格密度"
+        launch.addItem(withTitle: "启动设备")
+        launch.menu?.delegate = self
+        let reload = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "刷新设备")!,
+                              target: self, action: #selector(refreshDevices))
+        reload.toolTip = "刷新运行中的设备"
+        let dashboard = NSButton(title: "运行台", target: self, action: #selector(openDashboard))
+        dashboard.toolTip = "打开本机运行历史和设备控制台"
+        let agent = NSButton(image: NSImage(systemSymbolName: "sparkles", accessibilityDescription: "开发 Agent")!,
+                             target: self, action: #selector(openAgentPanel))
+        agent.toolTip = "开发 Agent"
+        toolbar = NSStackView(views: [title, summary, NSView(), chooser, density, launch, dashboard, agent, AppAppearance.shared.toolbarButton(), reload])
+        toolbar.spacing = 10
+        toolbar.alignment = .centerY
+        addSubview(toolbar)
+        restore.isHidden = true
+        addSubview(restore)
+        chooser.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.documentView = document
+        addSubview(scroll)
+        empty.alignment = .center
+        empty.textColor = .secondaryLabelColor
+        document.addSubview(empty)
+        refreshDevices()
+        let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let visible = self.scroll.documentVisibleRect
+            let online = self.window?.occlusionState.contains(.visible) == true
+            let now = ProcessInfo.processInfo.systemUptime
+            for tile in self.tiles {
+                if online && !tile.isHidden && tile.frame.intersects(visible) { tile.tick() }
+                else { tile.pauseAndroidPreview(now: now) }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        refreshTimer = timer
+        inventoryTimer = Timer.scheduledTimer(withTimeInterval: 6, repeats: true) { [weak self] _ in
+            guard let self, !self.inventoryPending, self.window?.occlusionState.contains(.visible) == true else { return }
+            self.refreshDevices()
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    deinit { refreshTimer?.invalidate(); inventoryTimer?.invalidate() }
+
+    @objc private func openAgentPanel() { agentPanel.show(from: window) }
+
+    @objc private func openDashboard() {
+        let root = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        let script = root.appendingPathComponent("scripts/dashboard.sh")
+        let python = root.appendingPathComponent("build/agent-venv/bin/python")
+        guard FileManager.default.isExecutableFile(atPath: script.path), FileManager.default.isExecutableFile(atPath: python.path) else {
+            presentError(DeviceTools.failure("请在项目目录运行 ./scripts/setup.sh，再从该项目的 build 目录打开 DeviceLoomAI。"))
+            return
+        }
+        let process = Process()
+        process.executableURL = script
+        process.currentDirectoryURL = root
+        process.terminationHandler = { [weak self] finished in
+            if finished.terminationStatus != 0 {
+                DispatchQueue.main.async { self?.presentError(DeviceTools.failure("运行台启动失败，请在项目目录运行 ./scripts/dashboard.sh 查看诊断。")) }
+            }
+        }
+        do { try process.run() } catch { presentError(error) }
+    }
+
+    @objc func refreshDevices() {
+        inventoryPending = true
+        inventoryRequest += 1
+        let request = inventoryRequest
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try AndroidDevice.connected() }
+            let bootable = Result {
+                let data = try DeviceTools.run("xcrun", ["simctl", "list", "--json"])
+                return try JSONDecoder().decode(Catalog.self, from: data)
+            }
+            DispatchQueue.main.async {
+                guard request == self.inventoryRequest else { return }
+                self.inventoryPending = false
+                switch bootable {
+                case .success(let catalog): self.catalog = catalog; self.catalogError = nil
+                case .failure(let error): self.catalogError = error.localizedDescription
+                }
+                do { self.showDevices(android: try result.get()) }
+                catch {
+                    self.showDevices(android: self.tiles.compactMap(\.android))
+                    self.summary.toolTip = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func showDevices(android: [AndroidDevice]) {
+        guard let records = SGFetchBooted() as? [[String: Any]] else {
+            presentError(DeviceTools.failure("无法读取模拟器。请检查 Xcode 和已安装的 iOS 运行时。"))
+            return
+        }
+        let old = Dictionary(uniqueKeysWithValues: tiles.map { ($0.inventoryKey, $0) })
+        let androidRecords: [[String: Any]] = android.map { ["android": $0, "udid": $0.serial, "name": $0.name] }
+        let sorted = (records + androidRecords).sorted {
+            let a = $0["name"] as? String ?? "", b = $1["name"] as? String ?? ""
+            if a.contains("Duo") != b.contains("Duo") { return !a.contains("Duo") }
+            if a == b { return ($0["udid"] as? String ?? "") < ($1["udid"] as? String ?? "") }
+            return a.localizedStandardCompare(b) == .orderedAscending
+        }
+        let snapshot = sorted.compactMap { row -> (String, String)? in
+            guard let id = row["udid"] as? String, let name = row["name"] as? String else { return nil }
+            return (row["android"] == nil ? id : "android:" + id, name)
+        }
+        if let lastInventory, snapshot.elementsEqual(lastInventory, by: ==) { return }
+        lastInventory = snapshot
+        tiles = sorted.enumerated().compactMap { index, record in
+            guard let id = record["udid"] as? String else { return nil }
+            let name = record["name"] as? String ?? id
+            let key = record["android"] == nil ? id : "android:" + id
+            if let tile = old[key], tile.deviceName == name {
+                tile.indexLabel.stringValue = String(index + 1)
+                return tile
+            }
+            let tile = SimTile(device: record["dev"].map { $0 as AnyObject }, name: name, udid: id, index: index + 1,
+                               android: record["android"] as? AndroidDevice, foldable: record["foldable"] as? Bool ?? false)
+            tile.isMini = savedWorkspace != nil && selected == key
+            tile.onDisplayResize = { [weak self, weak tile] in
+                guard let self, let tile else { return }
+                self.needsLayout = true
+                if tile.isMini { self.fitMini(tile) }
+            }
+            tile.onRefresh = { [weak self] in self?.refreshDevices() }
+            tile.onFocus = { [weak self] in self?.focus(self?.selected == key ? nil : key) }
+            tile.onMini = { [weak self] in self?.enterMini(key) }
+            document.addSubview(tile)
+            return tile
+        }
+        for tile in old.values where !tiles.contains(where: { $0 === tile }) { tile.removeFromSuperview() }
+        chooser.removeAllItems()
+        chooser.addItem(withTitle: "全部设备")
+        for tile in tiles {
+            let entry = NSMenuItem(title: tile.deviceName, action: nil, keyEquivalent: "")
+            entry.representedObject = tile.inventoryKey
+            chooser.menu?.addItem(entry)
+        }
+        summary.stringValue = "\(tiles.count) 台在线"
+        if savedWorkspace != nil && !tiles.contains(where: { $0.inventoryKey == selected }) { exitMini() }
+        focus(tiles.contains(where: { $0.inventoryKey == selected }) ? selected : nil)
+    }
+
+    @objc private func selectDevice() { focus(chooser.selectedItem?.representedObject as? String) }
+    @objc private func changeDensity() {
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    private func enterMini(_ id: String) {
+        guard let window, savedWorkspace == nil,
+              let tile = tiles.first(where: { $0.inventoryKey == id }) else { return }
+        savedWorkspace = (window.frame, selected)
+        window.setFrameAutosaveName("")
+        window.level = .floating
+        window.minSize = NSSize(width: 185, height: 250)
+        window.title = tile.deviceName
+        toolbar.isHidden = true
+        restore.isHidden = false
+        tile.isMini = true
+        focus(id)
+        fitMini(tile)
+    }
+
+    private func fitMini(_ tile: SimTile) {
+        guard let window else { return }
+        guard let aspect = tile.androidAspect else {
+            let size = tile.rotateScreen ? NSSize(width: 418, height: 265) : NSSize(width: 230, height: 510)
+            positionMini(window, size: NSSize(width: size.width, height: size.height + DeviceShortcuts.reservedHeight))
+            return
+        }
+        let width = min(aspect >= 1 ? 420 : 230, 465 * aspect + 2)
+        let content = NSRect(x: 0, y: 0, width: width, height: (width - 2) / aspect + 36 + DeviceShortcuts.reservedHeight)
+        let frame = window.frameRect(forContentRect: content)
+        window.minSize = NSSize(width: 150, height: 150)
+        positionMini(window, size: frame.size)
+    }
+
+    private func positionMini(_ window: NSWindow, size: NSSize) {
+        let visible = window.screen?.visibleFrame ?? window.frame
+        let origin = NSPoint(x: min(max(window.frame.minX, visible.minX), visible.maxX - size.width),
+                             y: max(visible.minY, min(window.frame.maxY, visible.maxY) - size.height))
+        window.setFrame(NSRect(origin: origin, size: size), display: true)
+    }
+
+    @objc private func exitMini() {
+        guard let window, let savedWorkspace else { return }
+        self.savedWorkspace = nil
+        tiles.first(where: { $0.isMini })?.isMini = false
+        toolbar.isHidden = false
+        restore.isHidden = true
+        window.level = .normal
+        window.minSize = NSSize(width: 680, height: 400)
+        window.title = "DeviceLoomAI"
+        window.setFrameAutosaveName("SimGrid Workspace")
+        window.setFrame(savedWorkspace.frame, display: true)
+        focus(tiles.contains(where: { $0.inventoryKey == savedWorkspace.selection }) ? savedWorkspace.selection : nil)
+    }
+
+    private func focus(_ id: String?) {
+        selected = id
+        chooser.selectItem(at: id.flatMap { target in tiles.firstIndex(where: { $0.inventoryKey == target }).map { $0 + 1 } } ?? 0)
+        density.isEnabled = id == nil
+        for tile in tiles { tile.isHidden = id != nil && tile.inventoryKey != id }
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        if savedWorkspace != nil {
+            restore.frame = NSRect(x: 6, y: 2, width: bounds.width - 12, height: 24)
+            scroll.frame = NSRect(x: 0, y: 28, width: bounds.width, height: max(1, bounds.height - 28))
+            document.frame = NSRect(origin: .zero, size: scroll.contentView.bounds.size)
+            tiles.first(where: { !$0.isHidden })?.frame = document.bounds
+            empty.isHidden = true
+            return
+        }
+        let narrow = bounds.width < 800
+        summary.isHidden = narrow
+        title.isHidden = bounds.width < 760
+        title.font = .systemFont(ofSize: narrow ? 17 : 22, weight: .semibold)
+        toolbar.spacing = narrow ? 5 : 10
+        toolbar.frame = NSRect(x: 18, y: 8, width: max(1, bounds.width - 36), height: 42)
+        scroll.frame = NSRect(x: 0, y: 58, width: bounds.width, height: max(1, bounds.height - 58))
+        let viewport = scroll.contentView.bounds.size
+        let gap: CGFloat = 12
+        let width = max(1, viewport.width - 2 * gap)
+        let visible = tiles.filter { !$0.isHidden }
+        let preferredWidths: [CGFloat] = [224, 302, 420]
+        let preferred = preferredWidths[max(0, density.selectedSegment)]
+        let capacity = max(1, Int((width + gap) / (preferred + gap)))
+        let columns = selected == nil ? max(1, min(visible.count, capacity)) : 1
+        let columnWidth = selected == nil ? min(preferred, width) : width
+        let gridWidth = CGFloat(columns) * columnWidth + CGFloat(columns - 1) * gap
+        let leading = floor((viewport.width - gridWidth) / 2)
+        var rowY = gap
+        for rowStart in stride(from: 0, to: visible.count, by: columns) {
+            let row = visible[rowStart..<min(rowStart + columns, visible.count)]
+            let height = selected == nil ? ceil(row.map { tile in
+                if let aspect = tile.androidAspect { return max(150, (columnWidth - 26) / aspect + 55 + DeviceShortcuts.reservedHeight) }
+                return max(280, (columnWidth - 32) / 0.46 + 55 + DeviceShortcuts.reservedHeight)
+            }.max() ?? 280) : max(180, viewport.height - 2 * gap)
+            for (column, tile) in row.enumerated() {
+                let frame = NSRect(x: leading + CGFloat(column) * (columnWidth + gap), y: rowY,
+                                   width: columnWidth, height: height)
+                if frame != tile.frame { tile.frame = frame; tile.needsLayout = true }
+            }
+            rowY += height + gap
+        }
+        document.frame = NSRect(x: 0, y: 0, width: viewport.width, height: max(viewport.height, rowY))
+        empty.isHidden = !visible.isEmpty
+        empty.frame = NSRect(x: gap, y: viewport.height * 0.4, width: width, height: 50)
+    }
+}
+
+extension Workspace: NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        while menu.numberOfItems > 1 { menu.removeItem(at: 1) }
+        guard let catalog else {
+            menu.addItem(withTitle: catalogError ?? "正在读取设备…", action: nil, keyEquivalent: "")
+            return
+        }
+        let create = menu.addItem(withTitle: "创建模拟器…", action: nil, keyEquivalent: "")
+        let versions = NSMenu()
+        create.submenu = versions
+        for runtime in catalog.iOS {
+            let entry = versions.addItem(withTitle: runtime.name, action: nil, keyEquivalent: "")
+            let models = NSMenu()
+            entry.submenu = models
+            for model in runtime.supportedDeviceTypes ?? [] {
+                let action = models.addItem(withTitle: model.name, action: #selector(createDevice(_:)), keyEquivalent: "")
+                action.target = self
+                action.representedObject = [runtime.identifier, model.identifier]
+            }
+        }
+        menu.addItem(.separator())
+        let slimDevices = NSMenu()
+        for runtime in catalog.iOS {
+            for device in catalog.devices[runtime.identifier, default: []] where device.isAvailable && device.state == "Shutdown" {
+                let title = device.name + " · " + runtime.name
+                for (list, action) in [(menu, #selector(boot(_:))), (slimDevices, #selector(bootSlim(_:)))] {
+                    let item = list.addItem(withTitle: title, action: action, keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = device.udid
+                }
+            }
+        }
+        if slimDevices.numberOfItems > 0 {
+            let slim = menu.insertItem(withTitle: "SimSlim 精简启动", action: nil, keyEquivalent: "", at: 2)
+            slim.submenu = slimDevices
+        } else {
+            menu.addItem(withTitle: "没有可启动的 iOS 设备", action: nil, keyEquivalent: "")
+        }
+    }
+
+    @objc private func createDevice(_ sender: NSMenuItem) {
+        guard let identifiers = sender.representedObject as? [String], identifiers.count == 2 else { return }
+        let alert = NSAlert()
+        alert.messageText = "创建模拟器"
+        alert.informativeText = sender.title
+        let name = NSTextField(string: sender.title)
+        name.frame.size = NSSize(width: 280, height: 24)
+        alert.accessoryView = name
+        alert.window.initialFirstResponder = name
+        alert.addButton(withTitle: "创建并启动")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let chosenName = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !chosenName.isEmpty else { return }
+        startDevice {
+            let data = try DeviceTools.run("xcrun", ["simctl", "create", chosenName, identifiers[1], identifiers[0]])
+            guard let id = UUID(uuidString: String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                throw DeviceTools.failure("无法读取新建模拟器的 ID")
+            }
+            return id.uuidString
+        }
+    }
+
+    @objc private func boot(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        startDevice { id }
+    }
+
+    @objc private func bootSlim(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        startDevice(slim: true) { id }
+    }
+
+    private func startDevice(slim: Bool = false, _ target: @escaping () throws -> String) {
+        launch.isEnabled = false
+        summary.stringValue = slim ? "SimSlim 正在启动并精简…" : "正在启动…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let id = try target()
+                let lease = try DeviceTools.Lease(id.uppercased())
+                try withExtendedLifetime(lease) {
+                    if slim {
+                        _ = try DeviceTools.run("simslim", ["boot", id])
+                        _ = try DeviceTools.run("simslim", ["on", id, "--no-reboot"])
+                    } else {
+                        _ = try DeviceTools.run("xcrun", ["simctl", "bootstatus", id, "-b"])
+                    }
+                }
+                DispatchQueue.main.async { self.launch.isEnabled = true; self.refreshDevices() }
+            } catch { DispatchQueue.main.async { self.launch.isEnabled = true; self.refreshDevices(); self.presentError(error) } }
+        }
+    }
+}
+
+final class Delegate: NSObject, NSApplicationDelegate {
+    var window: NSWindow!
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        AppAppearance.shared.start()
+        guard SGLoadFrameworks() else {
+            let alert = NSAlert()
+            alert.messageText = "无法载入 CoreSimulator"
+            alert.informativeText = "安装完整的 Xcode，并在 Xcode 设置中安装 iOS 模拟器运行时。"
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
+        window = NSWindow(contentRect: NSRect(x: 80, y: 60, width: 1180, height: 760),
+                          styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        window.title = "DeviceLoomAI"
+        window.minSize = NSSize(width: 680, height: 400)
+        window.setFrameAutosaveName("SimGrid Workspace")
+        window.contentView = Workspace(frame: window.contentLayoutRect)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !window.isVisible { window.makeKeyAndOrderFront(nil) }
+        return true
+    }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        AndroidPreview.stopAll()
+        let group = DispatchGroup()
+        group.enter()
+        DeviceReport.finishBeforeQuit { group.leave() }
+        group.enter()
+        DeviceRecording.finishBeforeQuit { group.leave() }
+        group.notify(queue: .main) { sender.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+#if !SIMGRID_TESTING
+@main struct SimGridApp {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = Delegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}
+#endif

@@ -1,0 +1,44 @@
+name: DeviceLoomAI mobile tests
+description: Run a mobile workflow on a connected target or a temporary iOS simulator and archive the result
+inputs:
+  test-file:
+    description: Path of a test file in the checked-out application project
+    required: true
+  device:
+    description: Claimed locally for this job. Leave empty to create a temporary iOS simulator on macOS
+    required: false
+  runtime:
+    description: Optional installed iOS version for the temporary simulator, such as 18.6
+    required: false
+  recording:
+    description: Record device video during the test
+    default: 'false'
+  device-logs:
+    description: Capture device logs during the test
+    default: 'false'
+  team-project:
+    description: Configured SimGrid team project to assign and automatically upload this run
+    required: false
+  hold-on-failure:
+    description: Seconds to retain the failed device for a configured live-view client
+    default: '0'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SIMGRID_TEST: ${{ inputs.test-file }}
+        SIMGRID_DEVICE: ${{ inputs.device }}
+        SIMGRID_RUNTIME: ${{ inputs.runtime }}
+        SIMGRID_RECORDING: ${{ inputs.recording }}
+        SIMGRID_DEVICE_LOGS: ${{ inputs.device-logs }}
+        SIMGRID_PROJECT: ${{ inputs.team-project }}
+        SIMGRID_HOLD: ${{ inputs.hold-on-failure }}
+      id: test
+      run: python3 "$GITHUB_ACTION_PATH/scripts/ci-runner.py"
+    - uses: actions/upload-artifact@v4
+      if: always() && steps.test.outputs.runs != ''
+      with:
+        name: simgrid-${{ steps.test.outputs.label }}
+        path: ${{ steps.test.outputs.runs }}
+        if-no-files-found: warn

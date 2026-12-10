@@ -1,0 +1,98 @@
+"""Run SimGrid build and mobile test jobs on a local or self-hosted CI runner."""
+import argparse
+import asyncio
+import json
+import sys
+
+
+async def main():
+    from devices import canonical_device
+    parser = argparse.ArgumentParser(description=__doc__)
+    jobs = parser.add_subparsers(dest="action", required=True)
+    for action in ("build", "test", "workflow", "android-build", "android-test", "e2e"):
+        job = jobs.add_parser(action)
+        job.add_argument("--device", required=True, action="append", help="Device ID. Repeat to run a workflow in parallel.")
+        job.add_argument("--hold-on-failure", type=int, default=0, metavar="SECONDS",
+                         help="Keep the failed device claimed and live for inspection before release")
+        if action != "workflow":
+            job.add_argument("--project", required=True)
+        if action in {"build", "test"}:
+            job.add_argument("--scheme", required=True)
+        elif action == "e2e":
+            job.add_argument("--bundle-id", required=True)
+            job.add_argument("files", nargs="+")
+        elif action == "workflow":
+            job.add_argument("path")
+            job.add_argument("--bundle-id", help="Installed app for upstream .e2e.ts tests")
+            job.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
+            job.add_argument("--recording", action="store_true")
+            job.add_argument("--device-logs", action="store_true")
+            job.add_argument("--failures-only", action="store_true", help="Capture UI and screenshots only on failure")
+            job.add_argument("--planner", choices=["model", "codex", "external"])
+        else:
+            job.add_argument("--module", default="app")
+            job.add_argument("--variant", default="debug")
+            job.add_argument("--package", required=action == "android-build", default="")
+    args = parser.parse_args()
+    if args.action == "workflow":
+        args.parameters = {}
+        for assignment in args.param:
+            key, sep, value = assignment.partition("=")
+            if not sep or not key or key in args.parameters:
+                parser.error("Supply unique --param NAME=VALUE assignments")
+            args.parameters[key] = value
+    if not 0 <= args.hold_on_failure <= 86400:
+        parser.error("hold-on-failure must be between 0 and 86400 seconds")
+    devices = [canonical_device(value) for value in args.device]
+    if len(devices) == 1:
+        return await run_on_device(args, devices[0])
+    if args.action != "workflow" or len(set(devices)) != len(devices):
+        parser.error("Multiple targets require workflow and distinct device IDs")
+    results = await asyncio.gather(*(run_on_device(args, d) for d in devices), return_exceptions=True)
+    runs = []
+    for device, result in zip(devices, results):
+        if isinstance(result, Exception):
+            runs.append({"device": device, "status": "failed", "error": str(result)})
+        elif isinstance(result, BaseException):
+            raise result
+        else:
+            runs.append(result)
+    return {"status": "passed" if all(r["status"] == "passed" for r in runs) else "failed", "runs": runs}
+
+
+async def run_on_device(args, device):
+    from server import claim_device, release_device, build_and_run, run_xcode_tests, run, leases, queues
+    from workflows import workflow, android, e2e
+    await claim_device(device)
+    try:
+        if args.action in {"build", "test"}:
+            operation = run_xcode_tests if args.action == "test" else build_and_run
+            return await operation(device, args.project, args.scheme)
+        async with queues[device]:
+            leases.require(device)
+            if args.action == "e2e":
+                return await e2e(run, device, args.project, args.files, args.bundle_id)
+            if args.action == "workflow":
+                return await workflow(run, device, args.path, screenshots=not args.failures_only,
+                                      recording=args.recording, device_logs=args.device_logs, planner=args.planner, params=args.parameters, bundle_id=args.bundle_id)
+            return await android(run, device, args.project, args.module, args.variant, args.package,
+                                 test=args.action == "android-test")
+    except Exception as error:
+        if args.hold_on_failure:
+            print(f"{error}\nHolding {device} for {args.hold_on_failure}s", file=sys.stderr, flush=True)
+            from holds import wait_for_takeover
+            await wait_for_takeover(device, args.hold_on_failure)
+        raise
+    finally:
+        await release_device(device)
+
+
+if __name__ == "__main__":
+    try:
+        result = asyncio.run(main())
+        print(json.dumps(result, ensure_ascii=False))
+        if result.get("status") == "failed":
+            sys.exit(1)
+    except (OSError, ValueError, TimeoutError) as error:
+        print(json.dumps({"error": str(error) or "Operation timed out"}, ensure_ascii=False), file=sys.stderr)
+        sys.exit(1)

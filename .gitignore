@@ -1,0 +1,11 @@
+/build/
+__pycache__/
+*.py[cod]
+.DS_Store
+/probe/probe
+/probe/probe[0-9]*
+!/probe/*.m
+!/probe/*.swift
+/app/testview*
+!/app/*.m
+/app/winid2

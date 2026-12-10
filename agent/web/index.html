@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN" data-appearance="system"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DeviceLoomAI 运行台</title><link rel="stylesheet" href="/static/dashboard.css"></head>
+<body><header><strong>DeviceLoomAI</strong><nav><button id="runsTab" aria-pressed="true">运行历史</button><button id="flowsTab" aria-pressed="false">测试编辑器</button><button id="devicesTab" aria-pressed="false">设备实况</button><button id="cloudTab" aria-pressed="false">云设备</button><button id="agentTab" aria-pressed="false">开发 Agent</button></nav><div class="header-actions"><label for="appearance">外观</label><select id="appearance"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select><button id="refresh">刷新</button></div></header>
+<main><p id="notice" role="status" hidden></p>
+<section id="runs"><div class="heading"><h1>运行历史</h1><label>项目 <select id="project"><option value="">全部项目</option></select></label></div>
+<div class="columns"><article><p id="total"></p><div id="trend" role="group" aria-label="最近运行结果"></div><div id="history"></div><details id="sharing"><summary>团队共享项目</summary><select id="store" aria-label="团队项目"></select><button id="sharedList">查看共享运行</button><button id="share">上传所选运行</button><div id="syncState" role="status"></div><button id="teamManage">成员与配额</button>
+<div id="teamPanel" hidden><p id="teamUsage"></p><ul id="teamMembers"></ul><div id="teamOwner" hidden>
+<label>总配额 (MiB) <input id="teamQuota" type="number" min="1"></label><button id="saveQuota">更新配额</button>
+<div><input id="teamMember" placeholder="成员名称" aria-label="成员名称"><select id="teamRole" aria-label="权限"><option value="viewer">只读</option><option value="writer">可上传</option></select><button id="saveMember">保存成员</button></div><pre id="teamToken" role="status"></pre>
+</div></div><div id="shared"></div></details></article>
+<aside><h2 id="detailTitle">运行详情</h2><div id="detail"><p>选择一次运行，查看步骤和产物。</p></div></aside></div></section>
+<section id="devices" hidden><div class="heading"><h1>设备实况</h1><label>主机 <select id="host"><option value="local">本机</option></select></label><label>设备 <select id="device"></select></label></div>
+<div class="viewer"><div class="monitor"><img id="screen" alt="所选设备的当前画面" hidden><p id="placeholder">选择设备并点「观看」。</p></div><aside><h2>设备控制</h2><button id="watch">观看</button><button id="claim" disabled>接管</button><button id="tree" disabled>读取 UI 树</button><div id="duo" hidden><button data-pose="closed">闭合</button><button data-pose="half-open">半开</button><button data-pose="open">展开</button></div><pre id="outline"></pre>
+<details id="webControls"><summary>Safari / Chrome</summary><label>Appium 端口 <input id="webPort" type="number" min="1" max="65535" value="4723"></label>
+<button id="browserReady">检查 iPhone 接入</button><button id="webAttach">连接浏览器</button>
+<div id="webActions" hidden><select id="webContext" aria-label="浏览器上下文"></select><select id="webWindow" aria-label="标签页"></select>
+<input id="webURL" type="url" placeholder="https://example.com/" aria-label="要打开的地址"><button id="webNavigate">打开网址</button>
+<input id="webCSS" placeholder="#submit" aria-label="CSS 选择器"><button id="webFind">查找元素</button><button id="webTap">点击元素</button><button id="webSource">读取页面</button></div><pre id="webResult" role="status"></pre></details></aside></div></section>
+<section id="flows" hidden><div class="heading"><h1>测试编辑器</h1><select id="library" aria-label="打开测试"></select></div>
+<div class="columns"><article><label>文件名 <input id="flowName" value="test.mob"></label><textarea id="source" aria-label="测试步骤" rows="12" spellcheck="false"></textarea><button id="saveFlow">保存</button><button id="asSteps">逐行编辑</button><ol id="steps"></ol></article>
+<aside><h2>运行测试</h2><select id="target" aria-label="测试设备"></select><label>执行自然语言步骤的模型 <select id="usePlanner"><option value="">请选择</option><option value="codex">Codex</option><option value="model">已配置的模型 / Ollama</option></select></label><p><button id="execute">领取设备并运行</button></p>
+<details><summary>运行 TypeScript e2e 项目</summary>
+<label>项目绝对路径 <input id="e2eProject"></label><label>Bundle ID <input id="e2eBundle" placeholder="com.example.app"></label>
+<label>测试文件，每行一个项目内路径 <textarea id="e2eFiles" rows="3" placeholder="tests/login.e2e.ts"></textarea></label>
+<button id="e2eStart">领取设备并运行 e2e</button><pre id="e2eStatus"></pre></details>
+<h2>生成或修复测试</h2><textarea id="instruction" aria-label="测试目标" rows="3" placeholder="描述要验证的行为"></textarea><select id="failed" aria-label="失败运行"></select><select id="draftProvider" aria-label="生成草稿的模型"><option value="codex">Codex</option><option value="model">已配置的模型 / Ollama</option></select><button id="draft">生成草稿</button><button id="adopt" disabled>采用草稿</button><pre id="diff"></pre></aside></div></section>
+<section id="cloud" hidden>
+  <div class="heading"><h1>云设备</h1><select id="cloudProvider" aria-label="服务商"><option value="browserstack">BrowserStack</option><option value="sauce">Sauce Labs</option><option value="aws">AWS Device Farm</option></select></div>
+  <div class="viewer"><div class="monitor"><img id="cloudScreen" alt="云设备当前画面" hidden><p id="cloudPlaceholder">启动会话后可查看和操作画面。</p></div>
+  <aside><form id="cloudForm"><button id="cloudList" type="button">查询设备</button><select id="cloudCatalog" aria-label="可租用设备" hidden></select>
+  <label id="cloudProjectLabel" hidden>项目 ARN <input id="cloudProject"></label><label id="cloudAppLabel" hidden>应用 ARN（可选） <input id="cloudApp"></label>
+  <label>Appium capabilities<textarea id="cloudCaps" rows="6" aria-label="Appium capabilities" spellcheck="false">{}</textarea></label>
+  <button id="cloudStart" type="submit">启动付费会话</button><button id="cloudStop" type="button" disabled>结束会话</button><button id="cloudTree" type="button" disabled>读取 UI 树</button></form>
+  <div id="cloudStatus" role="status"></div><pre id="cloudOutline"></pre></aside></div>
+</section>
+<section id="agent" hidden>
+<div class="heading"><h1>开发 Agent</h1></div><div class="columns">
+<article><form id="agentForm"><label>任务<textarea id="agentTask" rows="5" aria-label="Agent 任务" placeholder="例如，在这两台设备上打开设置，核对当前系统版本"></textarea></label>
+<label>模型 <select id="agentProvider"><option value="codex">Codex CLI</option><option value="model">配置的模型 / Ollama</option></select></label>
+<fieldset><legend>要操作的设备</legend><div id="agentDevices"></div></fieldset>
+<details><summary>允许构建或测试指定项目</summary>
+<label>工程绝对路径 <input id="agentProject" placeholder="/path/App.xcodeproj"></label><label>Xcode Scheme <input id="agentScheme"></label><label>Android 应用包名 <input id="agentPackage"></label>
+</details>
+<button id="agentStart" type="submit">运行 Agent</button><button id="agentStop" type="button" disabled>停止</button></form>
+<div id="agentStatus" role="status"></div><ol id="agentSteps"></ol><pre id="agentAnswer"></pre></article>
+<aside><h2>连接编辑器</h2>
+<form id="editorForm"><label>项目绝对路径 <input id="editorProject" required></label><label>编辑器 <select id="editorTarget" required></select></label><button type="submit">添加项目配置</button></form><p id="editorResult" role="status"></p>
+</aside></div></section>
+</main><script src="/static/dashboard.js"></script></body></html>

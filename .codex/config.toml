@@ -1,0 +1,4 @@
+[mcp_servers.simgrid]
+command = "./build/agent-venv/bin/python"
+args = ["agent/server.py"]
+tool_timeout_sec = 2100
