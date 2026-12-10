@@ -9,7 +9,7 @@
 ## 已有功能
 
 - **多设备工作台**。在同一个窗口实时预览和操作 iOS 模拟器与 Android 设备，支持网格、单台放大、置顶小窗和浅色／深色主题。
-- **设备操作**。支持点按、拖动、输入、截图、录屏、应用安装、UI 树和日志。iPhone Duo 模拟器支持折叠操作，真机与手机网页可接入 Appium。
+- **设备操作**。支持点按、拖动、输入、截图、录屏、应用安装、UI 树和日志。支持持续触摸的 Android 设备在鼠标按下时就接收输入。iPhone Duo 模拟器支持折叠操作，真机与手机网页可接入 Appium。
 - **SimSlim 精简**。可一键精简启动 iOS 模拟器，也可查看内存、恢复服务和清理磁盘。同一台 iOS 18.6 模拟器实测内存从 2.48 GiB 降到 1.27 GiB，约减少 49%。[实测记录](STATUS.md)
 - **MCP 和开发 Agent**。Codex、Claude Code、Cursor 等支持 MCP 的客户端可领取设备。操作后可以等待目标出现，读取 UI 差异并保存截图。内置 Agent 也能调用设备、构建和测试。
 - **测试与 CI**。可把桌面操作录成可编辑的 `.mob`，为 iOS 和 Android 并行构建或安装并执行同一流程，汇总每台设备的首个失败步骤与证据。也支持 Maestro、TypeScript e2e、XCTest 和 GitHub Actions。
@@ -40,6 +40,8 @@ open build/DeviceLoomAI.app
 ```sh
 codex mcp add simgrid-local -- "$PWD/build/agent-venv/bin/python" "$PWD/agent/server.py"
 ```
+
+接入后，可在同一个 AI 会话中发出「在一台 iPhone 模拟器和一台 Android 模拟器上跑同一份登录测试，汇总结果和失败截图」。
 
 [桌面工作台](docs/DESKTOP.md) · [设备接入](docs/DEVICES.md) · [测试与 CI](docs/WORKFLOWS.md) · [测试状态与视觉回归](docs/FIXTURES_AND_VISUAL.md) · [e2e 配置](docs/E2E.md) · [SwiftUI 热重载](docs/SWIFTUI.md) · [SSH 和团队共享](docs/HOST.md) · [功能与实测](docs/PARITY.md)
 
