@@ -31,6 +31,10 @@ final class SimTile: NSView {
     var pendingWorkflowSnapshot: DispatchWorkItem?
     private lazy var deviceMenu = DeviceMenu(tile: self)
     private lazy var shortcuts = DeviceShortcuts(owner: self)
+    private var issueEditor: IssueAnnotationEditor?
+    private let issuePin = CALayer()
+    private var issuePoint: CGPoint?
+    private(set) var isAnnotatingIssue = false
     weak var debuggerLease: DeviceTools.Lease?
     private var gestureLease: DeviceTools.Lease?
     private let digitizer: SGTouchChannel?
@@ -191,6 +195,13 @@ final class SimTile: NSView {
         contact.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.65).cgColor
         contact.isHidden = true
         displayView.layer?.addSublayer(contact)
+        issuePin.bounds = CGRect(x: 0, y: 0, width: 14, height: 14)
+        issuePin.cornerRadius = 7
+        issuePin.borderWidth = 2
+        issuePin.borderColor = NSColor.white.cgColor
+        issuePin.backgroundColor = IssueAnnotation.markerColor.cgColor
+        issuePin.isHidden = true
+        displayView.layer?.addSublayer(issuePin)
 
         digitizer?.prepare()
         bezel.deviceStyle = android != nil ? .android : (foldable ? .duo : .iphone)
@@ -310,6 +321,7 @@ final class SimTile: NSView {
     }
 
     func tick() {
+        guard issueEditor == nil else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if let wiredIPhone {
             updateWiredPreview(wiredIPhone, now: now)
@@ -343,6 +355,7 @@ final class SimTile: NSView {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.framePending = false
+                    guard self.issueEditor == nil else { return }
                     switch result {
                     case let .success(image):
                         let size = CGSize(width: image.width, height: image.height)
@@ -384,7 +397,8 @@ final class SimTile: NSView {
                 }
                 DispatchQueue.main.async {
                     self.framePending = false
-                    guard generation == self.displayGeneration, let surface, surface !== self.curSurface, self.window != nil else { return }
+                    guard self.issueEditor == nil, generation == self.displayGeneration,
+                          let surface, surface !== self.curSurface, self.window != nil else { return }
                     self.curSurface = surface
                     CATransaction.begin()
                     CATransaction.setDisableActions(true)
@@ -407,6 +421,7 @@ final class SimTile: NSView {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.framePending = false
+                guard self.issueEditor == nil else { return }
                 switch result {
                 case let .success(image):
                     self.wiredStatus.isHidden = true
@@ -424,6 +439,7 @@ final class SimTile: NSView {
     }
 
     private func applyScreenContents(_ contents: AnyObject) {
+        guard issueEditor == nil else { return }
         displayView.toolTip = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -485,6 +501,89 @@ final class SimTile: NSView {
                              width: width + 2 * edge, height: height + 2 * edge)
         displayView.frame = bezel.bounds.insetBy(dx: edge, dy: edge)
         displayView.layer?.cornerRadius = bezel.screenRadius(inset: edge)
+        updateIssuePin()
+    }
+
+    func toggleIssueAnnotation() {
+        if isAnnotatingIssue {
+            if let issueEditor { issueEditor.close() } else { endIssueAnnotation() }
+        } else {
+            cancelContact()
+            isAnnotatingIssue = true
+            shortcuts.showAnnotationMode(true)
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if isAnnotatingIssue { addCursorRect(convert(displayView.bounds, from: displayView), cursor: .crosshair) }
+    }
+
+    private func endIssueAnnotation() {
+        issueEditor = nil
+        issuePoint = nil
+        isAnnotatingIssue = false
+        shortcuts.showAnnotationMode(false)
+        updateIssuePin()
+        refreshDisplay()
+        window?.invalidateCursorRects(for: self)
+    }
+
+    private func updateIssuePin() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        issuePin.isHidden = issuePoint == nil
+        if let issuePoint {
+            issuePin.position = CGPoint(x: issuePoint.x * displayView.bounds.width,
+                                        y: (1 - issuePoint.y) * displayView.bounds.height)
+        }
+        CATransaction.commit()
+    }
+
+    private func openIssueEditor(at location: CGPoint) {
+        guard issueEditor == nil else { return }
+        guard let contents = displayView.layer?.contents else {
+            presentError(DeviceTools.failure("请等设备画面加载后再标注。"))
+            return
+        }
+        let type = CFGetTypeID(contents as CFTypeRef)
+        let frame: CGImage?
+        if type == IOSurfaceGetTypeID() {
+            let source = CIImage(ioSurface: contents as! IOSurface)
+            frame = ciCtx.createCGImage(source, from: source.extent, format: .BGRA8,
+                                        colorSpace: CGColorSpaceCreateDeviceRGB(), deferred: false)
+        } else if type == CGImage.typeID {
+            frame = (contents as! CGImage)
+        } else {
+            frame = nil
+        }
+        guard let frame, displayView.bounds.width > 0, displayView.bounds.height > 0 else { return }
+        let point = CGPoint(x: location.x / displayView.bounds.width, y: 1 - location.y / displayView.bounds.height)
+        let draft = IssueAnnotation(frame: frame, point: point)
+        applyScreenContents(frame)
+        let editor = IssueAnnotationEditor()
+        issueEditor = editor
+        issuePoint = point
+        updateIssuePin()
+        editor.onClose = { [weak self] in self?.endIssueAnnotation() }
+        let target = wiredIPhone != nil || android != nil ? inventoryKey : udid.uppercased()
+        let name = deviceName
+        editor.onSave = { [weak editor] note in
+            editor?.saving()
+            DispatchQueue.global(qos: .userInitiated).async {
+                let saved = (try? draft.save(note: note, device: target, name: name)) != nil
+                DispatchQueue.main.async { [weak editor] in
+                    if saved {
+                        IssueInbox.shared.refreshIfVisible()
+                        editor?.close()
+                    } else {
+                        editor?.failed()
+                    }
+                }
+            }
+        }
+        editor.show(at: location, in: displayView)
     }
 
     private func showContact(_ event: NSEvent?) {
@@ -496,8 +595,13 @@ final class SimTile: NSView {
     }
 
     override func mouseDown(with e: NSEvent) {
-        guard wiredIPhone == nil, displayView.bounds.contains(displayView.convert(e.locationInWindow, from: nil)),
-              let point = fraction(e) else { return }
+        let location = displayView.convert(e.locationInWindow, from: nil)
+        guard displayView.bounds.contains(location) else { return }
+        if isAnnotatingIssue {
+            openIssueEditor(at: location)
+            return
+        }
+        guard wiredIPhone == nil, let point = fraction(e) else { return }
         lastLocation = point
         do {
             if gestureLease == nil { gestureLease = try debuggerLease ?? DeviceTools.Lease(android == nil ? udid.uppercased() : "android:" + udid) }
@@ -612,12 +716,14 @@ final class SimTile: NSView {
     override func viewDidHide() {
         super.viewDidHide()
         cancelContact()
+        if isAnnotatingIssue { toggleIssueAnnotation() }
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if let window {
             NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
             cancelContact()
+            if isAnnotatingIssue { toggleIssueAnnotation() }
         }
         if let newWindow {
             NotificationCenter.default.addObserver(self, selector: #selector(cancelContact),
@@ -704,7 +810,10 @@ final class Workspace: NSView {
         let agent = NSButton(image: NSImage(systemSymbolName: "sparkles", accessibilityDescription: "开发 Agent")!,
                              target: self, action: #selector(openAgentPanel))
         agent.toolTip = "开发 Agent"
-        toolbar = NSStackView(views: [title, summary, NSView(), chooser, density, launch, dashboard, agent, AppAppearance.shared.toolbarButton(), reload])
+        let issues = NSButton(image: NSImage(systemSymbolName: "bubble.left.and.bubble.right", accessibilityDescription: "问题清单")!,
+                              target: self, action: #selector(openIssueInbox))
+        issues.toolTip = "查看所有设备的问题标注"
+        toolbar = NSStackView(views: [title, summary, NSView(), chooser, density, launch, dashboard, agent, issues, AppAppearance.shared.toolbarButton(), reload])
         toolbar.spacing = 10
         toolbar.alignment = .centerY
         addSubview(toolbar)
@@ -741,6 +850,7 @@ final class Workspace: NSView {
     deinit { refreshTimer?.invalidate(); inventoryTimer?.invalidate() }
 
     @objc private func openAgentPanel() { agentPanel.show(from: window) }
+    @objc private func openIssueInbox() { IssueInbox.shared.show() }
 
     @objc private func openDashboard() {
         let root = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()

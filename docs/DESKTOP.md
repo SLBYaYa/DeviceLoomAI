@@ -82,3 +82,19 @@ Android 预览优先使用屏幕的连续 H.264 视频流。解码后只保留�
 选择卡片菜单里的「回归测试 → 开始录制操作」。在设备上点按、长按或拖动时，工作台会记录动作。控件标识可用且唯一时，点按优先使用标识，其余操作可按屏幕比例重放。可以添加文字断言，或者通过设备菜单粘贴文本，导出的脚本会用参数保存该步骤。选择「停止并保存录制」生成 `.mob`，在运行台或 CLI 中运行。
 
 在本机同一台 Pixel 7 / Android 16 专用模拟器，同一动画、各 5 秒的 AppKit 预览更新统计中，旧路径提交 20 帧。修正视频流关闭后残留编码器的问题后，新路径连续两次提交 253 和 198 帧。P90 更新间隔从 304 ms 降到 31–32 ms。两次结束后都确认测试设备上已无本次录屏进程。这是工作台接收并提交新画面的测量，显示器刷新率和设备负载会影响视觉表现。[Android screenrecord](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/cmds/screenrecord/screenrecord.cpp) · [Apple VideoToolbox](https://developer.apple.com/documentation/videotoolbox)
+
+## 问题标注
+
+在设备底部点击 **Agent**，选「标注问题」，再点设备画面上的问题位置。工作台定格这一帧并显示气泡，输入说明后点击 **✓** 保存。取消会放弃草稿。工作台顶部的「问题清单」按钮和每台设备的 Agent 菜单都可以打开同一张表，支持按设备和状态筛选以及查看带气泡的原图。
+
+接入本机 DeviceLoomAI MCP 的客户端可以读取所有设备的问题，无需领取设备。
+
+| 工具 | 用途 |
+| --- | --- |
+| `list_issue_annotations` | 读取问题说明、设备、坐标和状态，支持按设备、状态筛选和按 `offset` 翻页。 |
+| `get_issue_annotation` | 读取单条记录并返回内嵌标注 PNG。 |
+| `claim_issue_annotations` | 领取指定问题或最早的待处理问题，返回批次 ID、Markdown 和本机文档路径。 |
+| `complete_issue_annotations` | 修复并验证后提交已完成的 ID。整批完成后，自动删除该批次的临时文档及截图副本。 |
+| `release_issue_annotations` | 放回未完成的问题并清理本批次的临时文件。 |
+
+问题表会保留已完成的问题和原始标注截图。领取有效期为两小时。到期后未完成的问题重新可领，下次有 Agent 尝试领取时会清理过期批次的副本。

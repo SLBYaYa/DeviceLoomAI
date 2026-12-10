@@ -9,6 +9,7 @@ import struct
 from mcp.server.fastmcp import FastMCP, Image
 
 import android_ui
+import issue_annotations
 from devices import Leases, canonical_device, device_kind, target_id
 from device_backend import adb, app_action, app_id, capture, inventory, local_duo, physical_devices, tool_path
 from iphone import AppiumSessions
@@ -437,6 +438,40 @@ async def screenshot(device: str):
     async with queues[canonical_device(device)]:
         udid = leases.require(device)
         return [udid, Image(data=await capture(run, udid), format="png")]
+
+
+@mcp.tool()
+async def list_issue_annotations(device: str | None = None, limit: int = 30,
+                                 status: str | None = None, offset: int = 0) -> list[dict]:
+    """List recent manually confirmed DeviceLoomAI feedback with notes and screen coordinates. No device claim required."""
+    return await asyncio.to_thread(issue_annotations.recent, device, limit, status, offset)
+
+
+@mcp.tool()
+async def get_issue_annotation(issue_id: str):
+    """Read one confirmed issue, including its note and inline PNG with the marker and speech bubble."""
+    item, data = await asyncio.to_thread(issue_annotations.get, issue_id)
+    return [json.dumps(item, ensure_ascii=False), Image(data=data, format="png")]
+
+
+@mcp.tool()
+async def claim_issue_annotations(issue_ids: list[str] | None = None, limit: int = 10) -> dict:
+    """Claim pending issues across devices for two hours and generate an evidence Markdown bundle.
+    Use get_issue_annotation for inline screenshots. Omit issue_ids to claim the oldest pending issues.
+    """
+    return await asyncio.to_thread(issue_annotations.claim, issue_ids, limit)
+
+
+@mcp.tool()
+async def complete_issue_annotations(batch_id: str, issue_ids: list[str] | None = None) -> dict:
+    """Mark the specified issues (or the whole batch) done after verification. Cleans up the bundle when all are done."""
+    return await asyncio.to_thread(issue_annotations.complete, batch_id, issue_ids)
+
+
+@mcp.tool()
+async def release_issue_annotations(batch_id: str) -> dict:
+    """Return unfinished issues to the pending queue and delete the temporary bundle. Completed issues stay done."""
+    return await asyncio.to_thread(issue_annotations.release, batch_id)
 
 
 register_device_tools(mcp, leases, queues, run, iphone, recordings)
