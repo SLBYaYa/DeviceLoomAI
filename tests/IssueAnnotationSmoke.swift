@@ -96,6 +96,9 @@ import Cocoa
                   tile.bounds.contains(tile.convert(mark.bounds, from: mark)) else {
                 throw DeviceTools.failure("Agent actions extend outside the device card")
             }
+            guard window.firstResponder !== mark else {
+                throw DeviceTools.failure("Opening Agent actions with the pointer shows an unsolicited focus ring")
+            }
             if theme == .aqua, save { try capture(tile, as: "agent-menu") }
             mark.performClick(nil)
             tile.mouseDown(with: event)

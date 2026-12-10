@@ -145,7 +145,10 @@ final class DeviceShortcuts: NSView {
         agentActions = panel
         owner.addSubview(panel)
         placeAgentActions()
-        window?.makeFirstResponder(mark)
+        let trigger = NSApp.currentEvent?.type
+        if trigger == .keyDown || trigger == .keyUp {
+            window?.makeFirstResponder(mark)
+        }
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             guard let self, let panel = self.agentActions else { return event }
             if event.type == .keyDown {
