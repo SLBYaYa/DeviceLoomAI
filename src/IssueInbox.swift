@@ -37,6 +37,18 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     private let status = NSPopUpButton()
     private let table = NSTableView()
     private let detail = NSImageView()
+    private let largeImage = NSImageView()
+    private lazy var previewWindow: NSPanel = {
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 680),
+                            styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        panel.title = "标注截图"
+        panel.isReleasedWhenClosed = false
+        panel.minSize = NSSize(width: 260, height: 300)
+        largeImage.imageScaling = .scaleProportionallyDown
+        largeImage.setAccessibilityLabel("带气泡的标注原图")
+        panel.contentView = largeImage
+        return panel
+    }()
     private let note = NSTextField(wrappingLabelWithString: "")
     private let openImage = NSButton()
     private let count = NSTextField(labelWithString: "0 条问题")
@@ -214,13 +226,17 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let issue = visible[index]
         let cell = NSTableCellView()
         if column?.identifier.rawValue == "image" {
-            let image = NSImageView(image: thumbnail(for: issue) ?? NSImage())
-            image.imageScaling = .scaleProportionallyDown
-            image.translatesAutoresizingMaskIntoConstraints = false
-            cell.addSubview(image)
+            guard let image = thumbnail(for: issue) else { return cell }
+            let button = NSButton(image: image, target: self, action: #selector(previewScreenshot(_:)))
+            button.isBordered = false
+            button.imageScaling = .scaleProportionallyDown
+            button.toolTip = "点击查看大图"
+            button.setAccessibilityLabel("预览标注截图")
+            button.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(button)
             NSLayoutConstraint.activate([
-                image.widthAnchor.constraint(equalToConstant: 44), image.heightAnchor.constraint(equalToConstant: 46),
-                image.centerXAnchor.constraint(equalTo: cell.centerXAnchor), image.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+                button.widthAnchor.constraint(equalToConstant: 44), button.heightAnchor.constraint(equalToConstant: 46),
+                button.centerXAnchor.constraint(equalTo: cell.centerXAnchor), button.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
             ])
             return cell
         }
@@ -270,5 +286,20 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     @objc private func showOriginal() {
         if let selectedIssue { NSWorkspace.shared.open(selectedIssue.screenshot) }
+    }
+
+    @objc private func previewScreenshot(_ sender: NSButton) {
+        let row = table.row(for: sender)
+        guard visible.indices.contains(row) else { return }
+        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        guard let image = detail.image else { return }
+        largeImage.image = image
+        if !previewWindow.isVisible {
+            let screen = window.screen?.visibleFrame ?? window.frame
+            let size = NSSize(width: min(580, screen.width), height: min(710, screen.height - 30))
+            previewWindow.setFrame(NSRect(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2,
+                                          width: size.width, height: size.height), display: false)
+        }
+        previewWindow.makeKeyAndOrderFront(nil)
     }
 }

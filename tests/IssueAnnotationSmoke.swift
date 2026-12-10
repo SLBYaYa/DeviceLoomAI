@@ -30,7 +30,12 @@ import Cocoa
         if ProcessInfo.processInfo.environment["SIMGRID_TEST_ISSUE_DIRECTORY"] != nil {
             let app = NSApplication.shared
             app.setActivationPolicy(.accessory)
-            let frozen = image.makeImage()!
+            let preview = CGContext(data: nil, width: 1206, height: 2622, bitsPerComponent: 8,
+                                    bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            preview.setFillColor(CGColor(gray: 0.92, alpha: 1))
+            preview.fill(CGRect(x: 0, y: 0, width: 1206, height: 2622))
+            let frozen = preview.makeImage()!
             var outcome: Result<Void, Error>?
             DispatchQueue.main.async {
                 Task { @MainActor in
@@ -137,9 +142,24 @@ import Cocoa
             editorViews().compactMap { $0 as? NSTableView }.first { $0.numberOfRows == 2 }
         }) else { throw DeviceTools.failure("Shared inbox did not load both devices") }
         table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-        precondition(editorViews().compactMap { $0 as? NSImageView }.contains {
+        guard let preview = editorViews().compactMap({ $0 as? NSImageView }).first(where: {
             $0.accessibilityLabel() == "带气泡的截图" && $0.image != nil
-        })
+        }), let inbox = table.window, let content = inbox.contentView else {
+            throw DeviceTools.failure("The inbox image could not be loaded")
+        }
+        inbox.setContentSize(NSSize(width: 700, height: 380))
+        content.layoutSubtreeIfNeeded()
+        let rendered = content.convert(preview.bounds, from: preview)
+        guard content.bounds.contains(rendered), rendered.width >= 100, rendered.height >= 180 else {
+            throw DeviceTools.failure("The loaded preview is clipped: frame \(rendered), window \(content.bounds)")
+        }
+        guard let thumbnail = views(content).compactMap({ $0 as? NSButton }).first(where: {
+            $0.accessibilityLabel() == "预览标注截图"
+        }) else { throw DeviceTools.failure("The screenshot thumbnail has no preview action") }
+        thumbnail.performClick(nil)
+        guard app.windows.contains(where: { $0.isVisible && $0.title == "标注截图" }) else {
+            throw DeviceTools.failure("The thumbnail did not open the full-size preview")
+        }
         print("Simulator and USB cards saved confirmed bubbles to one inbox; cancellation recorded nothing")
     }
 
