@@ -2,9 +2,10 @@ import Foundation
 import ImageIO
 import IOKit
 
-struct WiredIPhone {
+struct WiredIPhone: Equatable {
     let udid: String
     let name: String
+    var allowsCaptureNameMatch = false
 
     static func connected(usbSerials: Set<String>? = nil) throws -> [WiredIPhone] {
         let attached = usbSerials ?? attachedUSBSerials()
@@ -16,7 +17,7 @@ struct WiredIPhone {
               let records = result["devices"] as? [[String: Any]] else {
             throw DeviceTools.failure("无法读取 USB iPhone 与 iPad 列表。")
         }
-        return records.compactMap { record in
+        let phones: [WiredIPhone] = records.compactMap { record in
             let properties = record["properties"] as? [String: Any]
             let hardware = (properties?["hardware"] ?? record["hardwareProperties"]) as? [String: Any]
             let connection = (properties?["connection"] ?? record["connectionProperties"]) as? [String: Any]
@@ -34,6 +35,12 @@ struct WiredIPhone {
             // CoreDevice can defer opening the tunnel until a device command is issued.
             guard connectedByCable || attached.contains(serialKey(id)) else { return nil }
             return WiredIPhone(udid: id.uppercased(), name: state?["name"] as? String ?? "iPhone")
+        }
+        let phonesByName = Dictionary(grouping: phones, by: \.name)
+        return phones.map { phone in
+            var phone = phone
+            phone.allowsCaptureNameMatch = phonesByName[phone.name]?.count == 1
+            return phone
         }
     }
 
@@ -58,9 +65,11 @@ struct WiredIPhone {
         return serials
     }
 
-    private static func serialKey(_ value: String) -> String {
+    static func serialKey(_ value: String) -> String {
         value.replacingOccurrences(of: "-", with: "").uppercased()
     }
+
+    var isAttachedViaUSB: Bool { Self.attachedUSBSerials().contains(Self.serialKey(udid)) }
 
     func screenshot() throws -> Data {
         let data = try Self.withDeviceOutput("screen.png") { output in

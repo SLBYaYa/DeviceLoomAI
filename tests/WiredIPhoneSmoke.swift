@@ -15,9 +15,23 @@ import AppKit
         let id = "00008110-001C24580280401E"
         let devices = try WiredIPhone.connected()
         guard devices.map(\.udid) == [id] else { throw DeviceTools.failure("Only the paired wired iPhone should be listed") }
+        typealias Source = WiredIPhonePreview.SourceIdentity
+        let phone = devices[0]
+        let exact = Source(id: "00008110001c24580280401e", name: "Older screen source")
+        let named = Source(id: "AVFoundation UUID", name: "Wired QA")
+        let other = Source(id: "Another UUID", name: "Wired QA")
+        guard WiredIPhonePreview.sourceIndex(for: phone, in: [named, exact]) == 1,
+              WiredIPhonePreview.sourceIndex(for: phone, in: [named]) == 0,
+              WiredIPhonePreview.sourceIndex(for: phone, in: [named, other]) == nil,
+              WiredIPhonePreview.sourceIndex(for: .init(udid: id, name: phone.name), in: [named]) == nil else {
+            throw DeviceTools.failure("A preview must bind to the exact UID or a unique wired device name")
+        }
         let observed = try WiredIPhone.connected(usbSerials: ["00008110001C245802804020"])
         guard Set(observed.map(\.udid)) == Set([id, "00008110-001C245802804020"]) else {
             throw DeviceTools.failure("A physically attached iPhone should appear before the CoreDevice tunnel connects")
+        }
+        guard observed.allSatisfy({ WiredIPhonePreview.sourceIndex(for: $0, in: [named]) == nil }) else {
+            throw DeviceTools.failure("A duplicate name in the wired inventory must disable name-based capture")
         }
 
         _ = NSApplication.shared

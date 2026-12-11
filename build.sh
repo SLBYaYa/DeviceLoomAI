@@ -41,6 +41,7 @@ cat > "$contents/Info.plist" <<'PLIST'
 <key>CFBundleIconFile</key><string>DeviceLoomAI.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSCameraUsageDescription</key><string>用于接收通过 USB 连接的 iPhone 或 iPad 屏幕视频。</string>
 </dict></plist>
 PLIST
 codesign --force --sign - "$bundle"

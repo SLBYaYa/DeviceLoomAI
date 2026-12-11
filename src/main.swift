@@ -1,5 +1,6 @@
 import UniformTypeIdentifiers
 import Cocoa
+import CoreVideo
 import IOSurface
 import ObjectiveC
 
@@ -22,6 +23,9 @@ final class SimTile: NSView {
     let android: AndroidDevice?
     let wiredIPhone: WiredIPhone?
     private lazy var wiredStatus = NSTextField(wrappingLabelWithString: "正在读取 USB 真机屏幕…")
+    private let wiredPreview: WiredIPhonePreview?
+    private var wiredFrame: CVPixelBuffer?
+    private var lastWiredVideoFrame: TimeInterval = 0
     private let androidPreview: AndroidPreview?
     private let androidTouch: AndroidTouchStream?
     private var androidFrame: AndroidPreview.Frame?
@@ -123,6 +127,7 @@ final class SimTile: NSView {
         input = DeviceTools.Input(device: udid)
         self.android = android
         self.wiredIPhone = wiredIPhone
+        wiredPreview = wiredIPhone.map(WiredIPhonePreview.init)
         androidPreview = android.map(AndroidPreview.init)
         androidTouch = android.map { AndroidTouchStream(serial: $0.serial) }
         digitizer = device.map { SGTouchChannel(device: $0) }
@@ -449,9 +454,22 @@ final class SimTile: NSView {
         nextFrame = 0
     }
 
-    func pauseAndroidPreview(now: TimeInterval) { androidPreview?.hide(now: now) }
+    func pausePreviews(now: TimeInterval) {
+        androidPreview?.hide(now: now)
+        wiredPreview?.hide(now: now)
+    }
 
     private func updateWiredPreview(_ phone: WiredIPhone, now: TimeInterval) {
+        if let video = wiredPreview?.update(now: now) {
+            if let pixels = video.frame, let surface = CVPixelBufferGetIOSurface(pixels)?.takeUnretainedValue() {
+                wiredStatus.isHidden = true
+                lastWiredVideoFrame = now
+                setDimensions(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
+                applyScreenContents(surface)
+                wiredFrame = pixels
+            }
+            if video.live { return }
+        }
         guard now >= nextFrame, !framePending else { return }
         nextFrame = now + 1
         framePending = true
@@ -460,7 +478,7 @@ final class SimTile: NSView {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.framePending = false
-                guard self.issueEditor == nil else { return }
+                guard self.issueEditor == nil, self.lastWiredVideoFrame <= now else { return }
                 switch result {
                 case let .success(image):
                     self.wiredStatus.isHidden = true
@@ -473,6 +491,7 @@ final class SimTile: NSView {
                     self.wiredStatus.isHidden = false
                     self.displayView.toolTip = error.localizedDescription
                 }
+                self.wiredFrame = nil
             }
         }
     }
@@ -1010,7 +1029,7 @@ final class Workspace: NSView {
     private var catalogError: String?
     private var inventoryTimer: Timer?
     private var inventoryPending = false
-    private var lastInventory: [(String, String)]?
+    private var lastInventory: [(String, String, Bool)]?
     private var inventoryRequest = 0
     private var selected: String?
     private var refreshTimer: Timer?
@@ -1081,7 +1100,7 @@ final class Workspace: NSView {
             let now = ProcessInfo.processInfo.systemUptime
             for tile in self.tiles {
                 if online && !tile.isHidden && tile.frame.intersects(visible) { tile.tick() }
-                else { tile.pauseAndroidPreview(now: now) }
+                else { tile.pausePreviews(now: now) }
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -1161,9 +1180,9 @@ final class Workspace: NSView {
             if a == b { return ($0["udid"] as? String ?? "") < ($1["udid"] as? String ?? "") }
             return a.localizedStandardCompare(b) == .orderedAscending
         }
-        let snapshot = sorted.compactMap { row -> (String, String)? in
+        let snapshot = sorted.compactMap { row -> (String, String, Bool)? in
             guard let id = row["udid"] as? String, let name = row["name"] as? String else { return nil }
-            return (inventoryKey(row, id), name)
+            return (inventoryKey(row, id), name, (row["wiredIPhone"] as? WiredIPhone)?.allowsCaptureNameMatch ?? false)
         }
         if let lastInventory, snapshot.elementsEqual(lastInventory, by: ==) { return }
         lastInventory = snapshot
@@ -1171,12 +1190,13 @@ final class Workspace: NSView {
             guard let id = record["udid"] as? String else { return nil }
             let name = record["name"] as? String ?? id
             let key = inventoryKey(record, id)
-            if let tile = old[key], tile.deviceName == name {
+            let wired = record["wiredIPhone"] as? WiredIPhone
+            if let tile = old[key], tile.deviceName == name, tile.wiredIPhone == wired {
                 tile.indexLabel.stringValue = String(index + 1)
                 return tile
             }
             let tile = SimTile(device: record["dev"].map { $0 as AnyObject }, name: name, udid: id, index: index + 1,
-                               android: record["android"] as? AndroidDevice, wiredIPhone: record["wiredIPhone"] as? WiredIPhone,
+                               android: record["android"] as? AndroidDevice, wiredIPhone: wired,
                                foldable: record["foldable"] as? Bool ?? false)
             tile.isMini = savedWorkspace != nil && selected == key
             tile.onDisplayResize = { [weak self, weak tile] in

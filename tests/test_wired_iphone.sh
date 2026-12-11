@@ -8,7 +8,7 @@ cat >"$scratch/inventory.json" <<'JSON'
 {"result":{"devices":[
   {"hardwareProperties":{"platform":"iOS","reality":"physical","udid":"00008110-001c24580280401e"},"connectionProperties":{"transportType":"wired","tunnelState":"connected","pairingState":"paired"},"deviceProperties":{"name":"Wired QA"}},
   {"properties":{"hardware":{"platform":"iOS","reality":"physical","udid":"00008110-001C24580280401F"},"connection":{"transportType":"localNetwork","state":"connected","pairingState":"paired"}}},
-  {"hardwareProperties":{"platform":"iOS","reality":"physical","udid":"00008110-001C245802804020"},"connectionProperties":{"transportType":"wired","tunnelState":"disconnected","pairingState":"paired"}},
+  {"hardwareProperties":{"platform":"iOS","reality":"physical","udid":"00008110-001C245802804020"},"connectionProperties":{"transportType":"wired","tunnelState":"disconnected","pairingState":"paired"},"deviceProperties":{"name":"Wired QA"}},
   {"hardwareProperties":{"platform":"iOS","reality":"simulated","udid":"00008110-001C245802804021"},"connectionProperties":{"transportType":"wired","tunnelState":"connected","pairingState":"paired"}},
   {"hardwareProperties":{"platform":"iOS","reality":"physical","udid":"00008110-001C245802804022"},"connectionProperties":{"transportType":"wired","tunnelState":"connected","pairingState":"unpaired"}}
 ]}}
