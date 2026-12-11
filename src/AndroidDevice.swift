@@ -35,17 +35,32 @@ struct AndroidDevice {
         return image
     }
 
-    func viewportSize() throws -> CGSize? {
+    struct Viewport: Equatable {
+        let size: CGSize
+        let rotation: Int?
+        let matchesPhysicalDisplay: Bool
+    }
+
+    func viewport() throws -> Viewport? {
         let output = try DeviceTools.run("adb", ["-s", serial, "shell", "dumpsys", "input"])
         for line in String(decoding: output, as: UTF8.self).split(whereSeparator: \.isNewline)
             where line.contains("Viewport INTERNAL") && line.contains("displayId=0") {
-            guard let marker = line.range(of: "logicalFrame=["),
-                  let end = line[marker.upperBound...].firstIndex(of: "]") else { continue }
-            let coordinates = line[marker.upperBound..<end].split(separator: ",").compactMap {
-                Int($0.trimmingCharacters(in: .whitespaces))
+            func frame(_ name: String) -> [Int] {
+                guard let marker = line.range(of: name + "=["),
+                      let end = line[marker.upperBound...].firstIndex(of: "]") else { return [] }
+                return line[marker.upperBound..<end].split(separator: ",").compactMap {
+                    Int($0.trimmingCharacters(in: .whitespaces))
+                }
             }
+            let coordinates = frame("logicalFrame")
             guard coordinates.count == 4, coordinates[2] > coordinates[0], coordinates[3] > coordinates[1] else { continue }
-            return CGSize(width: coordinates[2] - coordinates[0], height: coordinates[3] - coordinates[1])
+            let rotation = line.range(of: "orientation=").flatMap { match in
+                Int(line[match.upperBound...].prefix(while: \.isNumber))
+            }
+            let size = CGSize(width: coordinates[2] - coordinates[0], height: coordinates[3] - coordinates[1])
+            return Viewport(size: size, rotation: rotation,
+                            matchesPhysicalDisplay: coordinates[0] == 0 && coordinates[1] == 0 &&
+                                coordinates == frame("physicalFrame"))
         }
         return nil
     }
@@ -60,5 +75,10 @@ struct AndroidDevice {
             args = ["swipe"] + point(start) + point(end) + [String(Int(duration * 1000))]
         } else { args = ["tap"] + point(start) }
         _ = try DeviceTools.run("adb", ["-s", serial, "shell", "input"] + args)
+    }
+
+    func keyboard(_ args: [String]) throws {
+        let escaped = args.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        _ = try DeviceTools.run("adb", ["-s", serial, "shell", "input"] + escaped)
     }
 }

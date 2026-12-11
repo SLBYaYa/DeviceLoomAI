@@ -40,5 +40,11 @@ import Cocoa
             stream.finish(at: CGPoint(x: 0.1, y: 0.2), cancelled: true) { continuation.resume(returning: $0) }
         }
         guard cancellation == .delivered else { throw DeviceTools.failure("Cancel did not reach the shell") }
+        let keys = await withCheckedContinuation { continuation in
+            if !stream.sendKeys([29, 30, 67], completion: { continuation.resume(returning: $0) }) {
+                continuation.resume(returning: .unavailable)
+            }
+        }
+        guard keys == .delivered else { throw DeviceTools.failure("The persistent shell did not handle keyboard input") }
     }
 }

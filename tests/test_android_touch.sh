@@ -26,6 +26,7 @@ MOVE 60 140
 UP 99 0
 DOWN 10 40
 CANCEL 10 40
+KEY 29 30 67
 EXPECTED
 diff -u "$scratch/expected" "$scratch/events"
 ANDROID_TOUCH_TEST_MODE=unsupported SIM_USE_ADB="$scratch/adb" ANDROID_TOUCH_TEST_LOG="$scratch/unsupported" "$scratch/check"

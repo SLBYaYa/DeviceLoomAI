@@ -207,7 +207,9 @@ final class DeviceMenu: NSObject {
         case "portrait", "landscapeLeft", "landscapeRight", "freeRotation":
             if android {
                 let orientation = key == "freeRotation" ? ["free"] : ["lock", key == "portrait" ? "0" : "1"]
-                run("adb", shell(["wm", "user-rotation"] + orientation), write: true)
+                run("adb", shell(["wm", "user-rotation"] + orientation), write: true) { [weak tile] in
+                    tile?.refreshAndroidOrientation()
+                }
             } else if tile?.foldable == true {
                 let direction = key == "landscapeLeft" ? "landscape-left" : (key == "landscapeRight" ? "landscape-right" : "portrait")
                 changePosture(["--orientation", direction], sender: sender)

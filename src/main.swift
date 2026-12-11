@@ -26,6 +26,9 @@ final class SimTile: NSView {
     private let androidTouch: AndroidTouchStream?
     private var androidFrame: AndroidPreview.Frame?
     private var androidSnapshotSize = CGSize.zero
+    private var androidViewport: AndroidDevice.Viewport?
+    private var lastAndroidVideoFrame: TimeInterval = 0
+    private var nextAndroidGeometryCheck: TimeInterval = 0
     let workflowCapture = WorkflowCapture()
     let workflowCaptureQueue = DispatchQueue(label: "DeviceLoom.WorkflowCapture", qos: .utility)
     var pendingWorkflowSnapshot: DispatchWorkItem?
@@ -64,6 +67,12 @@ final class SimTile: NSView {
     private let inputQueue = DispatchQueue(label: "SimGrid.device")
     private var press: (point: CGPoint, time: TimeInterval, windowPoint: CGPoint)?
     private var dragged = false
+    var keyboardMarkedText = NSAttributedString()
+    var keyboardSelection = NSRange(location: NSNotFound, length: 0)
+    var keyboardAnchor = CGPoint.zero
+    private var keyboardQueue: [DeviceKeyboard.Action] = []
+    private var keyboardInFlight = false
+    private var hardwareKeyboardRelease: DispatchWorkItem?
     let foldable: Bool
     private(set) var activeDisplayID: Int?
     private var panelTurns = 0
@@ -338,17 +347,28 @@ final class SimTile: NSView {
                 let nativeRatio = androidSnapshotSize.width / androidSnapshotSize.height
                 if abs(ratio / nativeRatio - 1) < 0.025 {
                     androidFrame = video
+                    lastAndroidVideoFrame = now
                     applyScreenContents(video.surface)
                 }
             }
             guard now >= nextFrame, !framePending else { return }
             let live = androidPreview.isLive && androidFrame != nil
             let previousSnapshot = androidSnapshotSize
-            nextFrame = now + (live ? 1.25 : 0.25)
+            let interacting = press != nil || pendingAndroidTouches > 0 || now < fastFramesUntil
+            let videoDelayed = interacting && now - lastAndroidVideoFrame > 0.12
+            let checkGeometry = now >= nextAndroidGeometryCheck
+            if live, !videoDelayed, !checkGeometry { return }
+            if checkGeometry { nextAndroidGeometryCheck = now + 1.25 }
+            nextFrame = now + (interacting ? 0.08 : 0.25)
             framePending = true
             frames.async { [weak self] in
-                if live, previousSnapshot != .zero, (try? android.viewportSize()) == previousSnapshot {
-                    DispatchQueue.main.async { self?.framePending = false }
+                let viewport = checkGeometry ? (try? android.viewport()) : nil
+                if live, !videoDelayed, viewport == nil || viewport?.size == previousSnapshot {
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        self.framePending = false
+                        self.updateAndroidViewport(viewport)
+                    }
                     return
                 }
                 let result = Result { try android.capture() }
@@ -356,6 +376,7 @@ final class SimTile: NSView {
                     guard let self else { return }
                     self.framePending = false
                     guard self.issueEditor == nil else { return }
+                    self.updateAndroidViewport(viewport)
                     switch result {
                     case let .success(image):
                         let size = CGSize(width: image.width, height: image.height)
@@ -367,7 +388,8 @@ final class SimTile: NSView {
                             androidPreview.reconfigure(now: ProcessInfo.processInfo.systemUptime)
                             self.androidFrame = nil
                         }
-                        if !androidPreview.isLive || self.androidFrame == nil { self.applyScreenContents(image) }
+                        if !androidPreview.isLive || self.androidFrame == nil ||
+                            (videoDelayed && self.lastAndroidVideoFrame <= now) { self.applyScreenContents(image) }
                     case let .failure(error):
                         if !androidPreview.isLive {
                             self.displayView.toolTip = error.localizedDescription
@@ -408,6 +430,18 @@ final class SimTile: NSView {
                 }
             }
         }
+    }
+
+    private func updateAndroidViewport(_ viewport: AndroidDevice.Viewport?) {
+        guard let viewport else { return }
+        if let previous = androidViewport, previous != viewport { cancelContact() }
+        androidViewport = viewport
+    }
+
+    func refreshAndroidOrientation() {
+        androidViewport = nil
+        nextAndroidGeometryCheck = 0
+        nextFrame = 0
     }
 
     func pauseAndroidPreview(now: TimeInterval) { androidPreview?.hide(now: now) }
@@ -466,6 +500,183 @@ final class SimTile: NSView {
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var acceptsFirstResponder: Bool { wiredIPhone == nil }
+
+    override func keyDown(with event: NSEvent) {
+        guard wiredIPhone == nil, !isAnnotatingIssue else { super.keyDown(with: event); return }
+        if !hasMarkedText(), let key = DeviceKeyboard.editingKeys[event.keyCode] {
+            queueKeyboard(.key(key, event.modifierFlags))
+        } else {
+            interpretKeyEvents([event])
+        }
+    }
+
+    override func doCommand(by selector: Selector) {
+        // Unhandled text services commands should not fall back to host editing.
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, wiredIPhone == nil, !isAnnotatingIssue,
+              !hasMarkedText(), event.modifierFlags.contains(.command),
+              !event.modifierFlags.contains(.option), !event.modifierFlags.contains(.control),
+              let character = event.charactersIgnoringModifiers?.lowercased() else {
+            return super.performKeyEquivalent(with: event)
+        }
+        if character == "v", let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+            queueKeyboard(.paste(text))
+            return true
+        }
+        if let key = DeviceKeyboard.shortcuts[character] {
+            queueKeyboard(.key(key, event.modifierFlags))
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    func queueKeyboard(_ action: DeviceKeyboard.Action) {
+        guard wiredIPhone == nil, !isAnnotatingIssue else { return }
+        do {
+            if gestureLease == nil { gestureLease = try debuggerLease ?? DeviceTools.Lease(inventoryKey) }
+        } catch {
+            NSSound.beep()
+            return
+        }
+        if case let .text(text) = action, case let .text(previous)? = keyboardQueue.last,
+           previous.utf8.count + text.utf8.count <= 1024 {
+            keyboardQueue[keyboardQueue.count - 1] = .text(previous + text)
+        } else {
+            keyboardQueue.append(action)
+        }
+        deliverKeyboard()
+    }
+
+    private func deliverKeyboard() {
+        guard !keyboardInFlight, !keyboardQueue.isEmpty, press == nil, pendingAndroidTouches == 0 else { return }
+        if pendingFallbackGestures == 0, let digitizer, digitizer.readyForKeyboard {
+            var delivered = false
+            while let action = keyboardQueue.first, action.sendDirect(to: digitizer) {
+                keyboardQueue.removeFirst()
+                delivered = true
+            }
+            if delivered {
+                nextFrame = 0
+                fastFramesUntil = ProcessInfo.processInfo.systemUptime + 0.35
+                refreshWorkflowSnapshot()
+            }
+        }
+        guard !keyboardQueue.isEmpty else { return }
+        let action = keyboardQueue.removeFirst()
+        keyboardInFlight = true
+        if let text = action.simulatorPasteText, let digitizer, digitizer.readyForKeyboard {
+            prepareSimulatorPaste(text, action: action, channel: digitizer)
+            return
+        }
+        if pendingFallbackGestures == 0, let keys = action.androidKeyCodes,
+           androidTouch?.sendKeys(keys, completion: { [weak self] outcome in
+               switch outcome {
+               case .delivered: self?.finishedKeyboard(.success(()))
+               case .unavailable: self?.sendKeyboardFallback(action)
+               case .uncertain: self?.finishedKeyboard(.failure(DeviceTools.failure("Android 键盘连接中断，请重试。")))
+               }
+           }) == true { return }
+        sendKeyboardFallback(action)
+    }
+
+    private func prepareSimulatorPaste(_ text: String, action: DeviceKeyboard.Action, channel: SGTouchChannel) {
+        hardwareKeyboardRelease?.cancel()
+        channel.prepareHardwareKeyboard()
+        sendSimulatorPaste(text, action: action, channel: channel, until: ProcessInfo.processInfo.systemUptime + 1.85)
+    }
+
+    private func sendSimulatorPaste(_ text: String, action: DeviceKeyboard.Action, channel: SGTouchChannel,
+                                    until deadline: TimeInterval) {
+        if channel.hasHardwareKeyboard {
+            copySimulatorText(text, channel: channel)
+        } else if window?.firstResponder === self, ProcessInfo.processInfo.systemUptime < deadline {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(30)) { [weak self] in
+                self?.sendSimulatorPaste(text, action: action, channel: channel, until: deadline)
+            }
+        } else {
+            sendKeyboardFallback(action)
+        }
+    }
+
+    private func copySimulatorText(_ text: String, channel: SGTouchChannel, backup: SimulatorClipboardBackup? = nil) {
+        let target = udid
+        inputQueue.async { [weak self] in
+            let copied = Result { try SimulatorClipboardBackup.copyToDevice(text, device: target, waitForMirror: backup != nil) }
+            DispatchQueue.main.async {
+                guard let self else { backup?.restore(); return }
+                switch copied {
+                case .success(true) where channel.hasHardwareKeyboard && (backup?.isCurrent ?? true):
+                    channel.pasteWithHardwareKeyboard()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(180)) { [weak self] in
+                        backup?.restore()
+                        self?.finishedKeyboard(.success(()))
+                    }
+                case .success(false) where backup == nil && channel.hasHardwareKeyboard:
+                    self.stageSimulatorClipboard(text, channel: channel)
+                case .success:
+                    backup?.restore()
+                    self.finishedKeyboard(.failure(DeviceTools.failure("模拟器剪贴板暂未同步，请重试。")))
+                case .failure(let error):
+                    backup?.restore()
+                    self.finishedKeyboard(.failure(error))
+                }
+            }
+        }
+    }
+
+    private func stageSimulatorClipboard(_ text: String, channel: SGTouchChannel) {
+        if SimulatorClipboardBackup.isStaged {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(40)) { [weak self] in
+                self?.stageSimulatorClipboard(text, channel: channel)
+            }
+            return
+        }
+        do {
+            let backup = try SimulatorClipboardBackup(text: text)
+            copySimulatorText(text, channel: channel, backup: backup)
+        } catch {
+            finishedKeyboard(.failure(error))
+        }
+    }
+
+    private func sendKeyboardFallback(_ action: DeviceKeyboard.Action) {
+        let device = udid
+        let android = self.android
+        inputQueue.async { [weak self, android] in
+            let result = Result { try action.send(to: device, android: android) }
+            DispatchQueue.main.async { self?.finishedKeyboard(result) }
+        }
+    }
+
+    private func finishedKeyboard(_ result: Result<Void, Error>) {
+        keyboardInFlight = false
+        nextFrame = 0
+        fastFramesUntil = ProcessInfo.processInfo.systemUptime + 0.35
+        if let digitizer, digitizer.hasHardwareKeyboard {
+            hardwareKeyboardRelease?.cancel()
+            let release = DispatchWorkItem { [weak digitizer] in digitizer?.detachHardwareKeyboard() }
+            hardwareKeyboardRelease = release
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(2), execute: release)
+        }
+        if case let .failure(error) = result {
+            keyboardQueue.removeAll()
+            presentError(error)
+        } else {
+            refreshWorkflowSnapshot()
+        }
+        releaseGestureLeaseWhenIdle()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        inputContext?.discardMarkedText()
+        unmarkText()
+        hardwareKeyboardRelease?.cancel()
+        digitizer?.detachHardwareKeyboard()
+        return super.resignFirstResponder()
+    }
 
     private func fraction(_ event: NSEvent) -> CGPoint? {
         let p = displayView.convert(event.locationInWindow, from: nil)
@@ -616,6 +827,8 @@ final class SimTile: NSView {
             return
         }
         guard wiredIPhone == nil, let point = fraction(e) else { return }
+        keyboardAnchor = location
+        window?.makeFirstResponder(self)
         lastLocation = point
         do {
             if gestureLease == nil { gestureLease = try debuggerLease ?? DeviceTools.Lease(android == nil ? udid.uppercased() : "android:" + udid) }
@@ -625,9 +838,12 @@ final class SimTile: NSView {
             NSSound.beep()
             return
         }
-        directContact = pendingFallbackGestures == 0 && digitizer?.begin(at: point) == true
-        androidContact = pendingFallbackGestures == 0 &&
-            androidTouch?.begin(at: point, pixels: CGSize(width: surfW, height: surfH)) == true
+        let canSendDirectly = pendingFallbackGestures == 0 && !keyboardInFlight && keyboardQueue.isEmpty
+        directContact = canSendDirectly && digitizer?.begin(at: point) == true
+        let fullDisplay = androidViewport?.rotation == 0 && androidViewport?.matchesPhysicalDisplay == true &&
+            androidViewport?.size == androidSnapshotSize
+        androidContact = canSendDirectly &&
+            androidTouch?.begin(at: point, pixels: CGSize(width: surfW, height: surfH), naturalOrientation: fullDisplay) == true
         fastFramesUntil = ProcessInfo.processInfo.systemUptime + 0.35
         nextFrame = 0
         showContact(e)
@@ -647,7 +863,7 @@ final class SimTile: NSView {
     }
 
     override func mouseUp(with e: NSEvent) {
-        defer { press = nil; showContact(nil) }
+        defer { press = nil; showContact(nil); releaseGestureLeaseWhenIdle() }
         guard let press else { return }
         let end = fraction(e) ?? lastLocation
         if workflowCapture.active {
@@ -658,7 +874,6 @@ final class SimTile: NSView {
             digitizer?.end(at: end)
             refreshWorkflowSnapshot()
             directContact = false
-            gestureLease = nil
             return
         }
         let duration = min(5, max(0.05, e.timestamp - press.time))
@@ -724,7 +939,9 @@ final class SimTile: NSView {
     }
 
     private func releaseGestureLeaseWhenIdle() {
-        if pendingFallbackGestures == 0 && pendingAndroidTouches == 0 && press == nil { gestureLease = nil }
+        deliverKeyboard()
+        if pendingFallbackGestures == 0 && pendingAndroidTouches == 0 && press == nil &&
+            !keyboardInFlight && keyboardQueue.isEmpty { gestureLease = nil }
     }
 
     override func viewDidHide() {
@@ -732,6 +949,7 @@ final class SimTile: NSView {
         cancelContact()
         shortcuts.hideAgentActions()
         if isAnnotatingIssue { toggleIssueAnnotation() }
+        if window?.firstResponder === self { window?.makeFirstResponder(nil) }
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -1208,6 +1426,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         return true
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        SimulatorClipboardBackup.restoreIfStaged()
         AndroidPreview.stopAll()
         let group = DispatchGroup()
         group.enter()

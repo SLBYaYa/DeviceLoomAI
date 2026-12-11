@@ -4,6 +4,8 @@
 #import <dlfcn.h>
 
 static NSString *const digitizer = @"com.apple.coredevice.feature.remote.hid.digitizer";
+static NSString *const universalHID = @"com.apple.coredevice.feature.remote.universalhidservice";
+static const uint64_t keyboardService = 0x201;
 
 // The simulator service and event schema are documented by idb's
 // SimulatorDigitizerHIDTransport and SimulatorXPCConnection.
@@ -28,6 +30,50 @@ static void touch(xpc_connection_t channel, uint64_t phase, CGPoint point, uint6
     xpc_connection_send_message(channel, message("IndigoDigitizerEvent", NO, payload));
 }
 
+static void keyboard(xpc_connection_t channel, uint64_t usage, bool pressed) {
+    xpc_object_t payload = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_uint64(payload, "usageCode", usage);
+    xpc_dictionary_set_uint64(payload, "state", pressed ? 1 : 2);
+    xpc_connection_send_message(channel, message("IndigoKeyboardButtonEvent", NO, payload));
+}
+
+static xpc_object_t tagged(const char *type, xpc_object_t value) {
+    xpc_object_t result = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_value(result, type, value);
+    return result;
+}
+
+// Universal HID uses the request envelopes and bitmap report documented by idb.
+static xpc_object_t keyboardRequest(const char *operation, xpc_object_t arguments) {
+    xpc_object_t envelope = tagged("payload", tagged(operation, arguments));
+    xpc_dictionary_set_bool(envelope, "isBarrier", false);
+    return envelope;
+}
+
+static xpc_object_t attachKeyboardRequest(void) {
+    xpc_object_t properties = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_value(properties, "_ServiceID", tagged("uint", xpc_uint64_create(keyboardService)));
+    xpc_dictionary_set_value(properties, "Product", tagged("string", xpc_string_create("DeviceLoomAI keyboard")));
+    xpc_dictionary_set_value(properties, "Transport", tagged("string", xpc_string_create("CoreDevice")));
+    xpc_dictionary_set_value(properties, "DeviceTypeHint", tagged("string", xpc_string_create("Keyboard")));
+    xpc_dictionary_set_value(properties, "PrimaryUsagePage", tagged("int", xpc_int64_create(1)));
+    xpc_dictionary_set_value(properties, "PrimaryUsage", tagged("int", xpc_int64_create(6)));
+    xpc_object_t pair = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_value(pair, "DeviceUsagePage", tagged("int", xpc_int64_create(1)));
+    xpc_dictionary_set_value(pair, "DeviceUsage", tagged("int", xpc_int64_create(6)));
+    xpc_object_t pairs = xpc_array_create(NULL, 0);
+    xpc_array_append_value(pairs, tagged("dictionary", pair));
+    xpc_dictionary_set_value(properties, "DeviceUsagePairs", tagged("array", pairs));
+    return keyboardRequest("createService", tagged("_0", tagged("_CoreDevice_codablePropertyStorage", properties)));
+}
+
+static void sendKeyboardReport(xpc_connection_t channel, const uint8_t report[31]) {
+    xpc_object_t arguments = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_data(arguments, "_0", report, 31);
+    xpc_dictionary_set_uint64(arguments, "_1", keyboardService);
+    xpc_connection_send_message(channel, keyboardRequest("send", arguments));
+}
+
 @implementation SGTouchChannel {
     id _device;
     dispatch_queue_t _queue;
@@ -40,6 +86,10 @@ static void touch(xpc_connection_t channel, uint64_t phase, CGPoint point, uint6
     NSTimeInterval _nextTargetQuery;
     NSTimeInterval _nextAttempt;
     NSUInteger _generation;
+    xpc_connection_t _hardwareKeyboard;
+    NSUInteger _keyboardGeneration;
+    BOOL _keyboardConnecting;
+    NSTimeInterval _retryKeyboardAt;
 }
 
 - (instancetype)initWithDevice:(id)device {
@@ -81,7 +131,7 @@ static void touch(xpc_connection_t channel, uint64_t phase, CGPoint point, uint6
 }
 
 - (void)queryTargets {
-    xpc_connection_t channel = [self channelForService:@"com.apple.coredevice.feature.remote.universalhidservice"];
+    xpc_connection_t channel = [self channelForService:universalHID];
     if (!channel) return;
     xpc_connection_set_event_handler(channel, ^(xpc_object_t event) {});
     xpc_connection_activate(channel);
@@ -154,6 +204,88 @@ static void touch(xpc_connection_t channel, uint64_t phase, CGPoint point, uint6
     return _ready && (!_displayUUID || _targets[_displayUUID]);
 }
 
+- (BOOL)readyForKeyboard { return _ready != nil; }
+- (BOOL)hasHardwareKeyboard { return _hardwareKeyboard != nil; }
+
+- (void)prepareHardwareKeyboard {
+    if (_hardwareKeyboard || _keyboardConnecting || NSProcessInfo.processInfo.systemUptime < _retryKeyboardAt) return;
+    _keyboardConnecting = YES;
+    NSUInteger generation = ++_keyboardGeneration;
+    __weak SGTouchChannel *weakSelf = self;
+    dispatch_async(_queue, ^{
+        SGTouchChannel *owner = weakSelf;
+        if (!owner) return;
+        xpc_connection_t connection = [owner channelForService:universalHID];
+        void (^publish)(BOOL) = ^(BOOL available) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                SGTouchChannel *current = weakSelf;
+                if (current && current->_keyboardGeneration == generation) {
+                    current->_keyboardConnecting = NO;
+                    current->_hardwareKeyboard = available ? connection : nil;
+                    if (!available) current->_retryKeyboardAt = NSProcessInfo.processInfo.systemUptime + 3;
+                } else if (available) {
+                    xpc_connection_cancel(connection);
+                }
+            });
+        };
+        if (!connection) { publish(NO); return; }
+        __block BOOL resolved = NO;
+        xpc_connection_set_event_handler(connection, ^(xpc_object_t event) {
+            if (xpc_get_type(event) != XPC_TYPE_ERROR) return;
+            resolved = YES;
+            xpc_connection_cancel(connection);
+            publish(NO);
+        });
+        xpc_connection_activate(connection);
+        xpc_connection_send_message_with_reply(connection, attachKeyboardRequest(), owner->_queue, ^(xpc_object_t reply) {
+            if (resolved) return;
+            resolved = YES;
+            BOOL available = xpc_get_type(reply) == XPC_TYPE_DICTIONARY &&
+                             xpc_dictionary_get_uint64(reply, "serviceID") == keyboardService;
+            if (!available) xpc_connection_cancel(connection);
+            publish(available);
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1800 * NSEC_PER_MSEC), owner->_queue, ^{
+            if (resolved) return;
+            resolved = YES;
+            xpc_connection_cancel(connection);
+            publish(NO);
+        });
+    });
+}
+
+- (void)detachHardwareKeyboard {
+    ++_keyboardGeneration;
+    _keyboardConnecting = NO;
+    if (_hardwareKeyboard) xpc_connection_cancel(_hardwareKeyboard);
+    _hardwareKeyboard = nil;
+}
+
+- (void)pasteWithHardwareKeyboard {
+    if (!_hardwareKeyboard) return;
+    const NSUInteger command = 227, v = 25;
+    uint8_t report[31] = {1};
+    report[1 + command / 8] = 1 << (command % 8);
+    sendKeyboardReport(_hardwareKeyboard, report);
+    report[1 + v / 8] = 1 << (v % 8);
+    sendKeyboardReport(_hardwareKeyboard, report);
+    report[1 + v / 8] = 0;
+    sendKeyboardReport(_hardwareKeyboard, report);
+    report[1 + command / 8] = 0;
+    sendKeyboardReport(_hardwareKeyboard, report);
+}
+
+- (void)pressKeyboardUsage:(NSUInteger)usage modifiers:(NSArray<NSNumber *> *)modifiers {
+    xpc_connection_t channel = _ready;
+    if (!channel) return;
+    for (NSNumber *modifier in modifiers) keyboard(channel, modifier.unsignedLongLongValue, true);
+    keyboard(channel, usage, true);
+    keyboard(channel, usage, false);
+    for (NSNumber *modifier in modifiers.reverseObjectEnumerator) {
+        keyboard(channel, modifier.unsignedLongLongValue, false);
+    }
+}
+
 - (BOOL)beginAt:(CGPoint)point {
     NSNumber *target = _displayUUID ? _targets[_displayUUID] : @0;
     if (!_ready || !target) return NO;
@@ -178,5 +310,6 @@ static void touch(xpc_connection_t channel, uint64_t phase, CGPoint point, uint6
     if (_contact) touch(_contact, 2, _lastPoint, _contactTarget);
     if (_ready) xpc_connection_cancel(_ready);
     if (_pending) xpc_connection_cancel(_pending);
+    if (_hardwareKeyboard) xpc_connection_cancel(_hardwareKeyboard);
 }
 @end
