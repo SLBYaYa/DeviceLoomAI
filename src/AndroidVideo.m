@@ -149,6 +149,25 @@ static BOOL startsPicture(const uint8_t *nal, NSUInteger length) {
     else if (start) [_buffer replaceBytesInRange:NSMakeRange(0, start) withBytes:NULL length:0];
 }
 
+- (void)feedAccessUnit:(NSData *)bytes {
+    if (bytes.length > 8 * 1024 * 1024) return;
+    const uint8_t *raw = bytes.bytes;
+    NSUInteger header = 0;
+    if (findStart(raw, bytes.length, 0, &header) == NSNotFound) return;
+    while (header < bytes.length) {
+        NSUInteger nextHeader = 0;
+        NSUInteger end = findStart(raw, bytes.length, header, &nextHeader);
+        if (end == NSNotFound) {
+            [self consumeNAL:raw + header length:bytes.length - header];
+            break;
+        }
+        [self consumeNAL:raw + header length:end - header];
+        header = nextHeader;
+    }
+    // Unlike raw screenrecord output, the packet already delimits the last NAL.
+    [self decodeSample];
+}
+
 - (void)dealloc {
     [self resetSession];
 }

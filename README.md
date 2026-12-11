@@ -8,7 +8,7 @@
 
 ## 已有功能
 
-- **多设备工作台**。在同一个窗口实时预览和操作 iOS 模拟器与 Android 设备，支持网格、单台放大、置顶小窗和浅色／深色主题。
+- **多设备工作台**。在同一个窗口实时预览和操作 iOS 模拟器与 Android 设备，支持网格、单台放大、置顶小窗和浅色／深色主题。Android 预览通过本地 ADB 连接接收逐帧视频，设备不兼容时自动回退到系统录屏或截图。
 - **设备操作与 USB 真机**。支持点按、拖动、Mac 键盘输入、截图、录屏、应用安装、UI 树和日志。Android 通过 USB 调试授权后可预览和触控，已配对且支持 Xcode 截图的 iPhone、iPad 接线后可预览和截图。iPhone Duo 模拟器支持折叠操作，真机与手机网页可接入 Appium。
 - **SimSlim 精简**。可一键精简启动 iOS 模拟器，也可查看内存、恢复服务和清理磁盘。同一台 iOS 18.6 模拟器实测内存从 2.48 GiB 降到 1.27 GiB，约减少 49%。[实测记录](STATUS.md)
 - **MCP 和开发 Agent**。Codex、Claude Code、Cursor 等支持 MCP 的客户端可领取设备。操作后可以等待目标出现，读取 UI 差异并保存截图。内置 Agent 也能调用设备、构建和测试。
@@ -57,6 +57,7 @@ codex mcp add simgrid-local -- "$PWD/build/agent-venv/bin/python" "$PWD/agent/se
 | 上游 | 用途 |
 | --- | --- |
 | [Callstack agent-device 0.21.48](https://www.npmjs.com/package/agent-device/v/0.21.48) | 源码包含基于上游实现修改的折叠屏辅助程序，用于读取铰链角度与亮屏状态。保留 [MIT 许可证](src/vendor/agent-device/LICENSE) 和 [修改说明](src/vendor/agent-device/SOURCE.md)。 |
+| [scrcpy 5.0.1](https://github.com/Genymobile/scrcpy/tree/v5.0.1) | 内置上游 Android 服务端，用于通过本地 Unix socket 传输预览视频。保留 [Apache-2.0 许可证](src/vendor/scrcpy/LICENSE) 和 [版本来源](src/vendor/scrcpy/SOURCE.md)。 |
 | [SimSlim](https://github.com/MobAI-App/simslim) · [sim-use](https://github.com/lycorp-jp/sim-use) | 调用独立安装的 CLI。SimSlim（MIT）用于 iOS 模拟器资源管理和精简启动。sim-use（Apache-2.0）用于输入回退、设备界面树和截图。 |
 | [idb](https://github.com/facebook/idb) | iOS 模拟器的原生触摸与键盘通道参考其 HID 消息格式、键盘报告和连接协议。 |
 | [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) · [HTTPX](https://github.com/encode/httpx) · [Tomli](https://github.com/hukkin/tomli) | 安装脚本载入的 Python 依赖。Tomli 用于 Python 3.10 的 TOML 支持。运行台和本机服务使用 [Starlette](https://www.starlette.io/) 与 [Uvicorn](https://www.uvicorn.org/)。 |

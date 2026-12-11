@@ -1,15 +1,22 @@
 import CoreVideo
+import Darwin
 import Foundation
 import IOSurface
 
 final class AndroidPreview {
     // Created and used on AppKit's main thread, including shutdown.
     private static let previews = NSHashTable<AndroidPreview>.weakObjects()
+    private static let streamJobs = DispatchGroup()
     private static var shuttingDown = false
 
-    static func stopAll() {
+    static func stopAll(completion: @escaping () -> Void) {
         shuttingDown = true
         for preview in previews.allObjects { preview.stop() }
+        // An unresponsive ADB daemon must not prevent the desktop from quitting.
+        DispatchQueue.global(qos: .utility).async {
+            _ = streamJobs.wait(timeout: .now() + 4)
+            DispatchQueue.main.async(execute: completion)
+        }
     }
 
     struct Frame {
@@ -37,16 +44,21 @@ final class AndroidPreview {
         var hasFrame: Bool { lock.withLock { received } }
     }
 
+    private enum Transport { case framed, unlimited, timed }
+
     private struct Stream {
         let process: Process
         let pipe: FileHandle
         let mailbox: Mailbox
         let started: TimeInterval
-        let unlimited: Bool
+        let transport: Transport
+        var cleanup: (() -> Void)?
 
         func stop() {
             pipe.readabilityHandler = nil
+            if transport == .framed { _ = Darwin.shutdown(pipe.fileDescriptor, SHUT_RDWR) }
             if process.isRunning { process.terminate() }
+            if let cleanup { DispatchQueue.global(qos: .utility).async(group: streamJobs, execute: cleanup) }
         }
     }
 
@@ -56,6 +68,7 @@ final class AndroidPreview {
     private var starting = false
     private var generation = 0
     private var preferUnlimited = true
+    private var preferFramed = true
     private var retryAt: TimeInterval = 0
     private var lastVisible: TimeInterval = 0
 
@@ -72,7 +85,10 @@ final class AndroidPreview {
         if let stream, !stream.process.isRunning || (!stream.mailbox.hasFrame && now - stream.started > 2.5) {
             let wasLive = stream.mailbox.hasFrame
             stop()
-            if !wasLive && stream.unlimited {
+            if !wasLive && stream.transport == .framed {
+                preferFramed = false
+                retryAt = now
+            } else if !wasLive && stream.transport == .unlimited {
                 preferUnlimited = false
                 retryAt = now
             } else {
@@ -86,6 +102,7 @@ final class AndroidPreview {
     }
 
     var isLive: Bool { stream?.mailbox.hasFrame == true }
+    var deliversCompleteFrames: Bool { stream?.transport == .framed }
 
     func hide(now: TimeInterval) {
         if stream != nil && now - lastVisible >= 0.8 { stop() }
@@ -100,22 +117,69 @@ final class AndroidPreview {
         starting = true
         let attempt = generation
         let unlimited = preferUnlimited
+        let wantsFramed = preferFramed
+        Self.streamJobs.enter()
         decoderQueue.async { [weak self] in
-            guard let self else { return }
-            let result = Result { try self.start(nativeSize: nativeSize, unlimited: unlimited) }
+            guard let self else { Self.streamJobs.leave(); return }
+            let framed = wantsFramed ? self.startFramed(nativeSize: nativeSize) : nil
+            let result: Result<Stream, Error> = framed.map(Result.success) ?? Result {
+                try self.start(nativeSize: nativeSize, unlimited: unlimited)
+            }
             DispatchQueue.main.async { [weak self] in
+                defer { Self.streamJobs.leave() }
                 self?.starting = false
                 let now = ProcessInfo.processInfo.systemUptime
                 guard let self, !Self.shuttingDown, self.generation == attempt, now - self.lastVisible < 0.8 else {
                     try? result.get().stop()
                     return
                 }
+                if wantsFramed && framed == nil { self.preferFramed = false }
                 switch result {
                 case let .success(stream): self.stream = stream
                 case .failure: self.retryAt = now + 12
                 }
             }
         }
+    }
+
+    private func startFramed(nativeSize: CGSize) -> Stream? {
+        let server: URL?
+#if SIMGRID_TESTING
+        if let testServer = ProcessInfo.processInfo.environment["DEVICELOOM_TEST_SCRCPY"] {
+            server = URL(fileURLWithPath: testServer)
+        } else {
+            server = Bundle.main.url(forResource: AndroidFramedPreview.asset, withExtension: nil)
+        }
+#else
+        server = Bundle.main.url(forResource: AndroidFramedPreview.asset, withExtension: nil)
+#endif
+        guard let server else { return nil }
+        let short = min(nativeSize.width, nativeSize.height), long = max(nativeSize.width, nativeSize.height)
+        let maxSize = max(16, Int(min(long, 1728, long * 768 / short)) / 16 * 16)
+        guard let connection = try? AndroidFramedPreview.start(serial: device.serial, server: server,
+                                                               maxSize: maxSize) else { return nil }
+        let mailbox = Mailbox()
+        let decoder = SGAndroidVideo { mailbox.push($0) }
+        let parser = AndroidVideoFraming()
+        let queue = decoderQueue
+        let process = connection.process
+        connection.socket.readabilityHandler = { handle in
+            let data = handle.availableData
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                if process.isRunning { process.terminate() }
+                return
+            }
+            queue.sync {
+                do { try parser.feed(data, output: decoder.feedAccessUnit) }
+                catch {
+                    handle.readabilityHandler = nil
+                    if process.isRunning { process.terminate() }
+                }
+            }
+        }
+        return Stream(process: process, pipe: connection.socket, mailbox: mailbox,
+                      started: ProcessInfo.processInfo.systemUptime, transport: .framed, cleanup: connection.cleanup)
     }
 
     private func start(nativeSize: CGSize, unlimited: Bool) throws -> Stream {
@@ -143,7 +207,7 @@ final class AndroidPreview {
             queue.sync { decoder.feed(data) }
         }
         return Stream(process: process, pipe: reader, mailbox: mailbox,
-                      started: ProcessInfo.processInfo.systemUptime, unlimited: unlimited)
+                      started: ProcessInfo.processInfo.systemUptime, transport: unlimited ? .unlimited : .timed, cleanup: nil)
     }
 
     private func stop() {

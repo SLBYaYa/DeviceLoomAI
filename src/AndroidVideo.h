@@ -7,6 +7,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface SGAndroidVideo : NSObject
 - (instancetype)initWithOutput:(void (^)(CVPixelBufferRef))output NS_SWIFT_NAME(init(output:));
 - (void)feed:(NSData *)bytes;
+- (void)feedAccessUnit:(NSData *)bytes;
 @end
 
 NS_ASSUME_NONNULL_END

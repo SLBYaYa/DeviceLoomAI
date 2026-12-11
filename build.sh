@@ -19,6 +19,11 @@ iconutil -c icns "$icon_set" -o "$contents/Resources/DeviceLoomAI.icns"
 xcrun --sdk iphonesimulator clang -mios-simulator-version-min=15.0 -O2 -fobjc-arc -framework Foundation -framework IOKit \
     src/vendor/agent-device/Fold.m -o "$contents/Resources/simgrid-fold"
 cp src/vendor/agent-device/LICENSE "$contents/Resources/agent-device-LICENSE"
+scrcpy_server="src/vendor/scrcpy/scrcpy-server-v5.0.1"
+printf '%s  %s\n' 764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536 "$scrcpy_server" |
+    shasum -a 256 -c >/dev/null
+cp "$scrcpy_server" "$contents/Resources/"
+cp src/vendor/scrcpy/LICENSE "$contents/Resources/scrcpy-LICENSE"
 xcrun --sdk macosx clang -O2 -fno-objc-arc -c src/Shim.m -o build/Shim.o
 xcrun --sdk macosx clang -O2 -fobjc-arc -c src/TouchChannel.m -o build/TouchChannel.o
 xcrun --sdk macosx clang -O2 -fobjc-arc src/DuoInput.m build/Shim.o build/TouchChannel.o -framework Cocoa -framework IOSurface \

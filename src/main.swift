@@ -28,6 +28,7 @@ final class SimTile: NSView {
     private var androidSnapshotSize = CGSize.zero
     private var androidViewport: AndroidDevice.Viewport?
     private var lastAndroidVideoFrame: TimeInterval = 0
+    private var lastAndroidInteraction: TimeInterval = 0
     private var nextAndroidGeometryCheck: TimeInterval = 0
     let workflowCapture = WorkflowCapture()
     let workflowCaptureQueue = DispatchQueue(label: "DeviceLoom.WorkflowCapture", qos: .utility)
@@ -355,7 +356,11 @@ final class SimTile: NSView {
             let live = androidPreview.isLive && androidFrame != nil
             let previousSnapshot = androidSnapshotSize
             let interacting = press != nil || pendingAndroidTouches > 0 || now < fastFramesUntil
-            let videoDelayed = interacting && now - lastAndroidVideoFrame > 0.12
+            // A static screen may not emit anything until the user acts. Give
+            // framed video time to respond before requesting an expensive PNG.
+            let videoDelayed = interacting && (androidPreview.deliversCompleteFrames
+                ? now - lastAndroidInteraction > 0.20 && lastAndroidVideoFrame < lastAndroidInteraction
+                : now - lastAndroidVideoFrame > 0.12)
             let checkGeometry = now >= nextAndroidGeometryCheck
             if live, !videoDelayed, !checkGeometry { return }
             if checkGeometry { nextAndroidGeometryCheck = now + 1.25 }
@@ -654,7 +659,7 @@ final class SimTile: NSView {
     private func finishedKeyboard(_ result: Result<Void, Error>) {
         keyboardInFlight = false
         nextFrame = 0
-        fastFramesUntil = ProcessInfo.processInfo.systemUptime + 0.35
+        extendInteractivePreview()
         if let digitizer, digitizer.hasHardwareKeyboard {
             hardwareKeyboardRelease?.cancel()
             let release = DispatchWorkItem { [weak digitizer] in digitizer?.detachHardwareKeyboard() }
@@ -819,6 +824,12 @@ final class SimTile: NSView {
         CATransaction.commit()
     }
 
+    private func extendInteractivePreview() {
+        let now = ProcessInfo.processInfo.systemUptime
+        fastFramesUntil = now + 0.35
+        if android != nil { lastAndroidInteraction = now }
+    }
+
     override func mouseDown(with e: NSEvent) {
         let location = displayView.convert(e.locationInWindow, from: nil)
         guard displayView.bounds.contains(location) else { return }
@@ -844,7 +855,7 @@ final class SimTile: NSView {
             androidViewport?.size == androidSnapshotSize
         androidContact = canSendDirectly &&
             androidTouch?.begin(at: point, pixels: CGSize(width: surfW, height: surfH), naturalOrientation: fullDisplay) == true
-        fastFramesUntil = ProcessInfo.processInfo.systemUptime + 0.35
+        extendInteractivePreview()
         nextFrame = 0
         showContact(e)
         press = (point, e.timestamp, e.locationInWindow)
@@ -869,7 +880,7 @@ final class SimTile: NSView {
         if workflowCapture.active {
             workflowCapture.touch(from: press.point, to: end, duration: e.timestamp - press.time, dragged: dragged)
         }
-        fastFramesUntil = ProcessInfo.processInfo.systemUptime + 0.35
+        extendInteractivePreview()
         if directContact {
             digitizer?.end(at: end)
             refreshWorkflowSnapshot()
@@ -1427,8 +1438,9 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         SimulatorClipboardBackup.restoreIfStaged()
-        AndroidPreview.stopAll()
         let group = DispatchGroup()
+        group.enter()
+        AndroidPreview.stopAll { group.leave() }
         group.enter()
         DeviceReport.finishBeforeQuit { group.leave() }
         group.enter()
