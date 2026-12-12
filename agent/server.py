@@ -386,8 +386,8 @@ def require_simulator(device):
 
 
 @mcp.tool()
-async def build_and_run(device: str, project: str, scheme: str, native_reload: bool = False) -> dict:
-    """Build, install and launch a local Xcode scheme. On an iOS simulator, native_reload starts the Debug hot reload plugin."""
+async def build_and_run(device: str, project: str, scheme: str, native_reload: bool | None = None) -> dict:
+    """Build and launch an Xcode scheme. Native reload is automatic for simulator Debug apps; pass false to disable it."""
     async with queues[canonical_device(device)]:
         return await perform(run, project, scheme, require_apple(device), test=False, native_reload=native_reload)
 

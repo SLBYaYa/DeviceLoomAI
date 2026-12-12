@@ -56,7 +56,7 @@ final class DeviceMenu: NSObject {
         captureItems.append(capture)
         item("添加文字断言…", "captureAssertion", in: recorder)
         group("查看与调试", [("实时设备日志", "logs"), ("读取 UI 树", "tree"), ("运行中的应用", "runningApps")] +
-            (android ? [("崩溃日志", "crashes")] : [("启动原生 Debug 热更新…", "nativeReload"), ("SwiftUI 热更新…", "swiftUIReload"),
+            (android ? [("崩溃日志", "crashes")] : [("构建并启动 Xcode 工程…", "xcodeBuild"), ("SwiftUI 热更新…", "swiftUIReload"),
              ("记录源码断点调用栈…", "breakpoint"), ("导出诊断包…", "diagnose")]), in: menu)
         group("应用", [("打开网址或深层链接…", "url"), ("安装应用…", "install"), ("启动应用…", "launch"),
                        ("停止应用…", "terminate"), ("卸载应用…", "uninstall")], in: menu)
@@ -286,7 +286,7 @@ final class DeviceMenu: NSObject {
             } catch { tile?.presentError(error) }
         case "tree": run("sim-use", ["ui", "--device", id], report: sender.title)
         case "runningApps": run("sim-use", ["app-state", "--device", id], report: sender.title)
-        case "nativeReload": startNativeReload()
+        case "xcodeBuild": startXcodeBuild()
         case "swiftUIReload":
             job({ try SwiftUIHotReload.mountedSlots(device: self.id) }) { slots in
                 do { try SwiftUIHotReload.configure(device: self.id, name: self.name, slots: slots) }
@@ -398,10 +398,10 @@ final class DeviceMenu: NSObject {
         }
     }
 
-    private func startNativeReload() {
+    private func startXcodeBuild() {
         let types = ["xcodeproj", "xcworkspace"].compactMap { UTType(filenameExtension: $0) }
-        guard let project = file("选择要热更新的 Xcode 工程", types: types),
-              let scheme = ask("Debug 启动 Scheme", hint: project.lastPathComponent,
+        guard let project = file("选择 Xcode 工程", types: types),
+              let scheme = ask("选择构建 Scheme", hint: project.lastPathComponent,
                                value: project.deletingPathExtension().lastPathComponent) else { return }
         let root = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
         let python = root.appendingPathComponent("build/agent-venv/bin/python")
@@ -411,11 +411,11 @@ final class DeviceMenu: NSObject {
         }
         let process = Process()
         process.executableURL = python
-        process.arguments = [root.appendingPathComponent("agent/ci.py").path, "build", "--native-reload",
+        process.arguments = [root.appendingPathComponent("agent/ci.py").path, "build",
                              "--device", id, "--project", project.path, "--scheme", scheme]
         do {
-            let report = DeviceReport(title: name + " · 原生 Debug 热更新",
-                body: "正在构建 \(scheme)。首次启动会自动编译热更新插件。\n成功后保存工程里的源码即可尝试更新当前页面。\n\n")
+            let report = DeviceReport(title: name + " · 构建并启动",
+                body: "正在构建 \(scheme)。iOS 模拟器的 Debug 构建会自动尝试启用热更新。\n\n")
             try report.stream(process, status: "构建并启动")
         } catch { tile?.presentError(error) }
     }

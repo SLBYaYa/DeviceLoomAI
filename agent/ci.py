@@ -28,7 +28,8 @@ async def main():
         if action in {"build", "test"}:
             job.add_argument("--scheme", required=True)
             if action == "build":
-                job.add_argument("--native-reload", action="store_true", help="Start the iOS simulator native Debug reload plugin")
+                job.add_argument("--native-reload", action=argparse.BooleanOptionalAction,
+                                 help="Require or disable native reload. Simulator Debug builds enable it by default.")
         elif action == "e2e":
             job.add_argument("--bundle-id", required=True)
             job.add_argument("files", nargs="+")

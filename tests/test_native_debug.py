@@ -8,9 +8,22 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
 
 from native_debug import launch_native_debug
+from xcode import automatic_native_reload
 
 
 class NativeDebugLaunch(unittest.IsolatedAsyncioTestCase):
+    def test_only_simulator_debug_apps_enable_automatic_reload(self):
+        def settings(configuration, platform, kind="application"):
+            return {"buildSettings": {"CONFIGURATION": configuration, "PLATFORM_NAME": platform,
+                                      "PRODUCT_TYPE": "com.apple.product-type." + kind}}
+
+        self.assertTrue(automatic_native_reload([settings("Debug", "iphonesimulator")]))
+        self.assertTrue(automatic_native_reload([settings("DEBUG-QA", "iphonesimulator")]))
+        self.assertFalse(automatic_native_reload([settings("Release", "iphonesimulator")]))
+        self.assertFalse(automatic_native_reload([settings("Debug", "iphoneos")]))
+        self.assertFalse(automatic_native_reload([settings("Debug", "iphonesimulator", "framework")]))
+        self.assertFalse(automatic_native_reload([settings("Debug", "iphonesimulator"), settings("Release", "iphonesimulator")]))
+
     async def test_launch_only_accepts_the_selected_process_receipt(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

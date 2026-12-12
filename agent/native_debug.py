@@ -34,10 +34,15 @@ async def debug_library(run, cache_root, log):
         if ready.is_file() and library.is_file():
             log.write_text(f"Reusing the native Debug plugin at {library}\n")
         else:
+            package = build / "PackageSource"
+            for source in inputs:
+                destination = package / source.relative_to(PACKAGE)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(source.read_bytes())
             await logged_command(["xcrun", "xcodebuild", "-scheme", "DeviceLoomDebug", "-configuration", "Debug",
                                   "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", build,
                                   "-onlyUsePackageVersionsFromResolvedFile", f"ARCHS={arch}", "ONLY_ACTIVE_ARCH=YES", "build"],
-                                 log, cwd=PACKAGE, timeout=600)
+                                 log, cwd=package, timeout=600)
             if not library.is_file():
                 raise ValueError(f"The native reload plugin was not built. See {log}")
             ready.touch()

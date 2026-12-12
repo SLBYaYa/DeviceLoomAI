@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import plistlib
+import re
 from pathlib import Path
 from devices import target_id, device_kind
 from device_backend import app_action
@@ -28,12 +29,23 @@ def project_arguments(project, scheme, device=None):
     return [flags[path.suffix], str(path), "-scheme", scheme, "-destination", destination]
 
 
-async def perform(run, project, scheme, device, *, test, native_reload=False):
+def app_build_settings(settings):
+    return [entry["buildSettings"] for entry in settings
+            if entry["buildSettings"].get("PRODUCT_TYPE") == "com.apple.product-type.application"]
+
+
+def automatic_native_reload(settings):
+    apps = app_build_settings(settings)
+    return (len(apps) == 1 and apps[0].get("PLATFORM_NAME") == "iphonesimulator"
+            and re.match(r"^debug(?:$|[-_ ])", apps[0].get("CONFIGURATION") or "", re.IGNORECASE) is not None)
+
+
+async def perform(run, project, scheme, device, *, test, native_reload=None):
     args = project_arguments(project, scheme, device)
     if native_reload and (test or device_kind(device) != "simulator"):
         raise ValueError("Native hot reload requires an iOS Simulator Debug build")
     if native_reload:
-        args += ["-configuration", "Debug", "EMIT_FRONTEND_COMMAND_LINES=YES", "COMPILATION_CACHE_ENABLE_CACHING=NO"]
+        args += ["-configuration", "Debug"]
     record = Run("test" if test else "build", scheme, device)
     record.data["artifacts"]["log"] = "xcodebuild.log"
     try:
@@ -56,6 +68,19 @@ async def _perform(run, args, scheme, device, test, record, native_reload):
     cache_key = hashlib.sha256(json.dumps(args).encode()).hexdigest()[:24]
     derived = root.parent / "DerivedData" / cache_key
     args += ["-derivedDataPath", str(derived)]
+    settings = None
+    enabled = False
+    if not test and native_reload is not False and device_kind(device) == "simulator":
+        try:
+            settings = json.loads(await run("xcrun", "xcodebuild", *args, "-showBuildSettings", "-json", timeout=120))
+            enabled = automatic_native_reload(settings)
+        except (ValueError, OSError, TimeoutError):
+            if native_reload is True:
+                raise
+        if native_reload is True and not enabled:
+            raise ValueError("Native hot reload requires a single iOS Simulator Debug app target")
+        if enabled:
+            args += ["EMIT_FRONTEND_COMMAND_LINES=YES", "COMPILATION_CACHE_ENABLE_CACHING=NO"]
     bundle = directory / "Result.xcresult"
     log = directory / "xcodebuild.log"
     command = ["xcrun", "xcodebuild", *args, "-resultBundlePath", str(bundle)]
@@ -90,30 +115,39 @@ async def _perform(run, args, scheme, device, test, record, native_reload):
         raise ValueError(f"xcodebuild exited {process.returncode}. {detail} Log: {log}. Result: {bundle}")
     if test:
         return result
-    settings = json.loads(await run("xcrun", "xcodebuild", *args, "-showBuildSettings", "-json", timeout=120))
-    apps = set()
-    for entry in settings:
-        values = entry["buildSettings"]
-        if values.get("PRODUCT_TYPE") == "com.apple.product-type.application":
-            apps.add(Path(values["TARGET_BUILD_DIR"]) / values["FULL_PRODUCT_NAME"])
+    if settings is None:
+        settings = json.loads(await run("xcrun", "xcodebuild", *args, "-showBuildSettings", "-json", timeout=120))
+    apps = {Path(values["TARGET_BUILD_DIR"]) / values["FULL_PRODUCT_NAME"] for values in app_build_settings(settings)}
     if len(apps) != 1:
         raise ValueError(f"Expected one iOS application in scheme {scheme}, found {len(apps)}. Build log: {log}")
     app = apps.pop()
     identifier = plistlib.loads((app / "Info.plist").read_bytes())["CFBundleIdentifier"]
     result.update(app=str(app), bundle_id=identifier)
-    if native_reload:
+    plugin = None
+    if enabled:
         plugin_log = record.path / "native-debug-build.log"
         record.data["artifacts"]["native_debug_build"] = plugin_log.name
-        plugin = await debug_library(run, root.parent, plugin_log)
-        logs = list((derived / "Logs/Build").glob("*.xcactivitylog"))
-        if not logs:
-            raise ValueError("Xcode did not produce a build log for native hot reload")
-        build_log = max(logs, key=lambda file: file.stat().st_mtime_ns)
+        try:
+            logs = list((derived / "Logs/Build").glob("*.xcactivitylog"))
+            if not logs:
+                raise ValueError("Xcode did not produce a build log for native hot reload")
+            build_log = max(logs, key=lambda file: file.stat().st_mtime_ns)
+            plugin = await debug_library(run, root.parent, plugin_log)
+        except (ValueError, OSError, TimeoutError) as error:
+            if native_reload is True:
+                raise
+            result["native_reload"] = {"status": "unavailable", "reason": str(error)}
     await app_action(run, device, "install", str(app))
-    if native_reload:
-        result["native_reload"] = await launch_native_debug(run, device, identifier, Path(args[1]).parent, plugin, build_log)
-    else:
+    if plugin is None:
         await app_action(run, device, "launch", identifier)
+    else:
+        try:
+            result["native_reload"] = await launch_native_debug(run, device, identifier, Path(args[1]).parent, plugin, build_log)
+        except (ValueError, OSError, TimeoutError) as error:
+            if native_reload is True:
+                raise
+            result["native_reload"] = {"status": "unavailable", "reason": str(error)}
+            await run("xcrun", "simctl", "launch", "--terminate-running-process", target_id(device), identifier)
     return result
 
 async def archive_and_export(project, scheme, export_options):
