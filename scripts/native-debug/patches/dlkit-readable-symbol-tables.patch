@@ -1,0 +1,78 @@
+--- a/Sources/DLKitC/include/DLKitC.h
++++ b/Sources/DLKitC/include/DLKitC.h
+@@ -42,6 +42,7 @@
+     uint32_t symbol_count;
+     intptr_t address_base;
+     const char *strings_base;
++    size_t strings_size;
+
+     const uint8_t *exports_trie;
+     uint32_t trie_size;
+--- a/Sources/DLKitC/DLKitC.c
++++ b/Sources/DLKitC/DLKitC.c
+@@ -16,6 +16,28 @@
+ #define DLKit_C
+ #include "DLKitC.h"
+ #include <string.h>
++#include <mach/mach.h>
++
++// dyld can map less of a link-edit table than its load commands describe.
++static size_t readable_symbol_bytes(const void *start, size_t size) {
++    if (size == 0)
++        return 0;
++    vm_address_t address = (vm_address_t)start, page = address;
++    vm_size_t length = 0;
++    vm_region_basic_info_data_64_t info;
++    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
++    mach_port_t object = MACH_PORT_NULL;
++    kern_return_t status = vm_region_64(mach_task_self(), &page, &length,
++                                        VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info,
++                                        &count, &object);
++    if (object != MACH_PORT_NULL)
++        mach_port_deallocate(mach_task_self(), object);
++    if (status != KERN_SUCCESS || address < page || address - page >= length ||
++        !(info.protection & VM_PROT_READ))
++        return 0;
++    size_t remaining = length - (address - page);
++    return size < remaining ? size : remaining;
++}
+
+ // Derived from: https://stackoverflow.com/questions/20481058/find-pathname-from-dlopen-handle-on-osx
+ // Imagine trying to write this in Swift. Would it be at all clearer??
+@@ -62,6 +84,13 @@
+                                              (symtab->symoff + state->file_slide));
+                 state->strings_base = (const char *)header +
+                                            (symtab->stroff + state->file_slide);
++                state->strings_size = symtab->strsize;
++                if (!isFile) {
++                    size_t symbols_size = readable_symbol_bytes(state->symbols,
++                        (size_t)state->symbol_count * sizeof(*state->symbols));
++                    state->symbol_count = (uint32_t)(symbols_size / sizeof(*state->symbols));
++                    state->strings_size = readable_symbol_bytes(state->strings_base, state->strings_size);
++                }
+                 if (seg_text)
+                     state->address_base = (intptr_t)header - seg_text->vmaddr;
+             }
+--- a/Sources/DLKitC/trie_dladdr.mm
++++ b/Sources/DLKitC/trie_dladdr.mm
+@@ -78,6 +78,12 @@
+                 continue; // not definition
+             TrieSymbol entry;
+             nlist_t &legacy = state.symbols[symno];
++            size_t offset = legacy.n_un.n_strx;
++            if (offset >= state.strings_size)
++                continue;
++            entry.name = state.strings_base + offset;
++            if (!memchr(entry.name, '\0', state.strings_size - offset))
++                continue;
+             entry.value = (char *)state.address_base + legacy.n_value;
+             if (!symbolsByValue.empty())
+             if (TrieSymbol *already = triesymWithValue(entry.value, true)) {
+@@ -85,7 +91,6 @@
+                 continue; // from exports trie
+             }
+             entry.symno = symno;
+-            entry.name = state.strings_base + legacy.n_un.n_strx;
+ //            printf("adding %d %x %p %s\n", symno, legacy.n_type, entry.value, entry.name);
+             if (!entry.name[0] || defined[entry.name]++)
+                 continue; // name already recorded

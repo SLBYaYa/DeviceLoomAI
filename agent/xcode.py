@@ -2,12 +2,14 @@
 import asyncio
 import hashlib
 import json
+import os
 import plistlib
 import re
 from pathlib import Path
 from devices import target_id, device_kind
 from device_backend import app_action
 from native_debug import debug_library, launch_native_debug
+from native_refresh import remember, snapshot
 from run_records import Run
 from workflow_runners import logged_command
 
@@ -49,7 +51,13 @@ async def perform(run, project, scheme, device, *, test, native_reload=None):
     record = Run("test" if test else "build", scheme, device)
     record.data["artifacts"]["log"] = "xcodebuild.log"
     try:
+        project_path = Path(args[1])
+        local_preview = not test and device_kind(device) == "simulator"
+        sources_before = await asyncio.to_thread(snapshot, project_path.parent) if local_preview else None
         result = await _perform(run, args, scheme, device, test, record, native_reload)
+        if local_preview:
+            await asyncio.to_thread(remember, device, project_path, scheme, native_reload,
+                                    result.get("native_reload"), previous=sources_before)
     except asyncio.CancelledError:
         record.finish("cancelled", "Cancelled")
         raise
@@ -88,8 +96,14 @@ async def _perform(run, args, scheme, device, test, record, native_reload):
         command += ["-parallel-testing-enabled", "NO", "test"]
     else:
         command += ["build"]
+    environment = os.environ.copy()
+    if enabled and not environment.get("XCODE_XCCONFIG_FILE"):
+        debug_flags = directory / "DeviceLoomNativeDebug.xcconfig"
+        debug_flags.write_text("OTHER_LDFLAGS[sdk=iphonesimulator*] = $(inherited) -Xlinker -interposable\n")
+        environment["XCODE_XCCONFIG_FILE"] = str(debug_flags)
     with log.open("wb") as stream:
-        process = await asyncio.create_subprocess_exec(*command, stdout=stream, stderr=asyncio.subprocess.STDOUT)
+        process = await asyncio.create_subprocess_exec(*command, stdout=stream, stderr=asyncio.subprocess.STDOUT,
+                                                       env=environment)
         try:
             await asyncio.wait_for(process.wait(), timeout=1800)
         finally:

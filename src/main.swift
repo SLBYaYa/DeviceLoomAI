@@ -39,6 +39,7 @@ final class SimTile: NSView {
     var pendingWorkflowSnapshot: DispatchWorkItem?
     private lazy var deviceMenu = DeviceMenu(tile: self)
     private lazy var shortcuts = DeviceShortcuts(owner: self)
+    func setupNativeRefresh() { deviceMenu.startXcodeBuild() }
     private var issueEditor: IssueAnnotationEditor?
     private let issuePin = CALayer()
     private var issuePoint: CGPoint?
@@ -729,7 +730,7 @@ final class SimTile: NSView {
         let width = height * ratio
         let verticalSpace = max(0, deviceHeight - height - 2 * edge)
         let shortcutY = bottomSpace + verticalSpace / 2
-        let dockWidth = min(DeviceShortcuts.width, max(1, bounds.width - 10))
+        let dockWidth = min(shortcuts.preferredWidth, max(1, bounds.width - 10))
         shortcuts.frame = NSRect(x: (bounds.width - dockWidth) / 2, y: shortcutY,
                                  width: dockWidth, height: DeviceShortcuts.height)
         bezel.frame = NSRect(x: (bounds.width - width - 2 * edge) / 2,

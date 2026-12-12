@@ -18,18 +18,26 @@ async def main():
     from devices import canonical_device
     parser = argparse.ArgumentParser(description=__doc__)
     jobs = parser.add_subparsers(dest="action", required=True)
-    for action in ("build", "test", "workflow", "android-build", "android-test", "e2e"):
+    for action in ("build", "test", "workflow", "android-build", "android-test", "e2e", "refresh"):
         job = jobs.add_parser(action)
         job.add_argument("--device", required=True, action="append", help="Device ID. Repeat to run a workflow in parallel.")
         job.add_argument("--hold-on-failure", type=int, default=0, metavar="SECONDS",
                          help="Keep the failed device claimed and live for inspection before release")
-        if action != "workflow":
+        if action not in {"workflow", "refresh"}:
             job.add_argument("--project", required=True)
         if action in {"build", "test"}:
             job.add_argument("--scheme", required=True)
             if action == "build":
                 job.add_argument("--native-reload", action=argparse.BooleanOptionalAction,
                                  help="Require or disable native reload. Simulator Debug builds enable it by default.")
+                job.add_argument("--make-app", help="Use the project's Make workflow and provide its .app product name")
+        elif action == "refresh":
+            job.add_argument("--expect", help="A literal string expected in the current accessibility outline")
+            job.add_argument("--appear", help="Accessibility ID that must be present after refreshing")
+            job.add_argument("--disappear", help="Accessibility ID that must be absent after refreshing")
+            job.add_argument("--preserve", help="Accessibility ID that must keep its content and position")
+            job.add_argument("--invalidate", help="Post the app's existing layout cache invalidation notification")
+            job.add_argument("--hot-only", action="store_true", help="Keep the current process if patches cannot be applied")
         elif action == "e2e":
             job.add_argument("--bundle-id", required=True)
             job.add_argument("files", nargs="+")
@@ -85,12 +93,19 @@ async def main():
 
 
 async def run_on_device(args, device):
-    from server import claim_device, release_device, build_and_run, run_xcode_tests, run, leases, queues
+    from server import (claim_device, release_device, build_and_run, build_and_run_with_make, run_xcode_tests,
+                        refresh_native_preview, run, leases, queues)
     from workflows import workflow, android, e2e
     await claim_device(device)
     try:
         if args.action == "build":
+            if args.make_app:
+                return await build_and_run_with_make(device, args.project, args.scheme, args.make_app)
             return await build_and_run(device, args.project, args.scheme, native_reload=args.native_reload)
+        if args.action == "refresh":
+            return await refresh_native_preview(device, args.expect, not args.hot_only,
+                                                appear=args.appear, disappear=args.disappear, preserve=args.preserve,
+                                                invalidate=args.invalidate)
         if args.action == "test":
             return await run_xcode_tests(device, args.project, args.scheme)
         async with queues[device]:

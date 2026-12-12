@@ -18,7 +18,9 @@ enum DeviceTools {
         directories += [sdk + "/platform-tools", "/opt/homebrew/share/android-commandlinetools/platform-tools",
                         "/usr/local/share/android-commandlinetools/platform-tools"]
         let override = tool == "adb" ? env["SIM_USE_ADB"] : nil
-        let candidates = [override].compactMap { $0 } + directories.map { URL(fileURLWithPath: $0).appendingPathComponent(tool).path }
+        let candidates = tool.hasPrefix("/") ? [tool] : [override].compactMap { $0 } + directories.map {
+            URL(fileURLWithPath: $0).appendingPathComponent(tool).path
+        }
         guard let path = candidates.first(where: FileManager.default.isExecutableFile(atPath:)) else {
             throw failure("找不到工具 " + tool)
         }

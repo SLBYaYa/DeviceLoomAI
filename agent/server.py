@@ -22,6 +22,8 @@ from device_matrix import register as register_matrix_tools
 from extensions import register_extensions
 from interactive_observation import register as register_observation_tools
 from visual_regression import register as register_visual_tools
+from native_refresh import launch_with_make, refresh as refresh_native_app, state_path as native_refresh_state
+from swiftui_reload import read_json
 from xcode import perform
 
 iphone = AppiumSessions()
@@ -390,6 +392,27 @@ async def build_and_run(device: str, project: str, scheme: str, native_reload: b
     """Build and launch an Xcode scheme. Native reload is automatic for simulator Debug apps; pass false to disable it."""
     async with queues[canonical_device(device)]:
         return await perform(run, project, scheme, require_apple(device), test=False, native_reload=native_reload)
+
+
+@mcp.tool()
+async def refresh_native_preview(device: str, expect: str | None = None, rebuild: bool = True,
+                                 project: str | None = None, appear: str | None = None,
+                                 disappear: str | None = None, preserve: str | None = None,
+                                 invalidate: str | None = None) -> dict:
+    """Refresh the last Xcode project. Verify accessibility IDs. Optionally post an existing in-app layout notification."""
+    async with queues[canonical_device(device)]:
+        canonical = require_simulator(device)
+        if project and read_json(native_refresh_state(canonical)).get("project") != str(Path(project).expanduser().resolve()):
+            raise ValueError("Build and run the requested Xcode project on this simulator first")
+        return await refresh_native_app(run, canonical, expect=expect, rebuild=rebuild,
+                                        appear=appear, disappear=disappear, preserve=preserve, invalidate=invalidate)
+
+
+@mcp.tool()
+async def build_and_run_with_make(device: str, project: str, scheme: str, app: str) -> dict:
+    """Opt in to a project's make build/install workflow with SIM_UDID, DERIVED_DATA_PATH and SKIP_BUILD."""
+    async with queues[canonical_device(device)]:
+        return await launch_with_make(run, require_simulator(device), project, scheme, app)
 
 
 @mcp.tool()

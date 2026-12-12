@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from control import as_json, connect
-from devices import canonical_device
+from devices import canonical_device, device_kind
 from run_records import Run
 
 ACTIONS = {
@@ -19,6 +19,7 @@ ACTIONS = {
     "launch_app": ("bundle_id",),
     "press_button": ("button",),
     "build_and_run": (),
+    "refresh_native_preview": ("expect",),
     "run_xcode_tests": (),
     "android_build_or_test": ("test",),
 }
@@ -69,6 +70,10 @@ def invocation(choice, permitted, project):
         if not project or "scheme" not in project:
             raise ValueError("Choose a project and scheme before asking the agent to build or test")
         args = {**args, **project}
+    if tool == "refresh_native_preview":
+        if not project or "scheme" not in project or device_kind(device) != "simulator" or not isinstance(args["expect"], str):
+            raise ValueError("Choose the Xcode project, a simulator, and expected UI text before refreshing")
+        args = {**args, "project": project["project"]}
     if tool == "android_build_or_test":
         if not project or "package" not in project or type(args["test"]) is not bool:
             raise ValueError("Choose an Android project and package, and provide a boolean test option")
@@ -80,6 +85,7 @@ async def run_agent(run, record, task, devices, project, provider, *, planner=pl
     actions = dict(ACTIONS)
     if not project or "scheme" not in project:
         actions.pop("build_and_run")
+        actions.pop("refresh_native_preview")
         actions.pop("run_xcode_tests")
     if not project or "package" not in project:
         actions.pop("android_build_or_test")

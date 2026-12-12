@@ -85,6 +85,17 @@ import Cocoa
             window.contentView = tile
             window.makeKeyAndOrderFront(nil)
             tile.layoutSubtreeIfNeeded()
+            let refresh = views(tile).compactMap { $0 as? NSButton }.first {
+                $0.accessibilityIdentifier() == "nativeHotRefresh"
+            }
+            if phone == nil {
+                guard let refresh, !refresh.isHidden, refresh.bounds.width > 18,
+                      tile.bounds.contains(tile.convert(refresh.bounds, from: refresh)) else {
+                    throw DeviceTools.failure("Native refresh must fit in the simulator's shortcut row")
+                }
+            } else if refresh != nil {
+                throw DeviceTools.failure("Native refresh must be limited to simulators")
+            }
             let devicePoint = CGPoint(x: tile.displayView.bounds.width * corner.x, y: tile.displayView.bounds.height * corner.y)
             let event = NSEvent.mouseEvent(with: .leftMouseDown, location: tile.displayView.convert(devicePoint, to: nil),
                                            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,

@@ -15,6 +15,10 @@ from workflow_runners import logged_command
 
 
 PACKAGE = Path(__file__).resolve().parents[1] / "scripts/native-debug"
+PATCHES = {
+    "DLKit": PACKAGE / "patches/dlkit-readable-symbol-tables.patch",
+    "InjectionLite": PACKAGE / "patches/injectionlite-refresh.patch",
+}
 
 
 async def debug_library(run, cache_root, log):
@@ -24,7 +28,7 @@ async def debug_library(run, cache_root, log):
     digest = hashlib.sha256(toolchain + developer + arch.encode())
     inputs = [PACKAGE / "Package.swift", PACKAGE / "Package.resolved"]
     inputs += sorted(path for path in (PACKAGE / "Sources").rglob("*") if path.is_file())
-    for path in inputs:
+    for path in [*inputs, *PATCHES.values()]:
         digest.update(str(path.relative_to(PACKAGE)).encode() + b"\0" + path.read_bytes())
     build = cache_root / "DeviceLoomNativeDebug" / digest.hexdigest()[:24]
     build.mkdir(parents=True, exist_ok=True)
@@ -39,9 +43,17 @@ async def debug_library(run, cache_root, log):
                 destination = package / source.relative_to(PACKAGE)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(source.read_bytes())
-            await logged_command(["xcrun", "xcodebuild", "-scheme", "DeviceLoomDebug", "-configuration", "Debug",
-                                  "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", build,
-                                  "-onlyUsePackageVersionsFromResolvedFile", f"ARCHS={arch}", "ONLY_ACTIVE_ARCH=YES", "build"],
+            command = ["xcrun", "xcodebuild", "-scheme", "DeviceLoomDebug", "-configuration", "Debug",
+                       "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", build,
+                       "-onlyUsePackageVersionsFromResolvedFile", f"ARCHS={arch}", "ONLY_ACTIVE_ARCH=YES"]
+            await logged_command([*command, "-resolvePackageDependencies"], log, cwd=package, timeout=600)
+            for name, patch in PATCHES.items():
+                checkout = build / "SourcePackages/checkouts" / name
+                try:
+                    await run("git", "-C", checkout, "apply", "--reverse", "--check", patch)
+                except (ValueError, OSError):
+                    await logged_command(["git", "apply", patch], log, cwd=checkout, timeout=30)
+            await logged_command([*command, "-disableAutomaticPackageResolution", "build"],
                                  log, cwd=package, timeout=600)
             if not library.is_file():
                 raise ValueError(f"The native reload plugin was not built. See {log}")
@@ -94,6 +106,7 @@ async def launch_native_debug(run, device, bundle, project_root, library, build_
     for _ in range(75):
         status = read_json(reply)
         if status.get("session") == nonce and status.get("pid") == pid and status.get("stage") in {"ready", "applied"}:
-            return {"pid": pid, "log": str(log), "errors": str(errors), "status_file": str(reply)}
+            return {"pid": pid, "session": nonce, "bundle_id": bundle, "log": str(log), "errors": str(errors),
+                    "status_file": str(reply), "protocol": status.get("protocol", 1)}
         await asyncio.sleep(0.1)
     raise ValueError(f"The app did not acknowledge the native Debug plugin. See {errors}")

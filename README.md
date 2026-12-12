@@ -15,7 +15,8 @@
 - **跨设备问题标注**。在设备画面上打点，保存说明和带气泡的截图。所有设备的问题汇总到一张表，可直接点缩略图看大图。
 - **测试与 CI**。可把桌面操作录成可编辑的 `.mob`，为 iOS 和 Android 并行构建或安装并执行同一流程，汇总每台设备的首个失败步骤与证据。也支持 Maestro、TypeScript e2e、XCTest 和 GitHub Actions。
 - **测试状态与视觉回归**。保存和恢复 Android AVD 快照，用 iOS 模板克隆和初始化测试设备。可按机型、主题和折叠姿态保存截图基线，批量比较并输出差异图。
-- **热重载与团队共享**。构建并启动 iOS 模拟器上的原生 Debug App 时会自动启用 [热更新](docs/NATIVE_DEBUG.md)。也支持 SwiftUI 组件监听、Flutter、React Native 和 Expo 开发流程。运行记录可通过 S3 或自托管服务共享，也可接入已配置的 SSH 设备主机。
+- **iOS 原生热刷新**。在工作台启动模拟器 Debug App 后，保存 Swift 代码即可尝试热更，也可点设备下方的闪电按钮。支持后台编译、保留 UIKit 页面和列表位置，以及用 MCP 检查控件出现、消失和草稿保留。插件在本机缓存中加载，目标项目沿用原有源码与构建流程。[使用说明](docs/NATIVE_DEBUG.md)
+- **框架热重载与团队共享**。支持 SwiftUI 组件监听、Flutter、React Native 和 Expo 开发流程。运行记录可通过 S3 或自托管服务共享，也可接入已配置的 SSH 设备主机。
 
 ## 规划中的功能
 
@@ -46,6 +47,14 @@ codex mcp add simgrid-local -- "$PWD/build/agent-venv/bin/python" "$PWD/agent/se
 
 [桌面工作台](docs/DESKTOP.md) · [设备接入](docs/DEVICES.md) · [测试与 CI](docs/WORKFLOWS.md) · [测试状态与视觉回归](docs/FIXTURES_AND_VISUAL.md) · [e2e 配置](docs/E2E.md) · [SwiftUI 热重载](docs/SWIFTUI.md) · [SSH 和团队共享](docs/HOST.md) · [功能与实测](docs/PARITY.md)
 
+## iOS 原生热刷新
+
+1. 在目标模拟器的卡片菜单选择 **查看与调试 → 构建并启动 Xcode 工程**。使用 Make 的项目可选择「使用项目 Make 构建并启动」。
+2. 保存 Swift 改动后，点击卡片底部的 **热刷新**。现有方法体和布局改动优先在当前进程更新。类型结构、资源和依赖变化需要增量构建。
+3. 支持 MCP 的客户端可调用 `refresh_native_preview` 验证目标设备的页面，也可指定只尝试热更并保留当前进程。
+
+在 IMWE 的 iOS 18.6 模拟器中，聊天照片缩小至一半用了 **1.98 秒**，撤销后恢复原尺寸用了 **1.27 秒**。两次均保留当前聊天、输入框位置和 App 进程。这是同一台开发机上从保存到首次截图匹配的实测。[完整用法与实测条件](docs/NATIVE_DEBUG.md#实测)
+
 ## 问题标注与 Agent 协作
 
 1. 点击设备下方的 **Agent → 标注问题**，在画面上点出问题位置，写好说明后点击 **✓ 保存**。
@@ -58,7 +67,7 @@ codex mcp add simgrid-local -- "$PWD/build/agent-venv/bin/python" "$PWD/agent/se
 | --- | --- |
 | [Callstack agent-device 0.21.48](https://www.npmjs.com/package/agent-device/v/0.21.48) | 源码包含基于上游实现修改的折叠屏辅助程序，用于读取铰链角度与亮屏状态。保留 [MIT 许可证](src/vendor/agent-device/LICENSE) 和 [修改说明](src/vendor/agent-device/SOURCE.md)。 |
 | [scrcpy 5.0.1](https://github.com/Genymobile/scrcpy/tree/v5.0.1) | 内置上游 Android 服务端，用于通过本地 Unix socket 传输预览视频。保留 [Apache-2.0 许可证](src/vendor/scrcpy/LICENSE) 和 [版本来源](src/vendor/scrcpy/SOURCE.md)。 |
-| [InjectionLite](https://github.com/johnno1962/InjectionLite/tree/6deabedc623793c611275bf7ff5be7a1e27b4979) | 原生 Debug 插件使用其重新编译与动态更新能力。固定 [依赖版本](scripts/native-debug/Package.resolved)，并保留 [InjectionLite、DLKit、Popen、SwiftRegex5、fishhook 许可证](scripts/native-debug/licenses)。 |
+| [InjectionLite](https://github.com/johnno1962/InjectionLite/tree/6deabedc623793c611275bf7ff5be7a1e27b4979) | 原生 Debug 插件使用其重新编译与动态更新能力。固定 [依赖版本](scripts/native-debug/Package.resolved)，在插件构建缓存中应用 [后台编译与刷新回执补丁](scripts/native-debug/patches/injectionlite-refresh.patch) 和 [DLKit 符号表边界补丁](scripts/native-debug/patches/dlkit-readable-symbol-tables.patch)，并保留 [InjectionLite、DLKit、Popen、SwiftRegex5、fishhook 许可证](scripts/native-debug/licenses)。 |
 | [SimSlim](https://github.com/MobAI-App/simslim) · [sim-use](https://github.com/lycorp-jp/sim-use) | 调用独立安装的 CLI。SimSlim（MIT）用于 iOS 模拟器资源管理和精简启动。sim-use（Apache-2.0）用于输入回退、设备界面树和截图。 |
 | [idb](https://github.com/facebook/idb) | iOS 模拟器的原生触摸与键盘通道参考其 HID 消息格式、键盘报告和连接协议。 |
 | [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) · [HTTPX](https://github.com/encode/httpx) · [Tomli](https://github.com/hukkin/tomli) | 安装脚本载入的 Python 依赖。Tomli 用于 Python 3.10 的 TOML 支持。运行台和本机服务使用 [Starlette](https://www.starlette.io/) 与 [Uvicorn](https://www.uvicorn.org/)。 |

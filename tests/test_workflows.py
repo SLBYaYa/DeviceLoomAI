@@ -158,12 +158,12 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
             "variantName": "debug", "applicationId": "example.test",
             "elements": [{"outputFile": apk.name, "filters": []}]}))
         record = Run("android-build", "fixture", ANDROID)
-        run = AsyncMock(return_value=b"Starting: Intent")
+        run = AsyncMock(side_effect=[b"example.test/.Main\n", b"Starting: Intent"])
         with patch("workflow_runners.logged_command", new_callable=AsyncMock) as execute:
             await gradle(run, record, self.base, ANDROID, "app", "debug", False, "example.test")
             self.assertEqual(execute.await_args_list[0].kwargs["env"]["ANDROID_SERIAL"], "emulator-5554")
             self.assertEqual(execute.await_args_list[1].args[0][1:], ["-s", "emulator-5554", "install", "-r", apk])
-            self.assertEqual(run.await_args.args[-2:], ("-p", "example.test"))
+            self.assertEqual(run.await_args.args[-2:], ("-n", "example.test/.Main"))
             self.assertIn("am", run.await_args.args)
             await gradle(run, record, self.base, ANDROID, "app", "debug", True, "")
             self.assertEqual(execute.await_args.args[0][-1], ":app:connectedDebugAndroidTest")

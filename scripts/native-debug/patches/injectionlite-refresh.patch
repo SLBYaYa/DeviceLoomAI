@@ -1,0 +1,84 @@
+--- a/Sources/InjectionImpl/Reloader.swift
++++ b/Sources/InjectionImpl/Reloader.swift
+@@ -175,8 +175,11 @@
+     public typealias ClassInfo = (old: [AnyClass], new: [AnyClass],
+                                   generics: Set<String>)
+
++    public private(set) var didPatchCode = false
++
+     public mutating func loadAndPatch(in dylib: String) ->
+         (image: ImageSymbols, classes: ClassInfo)? {
++        didPatchCode = false
+         bench("Start")
+         guard !Self.injectingXCTest(in: dylib) || loadXCTest, // load XCText libs.
+               let image = dyload(dylib: dylib) else {
+@@ -191,6 +194,8 @@
+         }
+
+         let rebound = interposeSymbols(in: image)
++        didPatchCode = !classes.old.isEmpty || !rebound.isEmpty ||
++            !image.entries(withPrefix: "_OBJC_$_CATEGORY_").isEmpty
+         if classes.new.count == 0 && rebound.count == 0 &&
+             image.entries(withPrefix: "_OBJC_$_CATEGORY_").count == 0 {
+             log("ℹ️ No symbols replaced, have you added -Xlinker -interposable" +
+--- a/Sources/InjectionLite/InjectionLite.swift
++++ b/Sources/InjectionLite/InjectionLite.swift
+@@ -15,23 +15,44 @@
+
+ @objc(InjectionLite)
+ open class InjectionLite: InjectionBase {
+-    static var cacheLock = os_unfair_lock()
+-    var recompiler = Recompiler()
+-    var reloader = Reloader()
++    private static let compileQueue = DispatchQueue(label: "DeviceLoom.NativeCompiler", qos: .userInitiated)
++    private var recompiler = Recompiler()
++    private var reloader = Reloader()
++
++    public static weak var active: InjectionLite?
++    public static var beginInjection: ((String) -> String?)?
++    public static var canApplyInjection: ((String, String) -> Bool)?
++    public static var injectionFinished: ((String, String, Bool) -> Void)?
++
++    public override init() {
++        super.init()
++        Self.active = self
++    }
++
++    public func injectSavedFile(_ source: String) {
++        inject(source: source)
++    }
+
+     override func inject(source: String) {
+-        _ = Self.cacheLock
+-        os_unfair_lock_lock(&Self.cacheLock)
+-        let usingCached = recompiler.longTermCache[source] != nil
+-        if let dylib = recompiler.recompile(source: source, dylink: true),
+-           let (image, classes) = reloader.loadAndPatch(in: dylib) {
+-            reloader.sweeper.sweepAndRunTests(image: image, classes: classes)
+-        } else if usingCached { // Try again once, after reparsing logs.
+-            recompiler.writeToCache(removing: source)
+-            os_unfair_lock_unlock(&Self.cacheLock)
+-            return inject(source: source)
++        guard let revision = Self.beginInjection?(source) else { return }
++        Self.compileQueue.async { [self] in
++            guard DispatchQueue.main.sync(execute: { Self.canApplyInjection?(source, revision) == true }) else {
++                DispatchQueue.main.async { Self.injectionFinished?(source, revision, false) }
++                return
++            }
++            let dylib = recompiler.recompile(source: source, dylink: true)
++            DispatchQueue.main.sync { [self] in
++                guard Self.canApplyInjection?(source, revision) == true,
++                      let dylib, let (image, classes) = reloader.loadAndPatch(in: dylib) else {
++                    Self.injectionFinished?(source, revision, false)
++                    return
++                }
++                if reloader.didPatchCode {
++                    reloader.sweeper.sweepAndRunTests(image: image, classes: classes)
++                }
++                Self.injectionFinished?(source, revision, reloader.didPatchCode)
++            }
+         }
+-        os_unfair_lock_unlock(&Self.cacheLock)
+     }
+ }
+ #endif

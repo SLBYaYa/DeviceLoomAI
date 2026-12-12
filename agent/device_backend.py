@@ -4,6 +4,7 @@ import json
 import os
 import re
 import plistlib
+import shlex
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -167,16 +168,25 @@ async def app_action(run, device, action, value=None):
     elif action != "list":
         value = app_id(value)
     if kind == "android":
+        client = (adb(), "-s", target)
         args = {
             "list": ["shell", "pm", "list", "packages"],
-            "launch": ["shell", "am", "start", "-a", "android.intent.action.MAIN",
-                       "-c", "android.intent.category.LAUNCHER", "-p", value],
             "install": ["install", "-r", value],
             "terminate": ["shell", "am", "force-stop", value],
-        }[action]
-        result = await run(adb(), "-s", target, *args, timeout=180)
+        }
+        if action == "launch":
+            intent = ["-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"]
+            # PackageManager resolves launcher activities without requiring CATEGORY_DEFAULT.
+            resolved = (await run(*client, "shell", "cmd", "package", "resolve-activity", "--brief",
+                                  *intent, "-p", value)).decode(errors="replace").rstrip().splitlines()
+            component = resolved[-1].strip() if resolved else ""
+            if not re.fullmatch(re.escape(value) + r"/[A-Za-z0-9_.$]+", component):
+                raise ValueError(f"{value} has no launcher activity")
+            result = await run(*client, "shell", "am", "start", *intent, "-n", shlex.quote(component), timeout=180)
+        else:
+            result = await run(*client, *args[action], timeout=180)
         if action == "launch" and b"Error:" in result:
-            raise ValueError("This package has no launcher activity")
+            raise ValueError(result.decode(errors="replace").strip())
     elif kind == "simulator":
         args = ["listapps", target] if action == "list" else [action, target, value]
         result = await run("xcrun", "simctl", *args, timeout=180)

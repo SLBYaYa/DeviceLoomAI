@@ -4,7 +4,7 @@
 
 USB 真机首次连接时，iPhone、iPad 需要解锁并信任 Mac，在 Xcode 中完成配对。工作台优先通过 Apple Core Media I/O 和 AVFoundation 接收 USB 实时画面，只显示最新一帧。卡片隐藏后会暂停视频。视频暂不可用时，工作台使用 Xcode 的设备截图继续预览。手动保存 PNG 仍通过 Xcode 截图，需要目标设备支持该命令。iOS 真机触控使用已有的 MCP 与 Appium 桥。Android 需要开启 USB 调试并授权 ADB，连接后可在工作台操作。 [Apple 信任电脑说明](https://support.apple.com/en-us/109054) · [Apple Core Media I/O](https://developer.apple.com/documentation/coremediaio/kcmiohardwarepropertyallowscreencapturedevices?language=objc) · [Android USB 调试](https://developer.android.com/studio/run/device#connect)
 
-模拟器和 Android 设备正下方有快捷按钮。左侧依次为回到主屏幕、截图和录屏，右侧单独放置旋转按钮。USB iPhone、iPad 卡片下方提供截图按钮。网格、单设备放大和置顶小窗都显示设备可用的快捷按钮。录屏期间按钮变红，再点一次即可结束。iOS 模拟器的旋转依赖当前 Xcode 支持设备方向命令，应用按自身规则响应方向变化。
+模拟器和 Android 设备正下方有快捷按钮。左侧提供回到主屏幕、截图和录屏，iOS 模拟器在主屏幕与截图按钮之间还有「热刷新」闪电按钮。右侧单独放置旋转按钮。USB iPhone、iPad 卡片下方提供截图按钮。网格、单设备放大和置顶小窗都显示设备可用的快捷按钮。录屏期间按钮变红，再点一次即可结束。iOS 模拟器的旋转依赖当前 Xcode 支持设备方向命令，应用按自身规则响应方向变化。
 
 在卡片右上角点击「…」或右键设备画面打开完整操作菜单。窗口变窄时可以选择单台设备或缩为置顶小窗。
 
@@ -15,6 +15,7 @@ USB 真机首次连接时，iPhone、iPad 需要解锁并信任 Mac，在 Xcode 
 | 设备画面 | 点按、按住、拖动和快速连点。iOS 模拟器使用可用的原生触摸通道，Android 设备按支持情况接收持续触摸输入。Android 预览通过连续视频流和 macOS VideoToolbox 解码，视频流不可用时回退到 PNG。 |
 | 截图和录屏 | 选择位置保存 PNG 或 MP4。录制时卡片菜单图标变红，再次打开菜单可停止并写入文件。退出应用会先结束录像。 |
 | 查看与调试 | 查看可选中复制的 UI 树、运行中的应用和持续更新的设备日志。关闭日志窗口后停止采集。iOS 可在开发 App 的源码行设置单次断点，命中后显示调用栈并恢复执行。关闭调试窗口可提前停止等待。需要与源码匹配的 Debug 构建及 LLDB 可读取的调试符号。iOS 还可导出诊断包，Android 可以读取崩溃日志。 |
+| 热刷新 | 先在「查看与调试」中构建并启动模拟器 Debug App。保存代码后点击卡片底部闪电按钮。提示会显示热更、布局刷新或增量启动的结果与耗时。[原生热刷新说明](NATIVE_DEBUG.md) |
 | 应用 | 安装 iOS 模拟器 .app 或 Android .apk，从已装应用清单启动、停止或卸载应用，打开网址或深层链接。 |
 | 设备环境 | 设置深浅色模式、锁屏或回到主屏幕。iOS 可以设置和清除 GPS 坐标、修改系统字号、导入媒体、发送 APNs 测试负载。Android 支持返回、最近任务、锁定旋转和恢复自动旋转。Android 模拟器可发送 GPS 坐标或已登记的指纹编号。 |
 | 触摸手势 | 在 iOS 模拟器上执行双指缩放、双指旋转和边缘滑动。「传感器与方向」可模拟生物识别成功与失败，或在运行时支持时设置设备方向。预览可单独旋转 90°，会同步映射触点。 |

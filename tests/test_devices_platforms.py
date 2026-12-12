@@ -49,12 +49,20 @@ lost offline
             run.return_value = image
             self.assertEqual(await capture(run, devices[1]["udid"]), image)
             run.assert_awaited_with("/sdk/adb", "-s", "USB42", "exec-out", "screencap", "-p")
+            run.side_effect = [b"priority=0 isDefault=false\norg.example/.Main\n", b"Starting: Intent"]
             await app_action(run, devices[0]["udid"], "launch", "org.example")
+            self.assertEqual(run.await_args_list[-2].args, ("/sdk/adb", "-s", "emulator-5554", "shell", "cmd",
+                             "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c",
+                             "android.intent.category.LAUNCHER", "-p", "org.example"))
             run.assert_awaited_with("/sdk/adb", "-s", "emulator-5554", "shell", "am", "start", "-a",
-                                    "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p",
-                                    "org.example", timeout=180)
+                                    "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-n",
+                                    "org.example/.Main", timeout=180)
             with self.assertRaises(ValueError):
                 await app_action(run, devices[0]["udid"], "launch", "bad id; invalid")
+            run.side_effect = None
+            run.return_value = b"No activity found\n"
+            with self.assertRaisesRegex(ValueError, "no launcher activity"):
+                await app_action(run, devices[0]["udid"], "launch", "org.example")
 
     async def test_coredevice_filters_virtual_unpaired_and_disconnected_devices(self):
         def item(reality="physical", state="connected", pairing="paired"):
