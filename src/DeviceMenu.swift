@@ -56,7 +56,8 @@ final class DeviceMenu: NSObject {
         captureItems.append(capture)
         item("添加文字断言…", "captureAssertion", in: recorder)
         group("查看与调试", [("实时设备日志", "logs"), ("读取 UI 树", "tree"), ("运行中的应用", "runningApps")] +
-            (android ? [("崩溃日志", "crashes")] : [("记录源码断点调用栈…", "breakpoint"), ("导出诊断包…", "diagnose")]), in: menu)
+            (android ? [("崩溃日志", "crashes")] : [("SwiftUI 热更新…", "swiftUIReload"),
+             ("记录源码断点调用栈…", "breakpoint"), ("导出诊断包…", "diagnose")]), in: menu)
         group("应用", [("打开网址或深层链接…", "url"), ("安装应用…", "install"), ("启动应用…", "launch"),
                        ("停止应用…", "terminate"), ("卸载应用…", "uninstall")], in: menu)
         group("设备环境", [("深色模式", "dark"), ("浅色模式", "light"), ("锁屏按钮", "lock")] +
@@ -285,6 +286,11 @@ final class DeviceMenu: NSObject {
             } catch { tile?.presentError(error) }
         case "tree": run("sim-use", ["ui", "--device", id], report: sender.title)
         case "runningApps": run("sim-use", ["app-state", "--device", id], report: sender.title)
+        case "swiftUIReload":
+            job({ try SwiftUIHotReload.mountedSlots(device: self.id) }) { slots in
+                do { try SwiftUIHotReload.configure(device: self.id, name: self.name, slots: slots) }
+                catch { self.tile?.presentError(error) }
+            }
         case "logs":
             do {
                 let task = try android ? DeviceTools.process("adb", ["-s", id, "logcat", "-T", "1"]) :
@@ -369,10 +375,7 @@ final class DeviceMenu: NSObject {
                 return String(decoding: data, as: UTF8.self).split(separator: "\n").filter { $0.hasPrefix("package:") }
                     .map { String($0.dropFirst(8)) }.sorted().map { ($0, $0) }
             }
-            let data = try DeviceTools.run("xcrun", ["simctl", "listapps", self.id])
-            guard let apps = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: [String: Any]] else {
-                throw DeviceTools.failure("无法解析应用清单")
-            }
+            let apps = try DeviceTools.simulatorApps(self.id)
             let available = key == "breakpoint" ? apps.filter { $0.value["ApplicationType"] as? String == "User" } : apps
             return available.map { id, info in ((info["CFBundleDisplayName"] as? String ?? id) + " · " + id, id) }
                 .sorted { $0.0.localizedStandardCompare($1.0) == .orderedAscending }

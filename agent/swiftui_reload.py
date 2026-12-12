@@ -44,6 +44,28 @@ async def slot_host(run, device, bundle, slot):
 
 
 async def exchange(folder, host, identifier, action):
+    with slot_lock(folder / "exchange.lock", "Another update is being applied to this component"):
+        return await exchange_locked(folder, host, identifier, action)
+
+
+def slot_lock(path, busy):
+    import fcntl
+
+    descriptor = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    stream = os.fdopen(descriptor, "rb")
+    try:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException as error:
+        stream.close()
+        if isinstance(error, BlockingIOError):
+            raise ValueError(busy) from None
+        raise
+    return stream
+
+
+async def exchange_locked(folder, host, identifier, action):
+    if read_json(folder / "host.json").get("session") != host["session"]:
+        raise ValueError("The view was unmounted or the app restarted")
     request = {"id":identifier, "session":host["session"], "action":action}
     temporary = folder / (identifier + ".request")
     temporary.write_text(json.dumps(request))
@@ -75,9 +97,11 @@ def component_source(files, view_type):
     return paths
 
 
-async def reload(run, device, bundle, slot, sources, view_type):
+async def reload(run, device, bundle, slot, sources, view_type, *, expected_host=None):
     paths = component_source(sources, view_type)
     folder, host = await slot_host(run, device, bundle, slot)
+    if expected_host is not None and host["session"] != expected_host:
+        raise ValueError("The selected SwiftUI component session has ended")
     record = Run("swiftui-reload", view_type, device)
     record.data["artifacts"]["log"] = "swiftc.log"
     record.save()
@@ -145,14 +169,25 @@ class SwiftUIWatches:
         for key in list(self.active):
             await self.stop(key)
 
-    async def start(self, device, bundle, slot, sources, view_type, apply):
+    async def start(self, device, bundle, slot, sources, view_type, apply, *, slot_folder=None, continue_on_error=False):
         key = (device, bundle, slot)
         if key in self.active:
             raise ValueError("Stop the current watch on this slot before starting another")
         previous = signature(sources)
-        first = await apply(False)
+        lock = slot_lock(slot_folder / "watch.lock", "This component is already being watched") if slot_folder else None
         status = {"bundle":bundle, "slot":slot, "sources":sources, "view_type":view_type,
-                  "last_run":first["id"], "app_pid":first["app_pid"], "status":"watching"}
+                  "last_run":None, "app_pid":None, "status":"compiling"}
+
+        async def update(background):
+            status.update(status="compiling", error=None)
+            try:
+                result = await apply(background)
+                status.update(status="watching", last_run=result["id"], app_pid=result["app_pid"],
+                              duration_ms=result.get("duration_ms"))
+            except (ValueError, OSError, TimeoutError) as error:
+                if not background and not continue_on_error:
+                    raise
+                status.update(status="failed", error=str(error))
 
         async def watch():
             nonlocal previous
@@ -165,13 +200,17 @@ class SwiftUIWatches:
                 if signature(sources) != current:
                     continue
                 previous = current
-                try:
-                    status.update(status="compiling", error=None)
-                    result = await apply(True)
-                    status.update(status="watching", last_run=result["id"], app_pid=result["app_pid"])
-                except (ValueError, OSError, TimeoutError) as error:
-                    status.update(status="failed", error=str(error))
-        self.active[key] = (status, asyncio.create_task(watch()))
+                await update(True)
+        try:
+            await update(False)
+            task = asyncio.create_task(watch())
+            if lock is not None:
+                task.add_done_callback(lambda _: lock.close())
+            self.active[key] = (status, task)
+        except BaseException:
+            if lock is not None:
+                lock.close()
+            raise
         return dict(status)
 
 
@@ -201,11 +240,14 @@ def register(mcp, leases, queues, run):
         async def apply(acquire):
             if acquire:
                 async with queues[canonical]:
-                    return await reload(run, leases.require(canonical), bundle_id, slot, paths, view_type)
-            return await reload(run, leases.require(canonical), bundle_id, slot, paths, view_type)
+                    return await reload(run, leases.require(canonical), bundle_id, slot, paths, view_type,
+                                        expected_host=host["session"])
+            return await reload(run, leases.require(canonical), bundle_id, slot, paths, view_type,
+                                expected_host=host["session"])
         async with queues[canonical]:
             leases.require(canonical)
-            return await watches.start(canonical, bundle_id, slot, paths, view_type, apply)
+            folder, host = await slot_host(run, canonical, bundle_id, slot)
+            return await watches.start(canonical, bundle_id, slot, paths, view_type, apply, slot_folder=folder)
 
     @mcp.tool()
     async def swiftui_watch_status(device: str) -> list[dict]:

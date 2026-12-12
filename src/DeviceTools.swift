@@ -1,6 +1,14 @@
 import Cocoa
 
 enum DeviceTools {
+    static func simulatorApps(_ device: String) throws -> [String: [String: Any]] {
+        let data = try run("xcrun", ["simctl", "listapps", device])
+        guard let apps = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: [String: Any]] else {
+            throw failure("无法解析应用清单")
+        }
+        return apps
+    }
+
     static func process(_ tool: String, _ arguments: [String]) throws -> Process {
         let env = ProcessInfo.processInfo.environment
         var directories = (env["PATH"] ?? "").split(separator: ":").map(String.init)
