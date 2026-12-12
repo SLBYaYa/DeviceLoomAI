@@ -56,7 +56,7 @@ final class DeviceMenu: NSObject {
         captureItems.append(capture)
         item("添加文字断言…", "captureAssertion", in: recorder)
         group("查看与调试", [("实时设备日志", "logs"), ("读取 UI 树", "tree"), ("运行中的应用", "runningApps")] +
-            (android ? [("崩溃日志", "crashes")] : [("SwiftUI 热更新…", "swiftUIReload"),
+            (android ? [("崩溃日志", "crashes")] : [("启动原生 Debug 热更新…", "nativeReload"), ("SwiftUI 热更新…", "swiftUIReload"),
              ("记录源码断点调用栈…", "breakpoint"), ("导出诊断包…", "diagnose")]), in: menu)
         group("应用", [("打开网址或深层链接…", "url"), ("安装应用…", "install"), ("启动应用…", "launch"),
                        ("停止应用…", "terminate"), ("卸载应用…", "uninstall")], in: menu)
@@ -286,6 +286,7 @@ final class DeviceMenu: NSObject {
             } catch { tile?.presentError(error) }
         case "tree": run("sim-use", ["ui", "--device", id], report: sender.title)
         case "runningApps": run("sim-use", ["app-state", "--device", id], report: sender.title)
+        case "nativeReload": startNativeReload()
         case "swiftUIReload":
             job({ try SwiftUIHotReload.mountedSlots(device: self.id) }) { slots in
                 do { try SwiftUIHotReload.configure(device: self.id, name: self.name, slots: slots) }
@@ -395,6 +396,28 @@ final class DeviceMenu: NSObject {
                 self.run("adb", args, report: title, write: true)
             } else { self.simctl([key, bundle]) }
         }
+    }
+
+    private func startNativeReload() {
+        let types = ["xcodeproj", "xcworkspace"].compactMap { UTType(filenameExtension: $0) }
+        guard let project = file("选择要热更新的 Xcode 工程", types: types),
+              let scheme = ask("Debug 启动 Scheme", hint: project.lastPathComponent,
+                               value: project.deletingPathExtension().lastPathComponent) else { return }
+        let root = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        let python = root.appendingPathComponent("build/agent-venv/bin/python")
+        guard FileManager.default.isExecutableFile(atPath: python.path) else {
+            tile?.presentError(DeviceTools.failure("请先在 DeviceLoomAI 项目目录运行 ./scripts/setup.sh。"))
+            return
+        }
+        let process = Process()
+        process.executableURL = python
+        process.arguments = [root.appendingPathComponent("agent/ci.py").path, "build", "--native-reload",
+                             "--device", id, "--project", project.path, "--scheme", scheme]
+        do {
+            let report = DeviceReport(title: name + " · 原生 Debug 热更新",
+                body: "正在构建 \(scheme)。首次启动会自动编译热更新插件。\n成功后保存工程里的源码即可尝试更新当前页面。\n\n")
+            try report.stream(process, status: "构建并启动")
+        } catch { tile?.presentError(error) }
     }
 
     func startBreakpoint(bundle: String, source: URL, line: Int) {

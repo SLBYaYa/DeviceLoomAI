@@ -6,6 +6,7 @@ import plistlib
 from pathlib import Path
 from devices import target_id, device_kind
 from device_backend import app_action
+from native_debug import debug_library, launch_native_debug
 from run_records import Run
 from workflow_runners import logged_command
 
@@ -27,12 +28,16 @@ def project_arguments(project, scheme, device=None):
     return [flags[path.suffix], str(path), "-scheme", scheme, "-destination", destination]
 
 
-async def perform(run, project, scheme, device, *, test):
+async def perform(run, project, scheme, device, *, test, native_reload=False):
     args = project_arguments(project, scheme, device)
+    if native_reload and (test or device_kind(device) != "simulator"):
+        raise ValueError("Native hot reload requires an iOS Simulator Debug build")
+    if native_reload:
+        args += ["-configuration", "Debug", "EMIT_FRONTEND_COMMAND_LINES=YES", "COMPILATION_CACHE_ENABLE_CACHING=NO"]
     record = Run("test" if test else "build", scheme, device)
     record.data["artifacts"]["log"] = "xcodebuild.log"
     try:
-        result = await _perform(run, args, scheme, device, test, record)
+        result = await _perform(run, args, scheme, device, test, record, native_reload)
     except asyncio.CancelledError:
         record.finish("cancelled", "Cancelled")
         raise
@@ -44,12 +49,13 @@ async def perform(run, project, scheme, device, *, test):
     return {**result, "id": record.data["id"], "directory": str(record.path)}
 
 
-async def _perform(run, args, scheme, device, test, record):
+async def _perform(run, args, scheme, device, test, record, native_reload):
     directory = record.path
     root = directory.parent
     # Xcode can reuse compilation between runs on the same project and simulator.
     cache_key = hashlib.sha256(json.dumps(args).encode()).hexdigest()[:24]
-    args += ["-derivedDataPath", str(root.parent / "DerivedData" / cache_key)]
+    derived = root.parent / "DerivedData" / cache_key
+    args += ["-derivedDataPath", str(derived)]
     bundle = directory / "Result.xcresult"
     log = directory / "xcodebuild.log"
     command = ["xcrun", "xcodebuild", *args, "-resultBundlePath", str(bundle)]
@@ -94,9 +100,21 @@ async def _perform(run, args, scheme, device, test, record):
         raise ValueError(f"Expected one iOS application in scheme {scheme}, found {len(apps)}. Build log: {log}")
     app = apps.pop()
     identifier = plistlib.loads((app / "Info.plist").read_bytes())["CFBundleIdentifier"]
+    result.update(app=str(app), bundle_id=identifier)
+    if native_reload:
+        plugin_log = record.path / "native-debug-build.log"
+        record.data["artifacts"]["native_debug_build"] = plugin_log.name
+        plugin = await debug_library(run, root.parent, plugin_log)
+        logs = list((derived / "Logs/Build").glob("*.xcactivitylog"))
+        if not logs:
+            raise ValueError("Xcode did not produce a build log for native hot reload")
+        build_log = max(logs, key=lambda file: file.stat().st_mtime_ns)
     await app_action(run, device, "install", str(app))
-    await app_action(run, device, "launch", identifier)
-    return dict(result, app=str(app), bundle_id=identifier)
+    if native_reload:
+        result["native_reload"] = await launch_native_debug(run, device, identifier, Path(args[1]).parent, plugin, build_log)
+    else:
+        await app_action(run, device, "launch", identifier)
+    return result
 
 async def archive_and_export(project, scheme, export_options):
     """Archive for generic iOS and export a signed IPA to the local run directory."""

@@ -15,7 +15,7 @@
 - **跨设备问题标注**。在设备画面上打点，保存说明和带气泡的截图。所有设备的问题汇总到一张表，可直接点缩略图看大图。
 - **测试与 CI**。可把桌面操作录成可编辑的 `.mob`，为 iOS 和 Android 并行构建或安装并执行同一流程，汇总每台设备的首个失败步骤与证据。也支持 Maestro、TypeScript e2e、XCTest 和 GitHub Actions。
 - **测试状态与视觉回归**。保存和恢复 Android AVD 快照，用 iOS 模板克隆和初始化测试设备。可按机型、主题和折叠姿态保存截图基线，批量比较并输出差异图。
-- **热重载与团队共享**。可从设备菜单监听已接入的 SwiftUI Debug 组件，也支持 Flutter、React Native 和 Expo 开发流程。运行记录可通过 S3 或自托管服务共享，也可接入已配置的 SSH 设备主机。
+- **热重载与团队共享**。设备菜单支持 [iOS 原生 Debug 热更新启动](docs/NATIVE_DEBUG.md) 和已接入的 SwiftUI 组件监听，也支持 Flutter、React Native 和 Expo 开发流程。运行记录可通过 S3 或自托管服务共享，也可接入已配置的 SSH 设备主机。
 
 ## 规划中的功能
 
@@ -58,6 +58,7 @@ codex mcp add simgrid-local -- "$PWD/build/agent-venv/bin/python" "$PWD/agent/se
 | --- | --- |
 | [Callstack agent-device 0.21.48](https://www.npmjs.com/package/agent-device/v/0.21.48) | 源码包含基于上游实现修改的折叠屏辅助程序，用于读取铰链角度与亮屏状态。保留 [MIT 许可证](src/vendor/agent-device/LICENSE) 和 [修改说明](src/vendor/agent-device/SOURCE.md)。 |
 | [scrcpy 5.0.1](https://github.com/Genymobile/scrcpy/tree/v5.0.1) | 内置上游 Android 服务端，用于通过本地 Unix socket 传输预览视频。保留 [Apache-2.0 许可证](src/vendor/scrcpy/LICENSE) 和 [版本来源](src/vendor/scrcpy/SOURCE.md)。 |
+| [InjectionLite](https://github.com/johnno1962/InjectionLite/tree/6deabedc623793c611275bf7ff5be7a1e27b4979) | 原生 Debug 插件使用其重新编译与动态更新能力。固定 [依赖版本](scripts/native-debug/Package.resolved)，并保留 [InjectionLite、DLKit、Popen、SwiftRegex5、fishhook 许可证](scripts/native-debug/licenses)。 |
 | [SimSlim](https://github.com/MobAI-App/simslim) · [sim-use](https://github.com/lycorp-jp/sim-use) | 调用独立安装的 CLI。SimSlim（MIT）用于 iOS 模拟器资源管理和精简启动。sim-use（Apache-2.0）用于输入回退、设备界面树和截图。 |
 | [idb](https://github.com/facebook/idb) | iOS 模拟器的原生触摸与键盘通道参考其 HID 消息格式、键盘报告和连接协议。 |
 | [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) · [HTTPX](https://github.com/encode/httpx) · [Tomli](https://github.com/hukkin/tomli) | 安装脚本载入的 Python 依赖。Tomli 用于 Python 3.10 的 TOML 支持。运行台和本机服务使用 [Starlette](https://www.starlette.io/) 与 [Uvicorn](https://www.uvicorn.org/)。 |

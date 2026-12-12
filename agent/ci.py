@@ -27,6 +27,8 @@ async def main():
             job.add_argument("--project", required=True)
         if action in {"build", "test"}:
             job.add_argument("--scheme", required=True)
+            if action == "build":
+                job.add_argument("--native-reload", action="store_true", help="Start the iOS simulator native Debug reload plugin")
         elif action == "e2e":
             job.add_argument("--bundle-id", required=True)
             job.add_argument("files", nargs="+")
@@ -86,9 +88,10 @@ async def run_on_device(args, device):
     from workflows import workflow, android, e2e
     await claim_device(device)
     try:
-        if args.action in {"build", "test"}:
-            operation = run_xcode_tests if args.action == "test" else build_and_run
-            return await operation(device, args.project, args.scheme)
+        if args.action == "build":
+            return await build_and_run(device, args.project, args.scheme, native_reload=args.native_reload)
+        if args.action == "test":
+            return await run_xcode_tests(device, args.project, args.scheme)
         async with queues[device]:
             leases.require(device)
             if args.action == "e2e":

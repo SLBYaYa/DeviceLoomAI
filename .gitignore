@@ -1,4 +1,7 @@
 /build/
+/scripts/native-debug/.build/
+/scripts/native-debug/.swiftpm/
+!/scripts/native-debug/Package.resolved
 __pycache__/
 *.py[cod]
 .DS_Store

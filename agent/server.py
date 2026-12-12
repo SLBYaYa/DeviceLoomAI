@@ -78,9 +78,9 @@ def process_env():
     return {**os.environ, "PATH": os.pathsep.join(paths)}
 
 
-async def run(*args, input_data=None, timeout=45):
+async def run(*args, input_data=None, timeout=45, env=None):
     process = await asyncio.create_subprocess_exec(
-        *args, env=process_env(),
+        *args, env={**process_env(), **(env or {})},
         stdin=asyncio.subprocess.PIPE if input_data is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
@@ -386,10 +386,10 @@ def require_simulator(device):
 
 
 @mcp.tool()
-async def build_and_run(device: str, project: str, scheme: str) -> dict:
-    """Build a local Xcode application scheme, install and launch it on the claimed device."""
+async def build_and_run(device: str, project: str, scheme: str, native_reload: bool = False) -> dict:
+    """Build, install and launch a local Xcode scheme. On an iOS simulator, native_reload starts the Debug hot reload plugin."""
     async with queues[canonical_device(device)]:
-        return await perform(run, project, scheme, require_apple(device), test=False)
+        return await perform(run, project, scheme, require_apple(device), test=False, native_reload=native_reload)
 
 
 @mcp.tool()
