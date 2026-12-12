@@ -95,6 +95,27 @@ build/agent-venv/bin/python agent/ci.py workflow --device "$DEVICE_ID" \
 
 在专用 iPhone 16 / iOS 18.6 模拟器上，已用 CLI 和 MCP 打开本机 Safari 夹具、等待、点按和断言，并验证失败时的截图与 UI 树。独立验收还包括 Node TypeScript、外部规划器、Xcode 构建和 XCTest（1 项通过），以及在同一 MCP 会话中修改 Flutter 控件并用模拟器 UI 树读回热重载后的新文字。
 
+### GitHub Actions
+
+在应用仓库的 `.github/workflows/mobile-tests.yml` 中引用 DeviceLoomAI。将 `test-file` 改为仓库内的 `.mob` 文件路径。macOS runner 需要完整的 Xcode、已安装的 iOS 模拟器运行时和 Python 3.10 或更高版本。
+
+```yaml
+name: Mobile tests
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  mobile:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: SLBYaYa/DeviceLoomAI@v0.1.0
+        with:
+          test-file: tests/smoke.mob
+```
+
+省略 `device` 时，Action 会创建并清理临时 iPhone 模拟器。测试自有 App 时，可在前置步骤准备设备并安装 App，再把设备 ID 传给 `device`。运行报告从工作流的 **Artifacts** 下载。
+
 ### 构建与热重载
 
 | 操作 | 入口 | 依赖 |

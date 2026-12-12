@@ -1,5 +1,8 @@
 name: DeviceLoomAI mobile tests
 description: Run a mobile workflow on a connected target or a temporary iOS simulator and archive the result
+branding:
+  icon: smartphone
+  color: blue
 inputs:
   test-file:
     description: Path of a test file in the checked-out application project
