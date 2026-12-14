@@ -44,6 +44,7 @@ final class DeviceMenu: NSObject {
             return
         }
         item("回到主屏幕", "home", in: menu)
+        if !android { item("最近使用的 App", "recents", in: menu) }
         item("粘贴文字…", "paste", in: menu)
         item("保存截图…", "screenshot", in: menu)
         item("开始或停止录屏…", "record", in: menu)
@@ -226,6 +227,8 @@ final class DeviceMenu: NSObject {
             }
         case "rotatePreview": tile?.togglePreviewRotation()
         case "home", "lock", "back", "recents":
+            if !android, key == "home" || key == "recents",
+               tile?.pressSimulatorHome(count: key == "recents" ? 2 : 1) == true { return }
             let observedRevision = tile?.workflowCapture.revision
             let remember = { [weak tile] in
                 guard let tile, tile.workflowCapture.active, tile.workflowCapture.revision == observedRevision else { return }
@@ -235,6 +238,8 @@ final class DeviceMenu: NSObject {
             if android {
                 let keys = ["home": "KEYCODE_HOME", "lock": "KEYCODE_POWER", "back": "KEYCODE_BACK", "recents": "KEYCODE_APP_SWITCH"]
                 run("adb", shell(["input", "keyevent", keys[key]!]), write: true, after: remember)
+            } else if key == "home" || key == "recents" {
+                job(write: true, { try DeviceTools.simulatorNavigation(key, device: self.id) }) { remember() }
             } else { run("sim-use", ["button", key, "--device", id], write: true, after: remember) }
         case "pinch-out", "pinch-in", "rotate-cw", "rotate-ccw", "swipe-from-left-edge":
             run("sim-use", ["gesture", key, "--device", id], write: true)

@@ -18,16 +18,24 @@ static xpc_object_t message(const char *type, BOOL barrier, xpc_object_t payload
     return result;
 }
 
-static void touch(xpc_connection_t channel, uint64_t phase, CGPoint point, uint64_t target) {
+static void touch(xpc_connection_t channel, uint64_t phase, CGPoint point, uint64_t target, SGTouchEdge edge) {
     xpc_object_t position = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_double(position, "x", point.x);
     xpc_dictionary_set_double(position, "y", point.y);
     xpc_object_t payload = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_value(payload, "pointOne", position);
-    xpc_dictionary_set_uint64(payload, "edge", 0);
+    xpc_dictionary_set_uint64(payload, "edge", edge);
     xpc_dictionary_set_uint64(payload, "target", target);
     xpc_dictionary_set_uint64(payload, "eventType", phase);
     xpc_connection_send_message(channel, message("IndigoDigitizerEvent", NO, payload));
+}
+
+static void homeButton(xpc_connection_t channel, bool down) {
+    xpc_object_t payload = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_uint64(payload, "usagePage", 0x0c);
+    xpc_dictionary_set_uint64(payload, "usageCode", 0x40);
+    xpc_dictionary_set_uint64(payload, "state", down ? 1 : 2);
+    xpc_connection_send_message(channel, message("IndigoButtonEvent", NO, payload));
 }
 
 static void keyboard(xpc_connection_t channel, uint64_t usage, bool pressed) {
@@ -83,6 +91,8 @@ static void sendKeyboardReport(xpc_connection_t channel, const uint8_t report[31
     CGPoint _lastPoint;
     NSDictionary<NSString *, NSNumber *> *_targets;
     uint64_t _contactTarget;
+    SGTouchEdge _contactEdge;
+    NSTimeInterval _nextHomePress;
     NSTimeInterval _nextTargetQuery;
     NSTimeInterval _nextAttempt;
     NSUInteger _generation;
@@ -287,27 +297,56 @@ static void sendKeyboardReport(xpc_connection_t channel, const uint8_t report[31
 }
 
 - (BOOL)beginAt:(CGPoint)point {
+    return [self beginAt:point edge:SGTouchEdgeNone];
+}
+
+- (BOOL)beginAt:(CGPoint)point edge:(SGTouchEdge)edge {
     NSNumber *target = _displayUUID ? _targets[_displayUUID] : @0;
     if (!_ready || !target) return NO;
     if (_contact) [self endAt:_lastPoint];
     _contact = _ready;
     _contactTarget = target.unsignedLongLongValue;
+    _contactEdge = edge;
     _lastPoint = point;
-    touch(_contact, 0, point, _contactTarget);
+    touch(_contact, 0, point, _contactTarget, _contactEdge);
     return YES;
 }
 - (void)moveTo:(CGPoint)point {
     if (!_contact) return;
     _lastPoint = point;
-    touch(_contact, 1, point, _contactTarget);
+    touch(_contact, 1, point, _contactTarget, _contactEdge);
 }
 - (void)endAt:(CGPoint)point {
     if (!_contact) return;
-    touch(_contact, 2, point, _contactTarget);
+    touch(_contact, 2, point, _contactTarget, _contactEdge);
     _contact = nil;
 }
+
+- (BOOL)pressHomeCount:(NSUInteger)count completion:(dispatch_block_t)completion {
+    xpc_connection_t channel = _ready;
+    if (!channel || count < 1 || count > 2) return NO;
+    const NSTimeInterval pulse = 0.045, spacing = 0.135;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    NSTimeInterval start = MAX(0, _nextHomePress - now);
+    _nextHomePress = now + start + (count - 1) * spacing + pulse + 0.020;
+    for (NSUInteger i = 0; i < count; i++) {
+        NSTimeInterval downAt = start + i * spacing;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(downAt * NSEC_PER_SEC)), _queue, ^{
+            homeButton(channel, true);
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((downAt + pulse) * NSEC_PER_SEC)), _queue, ^{
+            homeButton(channel, false);
+            if (i + 1 == count) {
+                // Retain the channel owner until the final release has been sent.
+                dispatch_async(dispatch_get_main_queue(), ^{ (void)self; completion(); });
+            }
+        });
+    }
+    return YES;
+}
+
 - (void)dealloc {
-    if (_contact) touch(_contact, 2, _lastPoint, _contactTarget);
+    if (_contact) touch(_contact, 2, _lastPoint, _contactTarget, _contactEdge);
     if (_ready) xpc_connection_cancel(_ready);
     if (_pending) xpc_connection_cancel(_pending);
     if (_hardwareKeyboard) xpc_connection_cancel(_hardwareKeyboard);

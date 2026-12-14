@@ -37,5 +37,15 @@ import Foundation
         precondition(steps[3]["text"] as? String == "${recorded_input_1}")
         precondition(steps[4]["action"] as? String == "assert_exists")
         print("Manual capture generated selector, normalized touch, swipe, input parameter and assertion")
+
+        recording.start()
+        recording.button("home")
+        recording.button("recents", replacesHome: true)
+        let navigation = destination.deletingLastPathComponent().appendingPathComponent("navigation.mob")
+        try recording.save(to: navigation)
+        let navigationDocument = try JSONSerialization.jsonObject(with: Data(contentsOf: navigation)) as! [String: Any]
+        let navigationSteps = navigationDocument["steps"] as! [[String: String]]
+        precondition(navigationSteps == [["action": "button", "button": "recents"]])
+        print("A double Home gesture records a single App Switcher step")
     }
 }

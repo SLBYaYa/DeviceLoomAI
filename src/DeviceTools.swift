@@ -92,6 +92,17 @@ enum DeviceTools {
         }
     }
 
+    static func simulatorNavigation(_ button: String, device: String) throws {
+        if button == "recents", let helper = Bundle.main.url(forResource: "simgrid-fold", withExtension: nil) {
+            _ = try run("xcrun", ["simctl", "spawn", device, helper.path, "home", "2"])
+        } else if button == "recents" {
+            _ = try run("sim-use", ["ios", "batch", "--device", device,
+                                   "--step", "button home", "--step", "sleep 0.12", "--step", "button home"])
+        } else {
+            _ = try run("sim-use", ["button", "home", "--device", device])
+        }
+    }
+
     static func failure(_ text: String) -> NSError {
         NSError(domain: "SimGrid", code: 1, userInfo: [NSLocalizedDescriptionKey: text])
     }

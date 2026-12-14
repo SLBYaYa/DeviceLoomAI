@@ -3,6 +3,15 @@ from device_backend import adb
 from devices import device_kind, target_id
 
 
+async def open_ios_app_switcher(run, device):
+    from fold_device import HELPER
+    serial = target_id(device)
+    if HELPER.is_file():
+        return await run("xcrun", "simctl", "spawn", serial, str(HELPER), "home", "2")
+    return await run("sim-use", "ios", "batch", "--device", serial, "--step", "button home",
+                     "--step", "sleep 0.12", "--step", "button home")
+
+
 async def clear_text(run, device):
     serial = target_id(device)
     if device_kind(device) == "android":

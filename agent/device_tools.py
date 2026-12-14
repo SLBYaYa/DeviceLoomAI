@@ -11,6 +11,7 @@ from device_backend import adb, app_id
 from devices import canonical_device, device_kind, target_id
 from performance import metrics
 import video_diagnostics
+from workflow_input import open_ios_app_switcher
 
 
 def register(mcp, leases, queues, run, iphone, recordings):
@@ -68,13 +69,15 @@ def register(mcp, leases, queues, run, iphone, recordings):
 
     @mcp.tool()
     async def press_button(device: str, button: Literal["home", "back", "recents"] = "home") -> str:
-        """Press Home on iOS or Android; Android also offers Back and Recents."""
+        """Press Home on iOS or Android, Back on Android, or Recents on iOS Simulator and Android."""
         async with queues[canonical_device(device)]:
             canonical = leases.require(device)
             target, kind = target_id(canonical), device_kind(canonical)
             if kind == "android":
                 await run(adb(), "-s", target, "shell", "input", "keyevent",
                           {"home": "KEYCODE_HOME", "back": "KEYCODE_BACK", "recents": "KEYCODE_APP_SWITCH"}[button])
+            elif kind == "simulator" and button == "recents":
+                await open_ios_app_switcher(run, canonical)
             elif button != "home":
                 raise ValueError("On iOS use home")
             elif kind == "iphone":

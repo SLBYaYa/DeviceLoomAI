@@ -10,6 +10,8 @@ USB 真机首次连接时，iPhone、iPad 需要解锁并信任 Mac，在 Xcode 
 
 在卡片右上角点击「…」或右键设备画面打开完整操作菜单。窗口变窄时可以选择单台设备或缩为置顶小窗。
 
+iOS 卡片下方的九宫格单击回到主屏幕，双击打开系统的 App 切换器。也可以按住手机画面的底边向上拖，拖到屏幕中部后停一下再松开，会显示最近使用的 App 卡片。快速上滑会回到主屏幕。[iPhone 手势说明](https://support.apple.com/zh-cn/guide/iphone/iph1a1f981ad/ios)
+
 在 iOS 或 Android 模拟器画面里点一下输入框，就可以用 Mac 键盘直接输入，也支持退格、回车、方向键和 ⌘V。键盘跟随最后点中的设备。iOS 的中文输入和粘贴使用模拟器剪贴板，较旧的运行时可能需要在 Simulator 的 I/O → Keyboard 中开启 Connect Hardware Keyboard。Android 的中文和其他 Unicode 文本需要先在卡片菜单「Android 调试 → 初始化 UI 桥接」启用 sim-use 桥接。
 
 | 入口 | 可执行操作 |

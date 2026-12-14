@@ -21,6 +21,7 @@ final class DeviceShortcuts: NSView {
     var preferredWidth: CGFloat { Self.width + Self.height + Self.gap + (supportsHotRefresh ? 34 : 0) }
     private var agentActions: IssuePanelSurface?
     private var eventMonitor: Any?
+    private var pendingHomeClick: DispatchWorkItem?
 
     init(owner: SimTile) {
         self.owner = owner
@@ -28,6 +29,8 @@ final class DeviceShortcuts: NSView {
         supportsHotRefresh = owner.android == nil && owner.wiredIPhone == nil
         super.init(frame: .zero)
         let home = makeButton(symbol: "square.grid.3x3.fill", label: "回到主屏幕", action: #selector(goHome))
+        home.setAccessibilityIdentifier("deviceHomeShortcut")
+        if supportsHotRefresh { home.toolTip = "回到主屏幕 · 双击打开 App 切换器" }
         let capture = makeButton(symbol: "camera", label: "保存截图", action: #selector(screenshot))
         capture.setAccessibilityIdentifier("deviceScreenshot")
         configure(record, symbol: "record.circle", label: "开始录屏", action: #selector(recordScreen))
@@ -63,6 +66,7 @@ final class DeviceShortcuts: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
+        pendingHomeClick?.cancel()
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
     }
 
@@ -166,7 +170,33 @@ final class DeviceShortcuts: NSView {
         return button
     }
 
-    @objc private func goHome() { owner?.invokeDeviceShortcut("home") }
+    @objc private func goHome() {
+        guard let owner else { return }
+        guard supportsHotRefresh, let event = NSApp.currentEvent, event.window === window,
+              event.type == .leftMouseDown || event.type == .leftMouseUp else {
+            owner.invokeDeviceShortcut("home")
+            return
+        }
+        let doubleClick = event.clickCount == 2
+        if doubleClick, let pendingHomeClick {
+            pendingHomeClick.cancel()
+            self.pendingHomeClick = nil
+            owner.invokeDeviceShortcut("recents")
+            return
+        }
+        if owner.pressSimulatorHome(recordAsRecents: doubleClick, replacesHome: doubleClick) { return }
+        if doubleClick {
+            owner.invokeDeviceShortcut("recents")
+            return
+        }
+        let singleClick = DispatchWorkItem { [weak self, weak owner] in
+            self?.pendingHomeClick = nil
+            owner?.invokeDeviceShortcut("home")
+        }
+        pendingHomeClick?.cancel()
+        pendingHomeClick = singleClick
+        DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: singleClick)
+    }
     @objc private func screenshot() { owner?.invokeDeviceShortcut("screenshot") }
     @objc private func recordScreen() { owner?.invokeDeviceShortcut("record") }
     @objc private func rotateScreen() { owner?.invokeDeviceShortcut("rotate") }

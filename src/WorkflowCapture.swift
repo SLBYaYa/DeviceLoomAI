@@ -60,7 +60,13 @@ final class WorkflowCapture {
         append(step)
     }
 
-    func button(_ key: String) {
+    func button(_ key: String, replacesHome: Bool = false) {
+        guard active else { return }
+        if key == "recents" {
+            if replacesHome && steps.last?["key"] as? String == "home" { steps.removeLast() }
+            append(["action": "button", "button": key])
+            return
+        }
         guard ["home", "back"].contains(key) else { return }
         append(["action": "press_key", "key": key])
     }

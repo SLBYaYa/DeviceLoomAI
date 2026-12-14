@@ -83,7 +83,9 @@ final class SimTile: NSView {
         }
     }
     private let inputQueue = DispatchQueue(label: "SimGrid.device")
-    private var press: (point: CGPoint, time: TimeInterval, windowPoint: CGPoint)?
+    private var press: (point: CGPoint, time: TimeInterval, windowPoint: CGPoint, bottomEdge: Bool)?
+    private var edgeLastMoveAt: TimeInterval = 0
+    private var pendingHomePresses = 0
     private var dragged = false
     var keyboardMarkedText = NSAttributedString()
     var keyboardSelection = NSRange(location: NSNotFound, length: 0)
@@ -258,6 +260,32 @@ final class SimTile: NSView {
     @objc private func openMini() { onMini?() }
     @objc private func focusDevice() { onFocus?() }
     func invokeDeviceShortcut(_ key: String) { deviceMenu.invokeShortcut(key) }
+
+    @discardableResult
+    func pressSimulatorHome(count: UInt = 1, recordAsRecents: Bool = false, replacesHome: Bool = false) -> Bool {
+        guard let digitizer, digitizer.readyForKeyboard,
+              press == nil, pendingFallbackGestures == 0, !keyboardInFlight else { return false }
+        do {
+            if gestureLease == nil { gestureLease = try debuggerLease ?? DeviceTools.Lease(inventoryKey) }
+        } catch {
+            presentError(error)
+            return true
+        }
+        guard digitizer.pressHome(count: count, completion: { [weak self] in
+            guard let self else { return }
+            pendingHomePresses -= 1
+            refreshWorkflowSnapshot()
+            releaseGestureLeaseWhenIdle()
+        }) else {
+            releaseGestureLeaseWhenIdle()
+            return false
+        }
+        pendingHomePresses += 1
+        workflowCapture.button(recordAsRecents || count == 2 ? "recents" : "home", replacesHome: replacesHome)
+        extendInteractivePreview()
+        nextFrame = 0
+        return true
+    }
 
     func togglePreviewVisibility() {
         setPreviewHidden(!isPreviewHidden)
@@ -616,6 +644,7 @@ final class SimTile: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
         if allowsReordering, hit === dragGrip || hit === indexLabel || hit === deviceTitle { return self }
+        if hit === bezel, isBottomEdge(displayView.convert(point, from: superview)) { return self }
         return hit === displayView ? self : hit
     }
 
@@ -671,7 +700,8 @@ final class SimTile: NSView {
     }
 
     private func deliverKeyboard() {
-        guard !keyboardInFlight, !keyboardQueue.isEmpty, press == nil, pendingAndroidTouches == 0 else { return }
+        guard !keyboardInFlight, !keyboardQueue.isEmpty, press == nil, pendingAndroidTouches == 0,
+              pendingHomePresses == 0 else { return }
         if pendingFallbackGestures == 0, let digitizer, digitizer.readyForKeyboard {
             var delivered = false
             while let action = keyboardQueue.first, action.sendDirect(to: digitizer) {
@@ -799,7 +829,10 @@ final class SimTile: NSView {
     }
 
     private func fraction(_ event: NSEvent) -> CGPoint? {
-        let p = displayView.convert(event.locationInWindow, from: nil)
+        fraction(at: displayView.convert(event.locationInWindow, from: nil))
+    }
+
+    private func fraction(at p: CGPoint) -> CGPoint? {
         let bounds = displayView.bounds
         guard surfW > 0, bounds.width > 0, bounds.height > 0 else { return nil }
         let x = min(1, max(0, p.x / bounds.width))
@@ -810,6 +843,16 @@ final class SimTile: NSView {
         case 3: return CGPoint(x: 1 - y, y: x)
         default: return CGPoint(x: x, y: y)
         }
+    }
+
+    private func isBottomEdge(_ point: CGPoint) -> Bool {
+        guard android == nil, wiredIPhone == nil, !isPreviewHidden, !isAnnotatingIssue else { return false }
+        let bounds = displayView.bounds
+        let edgeHeight = min(10, bounds.height * 0.03)
+        return bounds.width > 0 && bounds.height > 0 &&
+            abs(point.x - bounds.midX) <= bounds.width * 0.33 &&
+            point.y >= bounds.minY - displayView.frame.minY &&
+            point.y <= bounds.minY + edgeHeight
     }
 
     override func layout() {
@@ -999,12 +1042,14 @@ final class SimTile: NSView {
         }
         guard !isPreviewHidden else { return }
         let location = displayView.convert(e.locationInWindow, from: nil)
-        guard displayView.bounds.contains(location) else { return }
+        let bottomEdge = isBottomEdge(location)
+        guard bottomEdge || displayView.bounds.contains(location) else { return }
         if isAnnotatingIssue {
             openIssueEditor(at: location)
             return
         }
-        guard wiredIPhone == nil, let point = fraction(e) else { return }
+        let start = bottomEdge ? CGPoint(x: location.x, y: displayView.bounds.minY + 0.5) : location
+        guard wiredIPhone == nil, let point = fraction(at: start) else { return }
         keyboardAnchor = location
         window?.makeFirstResponder(self)
         lastLocation = point
@@ -1017,7 +1062,8 @@ final class SimTile: NSView {
             return
         }
         let canSendDirectly = pendingFallbackGestures == 0 && !keyboardInFlight && keyboardQueue.isEmpty
-        directContact = canSendDirectly && digitizer?.begin(at: point) == true
+        let edge: SGTouchEdge = bottomEdge ? [SGTouchEdge.bottom, .right, .top, .left][previewTurns] : .none
+        directContact = canSendDirectly && digitizer?.begin(at: point, edge: edge) == true
         let fullDisplay = androidViewport?.rotation == 0 && androidViewport?.matchesPhysicalDisplay == true &&
             androidViewport?.size == androidSnapshotSize
         androidContact = canSendDirectly &&
@@ -1025,7 +1071,8 @@ final class SimTile: NSView {
         extendInteractivePreview()
         nextFrame = 0
         showContact(e)
-        press = (point, e.timestamp, e.locationInWindow)
+        press = (point, e.timestamp, e.locationInWindow, bottomEdge)
+        edgeLastMoveAt = e.timestamp
         dragged = false
         if directContact { tick() }
     }
@@ -1038,13 +1085,14 @@ final class SimTile: NSView {
             startCardDrag(with: e)
             return
         }
-        guard press != nil, let point = fraction(e) else { return }
+        guard let press, let point = fraction(e) else { return }
+        if press.bottomEdge, lastLocation != point { edgeLastMoveAt = e.timestamp }
         lastLocation = point
         if directContact { digitizer?.move(to: point) }
         if androidContact { androidTouch?.move(to: point) }
         showContact(e)
-        if let press, hypot(e.locationInWindow.x - press.windowPoint.x,
-                            e.locationInWindow.y - press.windowPoint.y) > 3 { dragged = true }
+        if hypot(e.locationInWindow.x - press.windowPoint.x,
+                 e.locationInWindow.y - press.windowPoint.y) > 3 { dragged = true }
     }
 
     override func mouseUp(with e: NSEvent) {
@@ -1052,7 +1100,12 @@ final class SimTile: NSView {
         defer { press = nil; showContact(nil); releaseGestureLeaseWhenIdle() }
         guard let press else { return }
         let end = fraction(e) ?? lastLocation
-        if workflowCapture.active {
+        let moved = CGPoint(x: e.locationInWindow.x - press.windowPoint.x, y: e.locationInWindow.y - press.windowPoint.y)
+        let edgeButton = press.bottomEdge && dragged && moved.y >= displayView.bounds.height * 0.18 &&
+            moved.y > abs(moved.x) ? (e.timestamp - edgeLastMoveAt >= 0.22 ? "recents" : "home") : nil
+        if let edgeButton {
+            workflowCapture.button(edgeButton)
+        } else if workflowCapture.active {
             workflowCapture.touch(from: press.point, to: end, duration: e.timestamp - press.time, dragged: dragged)
         }
         extendInteractivePreview()
@@ -1083,11 +1136,12 @@ final class SimTile: NSView {
             }
             return
         }
-        sendFallbackGesture(from: start, to: end, dragged: wasDragged, duration: duration, pixels: pixels)
+        sendFallbackGesture(from: start, to: end, dragged: wasDragged, duration: duration, pixels: pixels,
+                            systemButton: edgeButton)
     }
 
     private func sendFallbackGesture(from start: CGPoint, to end: CGPoint, dragged: Bool,
-                                     duration: Double, pixels: CGSize) {
+                                     duration: Double, pixels: CGSize, systemButton: String? = nil) {
         pendingFallbackGestures += 1
         inputQueue.async { [input, dragged] in
             defer { DispatchQueue.main.async {
@@ -1099,6 +1153,8 @@ final class SimTile: NSView {
             do {
                 if let android = self.android {
                     try android.gesture(from: start, to: end, dragged: dragged, duration: duration, pixels: pixels)
+                } else if let systemButton {
+                    try DeviceTools.simulatorNavigation(systemButton, device: self.udid)
                 } else {
                     try input.gesture(start: start, end: end, dragged: dragged, duration: duration, pixels: pixels)
                 }
@@ -1127,7 +1183,7 @@ final class SimTile: NSView {
 
     private func releaseGestureLeaseWhenIdle() {
         deliverKeyboard()
-        if pendingFallbackGestures == 0 && pendingAndroidTouches == 0 && press == nil &&
+        if pendingFallbackGestures == 0 && pendingAndroidTouches == 0 && pendingHomePresses == 0 && press == nil &&
             !keyboardInFlight && keyboardQueue.isEmpty { gestureLease = nil }
     }
 

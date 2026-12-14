@@ -11,7 +11,7 @@ from device_backend import app_action, tool_path
 from workflow_blocks import check_policy, check_block
 from workflow_source import text_source, json_source
 from workflow_web import check_css, validate_web
-from workflow_input import android_swipe, clear_text, press_key, compound_tap
+from workflow_input import android_swipe, clear_text, press_key, compound_tap, open_ios_app_switcher
 from workflow_swipe import parse_point, parse_swipe, swipe, validate_swipe
 
 PREDICATES = {"text": "--label", "text_contains": "--label-contains", "id": "--id"}
@@ -336,6 +336,8 @@ async def execute(run, device, step):
             if args[0] == "gesture" and args[1].startswith("scroll-"):
                 direction = {"down":"up","up":"down","left":"right","right":"left"}[args[1][7:]]
                 return await swipe(sim, (await ui(run,device))["screen"], {"direction":direction})
+        elif device_kind(device) == "simulator" and args[:2] == ("button", "recents"):
+            return await open_ios_app_switcher(run, device)
         return await run("sim-use", *args, "--device", serial, **kwargs)
 
     if action == "wait_for" and "predicate" not in step:
@@ -468,8 +470,10 @@ async def execute(run, device, step):
         await press_key(run, device, step["key"])
     elif action == "navigate":
         dest = step["target"]
-        if dest in {"back","recent_apps"} and device_kind(device) != "android":
-            raise ValueError("Back and recent apps navigation require Android")
+        if dest == "back" and device_kind(device) != "android":
+            raise ValueError("Back navigation requires Android")
+        if dest == "recent_apps" and device_kind(device) == "iphone":
+            raise ValueError("Recent apps navigation requires a simulator or an Android device")
         if dest in {"home","back","recent_apps"}:
             await sim("button", "recents" if dest == "recent_apps" else dest)
         else:

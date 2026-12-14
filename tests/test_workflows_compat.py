@@ -77,6 +77,14 @@ class CompatibilityTests(unittest.IsolatedAsyncioTestCase):
             await execute(run, DEVICE, steps[2])
         self.assertEqual(sum("scroll-down" in c.args for c in run.await_args_list), 1)
 
+    async def test_ios_app_switcher_replays_as_two_home_presses(self):
+        backend = AsyncMock()
+        missing_helper = self.project / "no-helper"
+        with patch("fold_device.HELPER", missing_helper):
+            await execute(backend, DEVICE, {"action": "button", "button": "recents"})
+        backend.assert_awaited_once_with("sim-use", "ios", "batch", "--device", DEVICE,
+            "--step", "button home", "--step", "sleep 0.12", "--step", "button home")
+
     async def test_invalid_web_selector_rejected_before_native_actions(self):
         path = self.path.with_suffix(".json")
         path.write_text(json.dumps({"steps":[{"action":"tap","predicate":{"id":"before"}},
