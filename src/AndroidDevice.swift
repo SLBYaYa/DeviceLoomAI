@@ -4,6 +4,35 @@ import ImageIO
 struct AndroidDevice {
     let serial: String
     let name: String
+    var supportsResourceTuning: Bool { serial.range(of: #"^emulator-[0-9]+$"#, options: .regularExpression) != nil }
+
+    enum ResourceAction: String {
+        case measure, slim = "on", restore = "off"
+    }
+
+    func resources(_ action: ResourceAction) throws -> Data {
+        guard supportsResourceTuning else { throw DeviceTools.failure("avdslim 仅支持 Android 模拟器。") }
+        guard (try? DeviceTools.process("avdslim", [])) != nil else {
+            throw DeviceTools.failure("缺少 avdslim。请在 DeviceLoomAI 项目目录运行 ./scripts/setup.sh。")
+        }
+        if action != .measure {
+            let output = String(decoding: try DeviceTools.run("avdslim", ["version"]), as: UTF8.self)
+            let version = output.split { !$0.isASCII || (!$0.isNumber && $0 != ".") }
+                .compactMap { token -> [Int]? in
+                    let components = token.split(separator: ".", omittingEmptySubsequences: false)
+                    let values = components.compactMap { Int($0) }
+                    return components.count == 3 && values.count == 3 ? values : nil
+                }.first
+            guard let version, !version.lexicographicallyPrecedes([1, 0, 18]) else {
+                throw DeviceTools.failure("精简和恢复需要 avdslim 1.0.18 或更新版本，以恢复精简前的设置。")
+            }
+        }
+        var args = [action.rawValue, serial]
+        if action == .slim {
+            args.append("--skip=animations,bluetooth,bglimit,sync,location,setup")
+        }
+        return try DeviceTools.run("avdslim", args)
+    }
 
     static func connected() throws -> [AndroidDevice] {
         guard (try? DeviceTools.process("adb", [])) != nil else { return [] }

@@ -13,12 +13,15 @@ enum DeviceTools {
         let env = ProcessInfo.processInfo.environment
         var directories = (env["PATH"] ?? "").split(separator: ":").map(String.init)
         directories += ["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"]
-        let sdk = env["ANDROID_HOME"] ?? env["ANDROID_SDK_ROOT"] ??
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Android/sdk").path
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        directories += [home.appendingPathComponent(".local/bin").path, home.appendingPathComponent("go/bin").path]
+        let sdk = env["ANDROID_HOME"] ?? env["ANDROID_SDK_ROOT"] ?? home.appendingPathComponent("Library/Android/sdk").path
         directories += [sdk + "/platform-tools", "/opt/homebrew/share/android-commandlinetools/platform-tools",
                         "/usr/local/share/android-commandlinetools/platform-tools"]
         let override = tool == "adb" ? env["SIM_USE_ADB"] : nil
-        let candidates = tool.hasPrefix("/") ? [tool] : [override].compactMap { $0 } + directories.map {
+        let projectTool = tool == "avdslim"
+            ? Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("tools/avdslim").path : nil
+        let candidates = tool.hasPrefix("/") ? [tool] : [override, projectTool].compactMap { $0 } + directories.map {
             URL(fileURLWithPath: $0).appendingPathComponent(tool).path
         }
         guard let path = candidates.first(where: FileManager.default.isExecutableFile(atPath:)) else {

@@ -13,7 +13,8 @@ from devices import canonical_device, device_kind, target_id
 
 
 def tool_path(name):
-    paths = [os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    paths = [os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
+             str(Path.home() / ".local/bin"), str(Path.home() / "go/bin")]
     if name == "adb":
         roots = [os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT"), Path.home() / "Library/Android/sdk",
                  Path.home() / "Android/Sdk", Path("/opt/homebrew/share/android-commandlinetools"),

@@ -30,6 +30,8 @@ iOS 模拟器的资源测量、服务精简、恢复和磁盘清理由单独安�
 
 打开「启动设备 → SimSlim 精简启动」，在已关机的模拟器中选择目标。工作台先调用 `simslim boot`，再用 `simslim on --no-reboot` 应用默认配置。已经启动的模拟器可以从设备菜单执行精简。
 
+运行中的 Android 模拟器也有「内存与服务」菜单。可以查看主机和模拟器内存、精简当前模拟器的后台组件，并恢复 avdslim 记录的设置。工作台保留动画、蓝牙、后台进程上限、同步、定位以及初始化设置。精简与恢复需要 avdslim 1.0.18 或更新版本。[avdslim](https://github.com/kdbhalala/avdslim) · [1.0.18 恢复行为修正](https://github.com/kdbhalala/avdslim/releases/tag/v1.0.18)
+
 ## 实机工作台回归
 
 从源码根目录执行 `./build.sh`。下列回归驱动只接受名字以 `SimGrid Desktop Actions QA` 开头的、已启动的专用模拟器，输出目录需要事先创建。它会更改这台模拟器的外观、启动设置、获取 UI 树、打开并关闭日志窗口、录制并验证一段 MP4。

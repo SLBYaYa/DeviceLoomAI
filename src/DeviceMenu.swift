@@ -73,6 +73,10 @@ final class DeviceMenu: NSObject {
             group("Android 调试", [("初始化 UI 桥接…", "androidInit"), ("固定为竖屏", "portrait"),
                 ("固定为横屏", "landscapeLeft"), ("恢复自动旋转", "freeRotation")] +
                 (emulator ? [("模拟指纹…", "fingerprint"), ("设置 GPS 位置…", "location")] : []), in: menu)
+            if tile?.android?.supportsResourceTuning == true {
+                group("内存与服务", [("查看 Android 内存", "androidMemory"),
+                    ("精简后台服务…", "androidSlim"), ("恢复精简设置…", "androidRestore")], in: menu)
+            }
         } else {
             group("传感器与方向", [("生物识别通过", "biometricSuccess"), ("生物识别失败", "biometricFail"),
                 ("设备竖屏", "portrait"), ("设备向左横屏", "landscapeLeft"), ("设备向右横屏", "landscapeRight"), ("切换预览旋转 90°", "rotatePreview")], in: menu)
@@ -337,6 +341,21 @@ final class DeviceMenu: NSObject {
         case "memory": tile?.measureMemory()
         case "slim": tile?.slimDevice()
         case "restore": tile?.restoreDevice()
+        case "androidMemory", "androidSlim", "androidRestore":
+            guard let device = tile?.android else { return }
+            let action: AndroidDevice.ResourceAction
+            switch key {
+            case "androidSlim":
+                guard confirm("精简后台服务", detail: "avdslim 会停用此模拟器的部分后台组件。可通过同一菜单恢复。") else { return }
+                action = .slim
+            case "androidRestore":
+                guard confirm("恢复精简设置", detail: "恢复 avdslim 为此模拟器记录的精简设置。") else { return }
+                action = .restore
+            default: action = .measure
+            }
+            job(write: action != .measure, { try device.resources(action) }) { data in
+                _ = DeviceReport(title: self.name + " · " + sender.title, body: String(decoding: data, as: UTF8.self))
+            }
         case "processes": run("simslim", ["top", id, "--json"], report: sender.title)
         case "categories": run("simslim", ["profiles"], report: sender.title)
         case "profile", "verify":
