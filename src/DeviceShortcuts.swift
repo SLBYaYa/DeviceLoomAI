@@ -13,9 +13,12 @@ final class DeviceShortcuts: NSView {
     private let rotate = NSButton()
     private let agent = NSButton()
     private let hotRefresh = NSButton()
+    private let previewBackground = NSView()
+    private let preview = NSButton()
     private let screenshotOnly: Bool
     private let supportsHotRefresh: Bool
-    var preferredWidth: CGFloat { Self.width + (supportsHotRefresh ? 34 : 0) }
+    private var previewHidden = false
+    var preferredWidth: CGFloat { Self.width + Self.height + Self.gap + (supportsHotRefresh ? 34 : 0) }
     private var agentActions: IssuePanelSurface?
     private var eventMonitor: Any?
 
@@ -26,27 +29,33 @@ final class DeviceShortcuts: NSView {
         super.init(frame: .zero)
         let home = makeButton(symbol: "square.grid.3x3.fill", label: "回到主屏幕", action: #selector(goHome))
         let capture = makeButton(symbol: "camera", label: "保存截图", action: #selector(screenshot))
+        capture.setAccessibilityIdentifier("deviceScreenshot")
         configure(record, symbol: "record.circle", label: "开始录屏", action: #selector(recordScreen))
+        record.setAccessibilityIdentifier("deviceRecording")
         configure(rotate, symbol: "rectangle.portrait.rotate", label: "旋转屏幕", action: #selector(rotateScreen))
         configure(agent, symbol: "ellipsis.bubble", label: "Agent", action: #selector(openAgentMenu))
         configure(hotRefresh, symbol: "bolt.circle", label: "热刷新", action: #selector(refreshCode))
         hotRefresh.setAccessibilityIdentifier("nativeHotRefresh")
+        configure(preview, symbol: "eye", label: "隐藏屏幕", action: #selector(togglePreview))
+        preview.image = icon("eye", size: 11)
+        preview.setAccessibilityIdentifier("devicePreviewVisibility")
         row.orientation = .horizontal
         row.spacing = 0
         row.alignment = .centerY
         row.distribution = .fillEqually
-        let shortcuts = supportsHotRefresh ? [home, hotRefresh, capture, record] : [home, capture, record]
+        let shortcuts = supportsHotRefresh ? [home, hotRefresh, record, capture] : [home, record, capture]
         for button in screenshotOnly ? [capture] : shortcuts {
             row.addArrangedSubview(button)
             button.heightAnchor.constraint(equalToConstant: Self.height - 4).isActive = true
         }
         rotate.isHidden = screenshotOnly
-        for view in [group, rotate, agent] {
+        for view in [group, rotate, previewBackground, preview, agent] {
             view.wantsLayer = true
             view.layer?.cornerRadius = Self.height / 2
             view.layer?.borderWidth = 1
             addSubview(view)
         }
+        preview.layer?.borderWidth = 0
         group.addSubview(row)
         refreshColors()
     }
@@ -59,14 +68,26 @@ final class DeviceShortcuts: NSView {
 
     override func layout() {
         super.layout()
-        let labelled = bounds.width >= (supportsHotRefresh ? 232 : 200)
+        if previewHidden {
+            let width = min(106, bounds.width)
+            preview.frame = NSRect(x: (bounds.width - width) / 2, y: 0, width: width, height: Self.height)
+            previewBackground.frame = preview.frame
+            previewBackground.layer?.cornerRadius = Self.height / 2
+            return
+        }
+        let labelled = bounds.width >= (supportsHotRefresh ? 268 : 236)
         let agentWidth: CGFloat = labelled ? 64 : Self.height
-        let width: CGFloat = screenshotOnly ? 40 : max(1, bounds.width - Self.height - agentWidth - 14)
-        let start = screenshotOnly ? max(0, (bounds.width - width - agentWidth - 7) / 2) : 0
+        let accessoryWidth = (screenshotOnly ? 1 : 2) * (Self.height + Self.gap) + agentWidth + Self.gap
+        let width: CGFloat = screenshotOnly ? 40 : max(1, bounds.width - accessoryWidth)
+        let start = screenshotOnly ? max(0, (bounds.width - width - accessoryWidth) / 2) : 0
         group.frame = NSRect(x: start, y: 0, width: width, height: Self.height)
         row.frame = group.bounds.insetBy(dx: 3, dy: 2)
         rotate.frame = NSRect(x: group.frame.maxX + 7, y: 0, width: Self.height, height: Self.height)
-        agent.frame = NSRect(x: (screenshotOnly ? group.frame.maxX : rotate.frame.maxX) + 7,
+        preview.frame = NSRect(x: (screenshotOnly ? group.frame.maxX : rotate.frame.maxX) + Self.gap,
+                               y: 0, width: Self.height, height: Self.height)
+        previewBackground.frame = preview.frame.insetBy(dx: 3, dy: 3)
+        previewBackground.layer?.cornerRadius = previewBackground.frame.height / 2
+        agent.frame = NSRect(x: preview.frame.maxX + Self.gap,
                              y: 0, width: agentWidth, height: Self.height)
         agent.title = labelled ? "Agent" : ""
         agent.font = .systemFont(ofSize: 11, weight: .semibold)
@@ -94,9 +115,24 @@ final class DeviceShortcuts: NSView {
         agent.toolTip = active ? "点设备画面标注问题" : "Agent · 问题标注与问题清单"
     }
 
+    func showPreviewHidden(_ hidden: Bool) {
+        previewHidden = hidden
+        group.isHidden = hidden
+        rotate.isHidden = hidden || screenshotOnly
+        agent.isHidden = hidden
+        let label = hidden ? "显示屏幕" : "隐藏屏幕"
+        preview.image = hidden ? icon("eye.slash") : icon("eye", size: 11)
+        preview.title = hidden ? label : ""
+        preview.imagePosition = hidden ? .imageLeft : .imageOnly
+        preview.setAccessibilityLabel(label)
+        preview.toolTip = label
+        if hidden { hideAgentActions() }
+        needsLayout = true
+    }
+
     private func refreshColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            for view in [group, rotate] {
+            for view in [group, rotate, previewBackground] {
                 view.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
                 view.layer?.borderColor = NSColor.separatorColor.cgColor
             }
@@ -109,9 +145,9 @@ final class DeviceShortcuts: NSView {
         }
     }
 
-    private func icon(_ symbol: String) -> NSImage? {
+    private func icon(_ symbol: String, size: CGFloat = 13) -> NSImage? {
         NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+            .withSymbolConfiguration(.init(pointSize: size, weight: .medium))
     }
 
     private func configure(_ button: NSButton, symbol: String, label: String, action: Selector) {
@@ -134,6 +170,7 @@ final class DeviceShortcuts: NSView {
     @objc private func screenshot() { owner?.invokeDeviceShortcut("screenshot") }
     @objc private func recordScreen() { owner?.invokeDeviceShortcut("record") }
     @objc private func rotateScreen() { owner?.invokeDeviceShortcut("rotate") }
+    @objc private func togglePreview() { owner?.togglePreviewVisibility() }
 
     @objc private func refreshCode() {
         guard let owner, hotRefresh.isEnabled else { return }

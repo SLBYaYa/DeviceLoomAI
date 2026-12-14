@@ -13,6 +13,13 @@ import AppKit
         let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let fixture = directory.appendingPathComponent("inventory.json")
         let id = "00008110-001C24580280401E"
+        let secondID = "00008110-001C245802804021"
+        let firstKey = "iphone:" + id
+        let secondKey = "iphone:" + secondID
+        let preferenceDomain = "run.local.deviceloom.wired-\(UUID())"
+        let preferences = UserDefaults(suiteName: preferenceDomain)!
+        defer { preferences.removePersistentDomain(forName: preferenceDomain) }
+        preferences.set([firstKey, secondKey], forKey: "workspace.deviceOrder")
         let devices = try WiredIPhone.connected()
         guard devices.map(\.udid) == [id] else { throw DeviceTools.failure("Only the paired wired iPhone should be listed") }
         typealias Source = WiredIPhonePreview.SourceIdentity
@@ -36,15 +43,15 @@ import AppKit
 
         _ = NSApplication.shared
         guard SGLoadFrameworks() else { throw DeviceTools.failure("Could not load CoreSimulator") }
-        let workspace = Workspace(frame: NSRect(x: 0, y: 0, width: 1000, height: 800))
+        let workspace = Workspace(frame: NSRect(x: 0, y: 0, width: 1000, height: 800), preferences: preferences)
         let window = NSWindow(contentRect: workspace.bounds, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = workspace
         func tiles(in view: NSView) -> [SimTile] {
             if let tile = view as? SimTile { return [tile] }
             return view.subviews.flatMap { tiles(in: $0) }
         }
-        try await wait { tiles(in: workspace).contains { $0.inventoryKey == "iphone:" + id } }
-        guard let tile = tiles(in: workspace).first(where: { $0.inventoryKey == "iphone:" + id }) else {
+        try await wait { tiles(in: workspace).contains { $0.inventoryKey == firstKey } }
+        guard let tile = tiles(in: workspace).first(where: { $0.inventoryKey == firstKey }) else {
             throw DeviceTools.failure("The wired iPhone card was not created")
         }
         tile.tick()
@@ -57,9 +64,70 @@ import AppKit
               tile.menu?.items.contains(where: { $0.representedObject as? String == "home" }) == false else {
             throw DeviceTools.failure("Unexpected physical-device actions")
         }
+        func button(_ identifier: String, in view: NSView) -> NSButton? {
+            if let candidate = view as? NSButton, candidate.accessibilityIdentifier() == identifier { return candidate }
+            return view.subviews.lazy.compactMap { button(identifier, in: $0) }.first
+        }
+        guard let eye = button("devicePreviewVisibility", in: tile) else { throw DeviceTools.failure("Missing preview toggle") }
+        eye.performClick(nil)
+        workspace.layoutSubtreeIfNeeded()
+        guard tile.isPreviewHidden, tile.bezel.isHidden, tile.displayView.layer?.contents == nil,
+              eye.toolTip == "显示屏幕", tile.frame.height == SimTile.collapsedHeight else {
+            throw DeviceTools.failure("Hidden previews must collapse while retaining the show action")
+        }
+        let beforeTick = try Data(contentsOf: directory.appendingPathComponent("calls"))
+        tile.tick()
+        try await Task.sleep(for: .milliseconds(120))
+        let afterTick = try Data(contentsOf: directory.appendingPathComponent("calls"))
+        guard beforeTick == afterTick, tile.displayView.layer?.contents == nil else {
+            throw DeviceTools.failure("A hidden iPhone card still requested a preview frame")
+        }
+        eye.performClick(nil)
+        tile.tick()
+        try await wait { !tile.isPreviewHidden && !tile.bezel.isHidden && tile.displayView.layer?.contents != nil }
+
+        let simulator = SimTile(device: nil, name: "Shortcut QA", udid: UUID().uuidString, index: 1)
+        simulator.frame = NSRect(x: 0, y: 0, width: 302, height: 660)
+        simulator.layoutSubtreeIfNeeded()
+        guard let record = button("deviceRecording", in: simulator), let screenshot = button("deviceScreenshot", in: simulator),
+              simulator.convert(record.bounds, from: record).midX < simulator.convert(screenshot.bounds, from: screenshot).midX else {
+            throw DeviceTools.failure("The recording shortcut must precede the screenshot shortcut")
+        }
+
+        func writeInventory(_ ids: [String]) throws {
+            let rows = ids.map { udid in
+                ["hardwareProperties": ["platform": "iOS", "reality": "physical", "udid": udid],
+                 "connectionProperties": ["transportType": "wired", "tunnelState": "connected", "pairingState": "paired"],
+                 "deviceProperties": ["name": udid == id ? "Wired QA A" : "Wired QA B"]]
+            }
+            try JSONSerialization.data(withJSONObject: ["result": ["devices": rows]]).write(to: fixture)
+        }
+        try writeInventory([id, secondID])
+        workspace.refreshDevices()
+        try await wait { tiles(in: workspace).contains { $0.inventoryKey == secondKey } }
+        workspace.layoutSubtreeIfNeeded()
+        guard let first = tiles(in: workspace).first(where: { $0.inventoryKey == firstKey }),
+              let second = tiles(in: workspace).first(where: { $0.inventoryKey == secondKey }),
+              let grid = first.superview as? DeviceGridView,
+              grid.drop(first, at: CGPoint(x: second.frame.maxX - 3, y: second.frame.midY + 3)),
+              first.indexLabel.stringValue == "2", second.indexLabel.stringValue == "1",
+              preferences.stringArray(forKey: "workspace.deviceOrder")?.prefix(2) == [secondKey, firstKey] else {
+            throw DeviceTools.failure("Dragging a card after its neighbour must persist the new order")
+        }
+        guard let firstEye = button("devicePreviewVisibility", in: first) else { throw DeviceTools.failure("Missing preview toggle") }
+        firstEye.performClick(nil)
+        try writeInventory([secondID])
+        workspace.refreshDevices()
+        try await wait { !tiles(in: workspace).contains { $0.inventoryKey == firstKey } }
+        try writeInventory([id, secondID])
+        workspace.refreshDevices()
+        try await wait {
+            tiles(in: workspace).contains { $0.inventoryKey == firstKey && $0.isPreviewHidden && $0.indexLabel.stringValue == "2" }
+        }
         try Data(#"{"result":{"devices":[]}}"#.utf8).write(to: fixture)
         workspace.refreshDevices()
         try await wait { !tiles(in: workspace).contains { $0.inventoryKey == "iphone:" + id } }
-        print("Wired iPhone appeared, rendered a targeted PNG, and disappeared after disconnect.")
+        print("Preview hide stops capture, the eye restores it, and the recording shortcut precedes screenshot.")
+        print("Card drops update the order, and the card reconnects with its saved position and preview state.")
     }
 }

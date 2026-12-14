@@ -6,6 +6,7 @@
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #import <IOSurface/IOSurface.h>
+#import "SimulatorFramebuffer.h"
 
 typedef id (*Send0)(id, SEL);
 typedef id (*SendErr)(id, SEL, id, NSError **);
@@ -205,6 +206,81 @@ id SGFramebufferSurface(id desc) {
     IOSurfaceID sid = IOSurfaceGetID((IOSurfaceRef)s);
     IOSurfaceRef local = IOSurfaceLookup(sid);
     return local ? (id)local : (id)CFRetain((CFTypeRef)s);
+}
+
+// Cache the port, since the screen descriptor can be replaced as surfaces change.
+id SGUniqueFramebufferPort(id dev) {
+    id io = ((Send0)objc_msgSend)(dev, NSSelectorFromString(@"io"));
+    id screen = nil;
+    for (id port in ((Send0)objc_msgSend)(io, NSSelectorFromString(@"ioPorts"))) {
+        id identifier = ((Send0)objc_msgSend)(port, NSSelectorFromString(@"portIdentifier"));
+        if (![[identifier description] containsString:@"framebuffer.display"]) continue;
+        id desc = ((Send0)objc_msgSend)(port, NSSelectorFromString(@"descriptor"));
+        if (!((Send0)objc_msgSend)(desc, NSSelectorFromString(@"framebufferSurface"))) continue;
+        if (screen) return nil;
+        screen = port;
+    }
+    return [screen retain];
+}
+
+id SGFrameFromPort(id port) {
+    id desc = ((Send0)objc_msgSend)(port, NSSelectorFromString(@"descriptor"));
+    return [((Send0)objc_msgSend)(desc, NSSelectorFromString(@"framebufferSurface")) retain];
+}
+
+@implementation SGFramebufferObservation {
+    id _descriptor;
+    NSUUID *_identifier;
+}
+- (instancetype)initWithDescriptor:(id)descriptor queue:(dispatch_queue_t)queue
+    frameReady:(dispatch_block_t)frameReady surfaceChanged:(void (^)(IOSurfaceRef))surfaceChanged {
+    SEL registerCallbacks = NSSelectorFromString(@"registerScreenCallbacksWithUUID:callbackQueue:frameCallback:surfacesChangedCallback:propertiesChangedCallback:");
+    SEL unregisterCallbacks = NSSelectorFromString(@"unregisterScreenCallbacksWithUUID:");
+    if (![descriptor respondsToSelector:registerCallbacks] || ![descriptor respondsToSelector:unregisterCallbacks]) {
+        [self release];
+        return nil;
+    }
+    if ((self = [super init])) {
+        _descriptor = [descriptor retain];
+        _identifier = [NSUUID new];
+        ((void(*)(id, SEL, NSUUID *, dispatch_queue_t, dispatch_block_t, id, id))objc_msgSend)(
+            _descriptor, registerCallbacks, _identifier, queue, frameReady,
+            ^(id surface, __unused id maskedSurface) { surfaceChanged((IOSurfaceRef)surface); },
+            ^(__unused id properties) {});
+    }
+    return self;
+}
+- (void)invalidate {
+    if (!_descriptor) return;
+    ((void(*)(id, SEL, NSUUID *))objc_msgSend)(_descriptor,
+        NSSelectorFromString(@"unregisterScreenCallbacksWithUUID:"), _identifier);
+    [_descriptor release];
+    _descriptor = nil;
+    [_identifier release];
+    _identifier = nil;
+}
+- (void)dealloc {
+    [self invalidate];
+    [super dealloc];
+}
+@end
+
+SGFramebufferObservation *SGObserveFramebuffer(id port, dispatch_queue_t queue,
+    dispatch_block_t frameReady, void (^surfaceChanged)(IOSurfaceRef)) {
+    id desc = ((Send0)objc_msgSend)(port, NSSelectorFromString(@"descriptor"));
+    return [[[SGFramebufferObservation alloc] initWithDescriptor:desc queue:queue
+        frameReady:frameReady surfaceChanged:surfaceChanged] autorelease];
+}
+
+void SGRefreshFramebufferLayer(CALayer *layer) {
+    SEL changed = NSSelectorFromString(@"setContentsChanged");
+    if ([layer respondsToSelector:changed]) {
+        ((void(*)(id, SEL))objc_msgSend)(layer, changed);
+    } else {
+        id surface = [[layer.contents retain] autorelease];
+        layer.contents = nil;
+        layer.contents = surface;
+    }
 }
 
 CGSize SGDisplaySize(id desc) {

@@ -153,8 +153,9 @@ final class WiredIPhonePreview {
         return (nil, false)
     }
 
-    func hide(now: TimeInterval) {
-        if now - lastVisible >= 0.8 { stop() }
+    func hide(now: TimeInterval, immediately: Bool = false) {
+        if immediately { retryAt = now }
+        if immediately || now - lastVisible >= 0.8 { stop() }
     }
 
     private func stop() {

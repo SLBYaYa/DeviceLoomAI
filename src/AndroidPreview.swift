@@ -104,8 +104,9 @@ final class AndroidPreview {
     var isLive: Bool { stream?.mailbox.hasFrame == true }
     var deliversCompleteFrames: Bool { stream?.transport == .framed }
 
-    func hide(now: TimeInterval) {
-        if stream != nil && now - lastVisible >= 0.8 { stop() }
+    func hide(now: TimeInterval, immediately: Bool = false) {
+        if immediately { reconfigure(now: now) }
+        else if stream != nil && now - lastVisible >= 0.8 { stop() }
     }
 
     func reconfigure(now: TimeInterval) {

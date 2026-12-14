@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import "SimulatorFramebuffer.h"
 
 NS_ASSUME_NONNULL_BEGIN
 // Owned by one simulator tile. Gesture methods are called on the AppKit thread.

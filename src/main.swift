@@ -8,13 +8,13 @@ import ObjectiveC
 @_silgen_name("SGFetchBooted") func SGFetchBooted() -> NSArray?
 @_silgen_name("SGFrameForSize") func SGFrameForSize(_ dev: AnyObject, _ width: Int32, _ height: Int32) -> AnyObject?
 
-final class FlippedView: NSView { override var isFlipped: Bool { true } }
-
 // MARK: - Tile (card with phone bezel + live IOSurface)
 
 final class SimTile: NSView {
+    static let collapsedHeight: CGFloat = 77
     let displayView = NSView(frame: .zero)
     let bezel = BezelView()
+    private let rotatedScreen = CALayer()
     private let contact = CALayer()
     private let resources = NSPopUpButton(frame: .zero, pullsDown: true)
     var device: AnyObject?
@@ -58,7 +58,19 @@ final class SimTile: NSView {
     private var fastFramesUntil: TimeInterval = 0
     private let input: DeviceTools.Input
     private var header: NSStackView!
+    private let deviceTitle = NSTextField(labelWithString: "")
+    private let dragGrip = NSImageView()
+    private var dragOrigin: CGPoint?
     let indexLabel = NSTextField(labelWithString: "")
+    private(set) var isPreviewHidden = false
+    var onPreviewVisibilityChange: ((Bool) -> Void)?
+    var allowsReordering = false {
+        didSet {
+            guard allowsReordering != oldValue else { return }
+            dragGrip.isHidden = !allowsReordering
+            window?.invalidateCursorRects(for: self)
+        }
+    }
     var onDisplayResize: (() -> Void)?
     var attachedAspect: CGFloat? { (android != nil || wiredIPhone != nil) && surfH > 0 ? surfW / surfH : nil }
     var onFocus: (() -> Void)?
@@ -101,7 +113,14 @@ final class SimTile: NSView {
     var surfH: CGFloat = 0
     private lazy var ciCtx = CIContext()
     private let frames = DispatchQueue(label: "SimGrid.frames", qos: .userInitiated)
+    private lazy var simulatorFramebuffer = SimulatorFramebuffer(queue: frames)
+    private var simulatorVisible = false
+    private var preferFullRate = false
+    private var lastPushedFrame: TimeInterval = 0
+    private var lastSimulatorPresentation: TimeInterval = 0
     private var framePending = false
+    private var displayedFrameTurns = 0
+    var displayedScreenContents: Any? { rotatedScreen.contents ?? displayView.layer?.contents }
 
     let udid: String
     var inventoryKey: String {
@@ -145,7 +164,9 @@ final class SimTile: NSView {
         idx.stringValue = String(index)
         idx.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         idx.textColor = .secondaryLabelColor
-        let tl = NSTextField(labelWithString: name)
+        let tl = deviceTitle
+        tl.stringValue = name
+        tl.setAccessibilityIdentifier("deviceCardTitle")
         tl.font = .systemFont(ofSize: 13, weight: .semibold)
         tl.toolTip = name
         tl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -171,7 +192,13 @@ final class SimTile: NSView {
                             target: self, action: #selector(openMini))
         mini.isBordered = false
         mini.toolTip = "缩为悬浮小窗"
-        header = NSStackView(views: [idx, tl, NSView(), resources, mini, focus])
+        dragGrip.image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "拖动排序")
+        dragGrip.setAccessibilityIdentifier("deviceReorderHandle")
+        dragGrip.contentTintColor = .secondaryLabelColor
+        dragGrip.toolTip = "拖动卡片调整顺序"
+        dragGrip.isHidden = true
+        dragGrip.widthAnchor.constraint(equalToConstant: 14).isActive = true
+        header = NSStackView(views: [dragGrip, idx, tl, NSView(), resources, mini, focus])
         header.orientation = .horizontal
         header.spacing = 6
         header.translatesAutoresizingMaskIntoConstraints = false
@@ -204,6 +231,7 @@ final class SimTile: NSView {
             header.heightAnchor.constraint(equalToConstant: 22)
         ])
         displayView.layer?.masksToBounds = true
+        displayView.layer?.addSublayer(rotatedScreen)
         contact.bounds = CGRect(x: 0, y: 0, width: 18, height: 18)
         contact.cornerRadius = 9
         contact.borderWidth = 1.5
@@ -220,6 +248,9 @@ final class SimTile: NSView {
         displayView.layer?.addSublayer(issuePin)
 
         digitizer?.prepare()
+        if device != nil && !foldable {
+            simulatorFramebuffer.onFrame = { [weak self] surface in self?.presentPushedSimulatorFrame(surface) }
+        }
         bezel.deviceStyle = android != nil ? .android : (foldable ? .duo : .iphone)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -227,6 +258,33 @@ final class SimTile: NSView {
     @objc private func openMini() { onMini?() }
     @objc private func focusDevice() { onFocus?() }
     func invokeDeviceShortcut(_ key: String) { deviceMenu.invokeShortcut(key) }
+
+    func togglePreviewVisibility() {
+        setPreviewHidden(!isPreviewHidden)
+        onPreviewVisibilityChange?(isPreviewHidden)
+    }
+
+    func setPreviewHidden(_ hidden: Bool) {
+        guard isPreviewHidden != hidden else { return }
+        isPreviewHidden = hidden
+        bezel.isHidden = hidden
+        issueEditor?.isHidden = hidden
+        shortcuts.showPreviewHidden(hidden)
+        refreshDisplay()
+        if hidden {
+            cancelContact()
+            if window?.firstResponder === self { window?.makeFirstResponder(nil) }
+            let now = ProcessInfo.processInfo.systemUptime
+            pausePreviews(now: now, immediately: true)
+            androidFrame = nil
+            wiredFrame = nil
+            if issueEditor == nil {
+                rotatedScreen.contents = nil
+                displayView.layer?.contents = nil
+            }
+        }
+        window?.invalidateCursorRects(for: self)
+    }
 
     func recordingChanged(_ active: Bool) {
         shortcuts.showRecording(active)
@@ -334,10 +392,11 @@ final class SimTile: NSView {
         curSurface = nil
         needsLayout = true
         nextFrame = 0
+        lastPushedFrame = 0
     }
 
-    func tick() {
-        guard issueEditor == nil else { return }
+    func tick(preferFullRate: Bool = false, displayInterval: TimeInterval = 0) {
+        guard !isPreviewHidden, issueEditor == nil else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if let wiredIPhone {
             updateWiredPreview(wiredIPhone, now: now)
@@ -372,12 +431,14 @@ final class SimTile: NSView {
             if checkGeometry { nextAndroidGeometryCheck = now + 1.25 }
             nextFrame = now + (interacting ? 0.08 : 0.25)
             framePending = true
+            let generation = displayGeneration
             frames.async { [weak self] in
                 let viewport = checkGeometry ? (try? android.viewport()) : nil
                 if live, !videoDelayed, viewport == nil || viewport?.size == previousSnapshot {
                     DispatchQueue.main.async {
                         guard let self else { return }
                         self.framePending = false
+                        guard self.displayGeneration == generation else { return }
                         self.updateAndroidViewport(viewport)
                     }
                     return
@@ -386,7 +447,7 @@ final class SimTile: NSView {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.framePending = false
-                    guard self.issueEditor == nil else { return }
+                    guard self.issueEditor == nil, self.displayGeneration == generation else { return }
                     self.updateAndroidViewport(viewport)
                     switch result {
                     case let .success(image):
@@ -411,36 +472,47 @@ final class SimTile: NSView {
             }
             return
         }
-        guard !framePending, now + 0.002 >= nextFrame, let device else { return }
-        digitizer?.prepare()
-        nextFrame = now + (directContact || now < fastFramesUntil ? 1.0 / 60 : 1.0 / 30)
+        simulatorVisible = true
+        self.preferFullRate = preferFullRate
+        if digitizer?.readyForTouch == false { digitizer?.prepare() }
+        if !foldable, now - lastPushedFrame < 0.5 { return }
+        let fullRate = preferFullRate || press != nil || now < fastFramesUntil
+        let tolerance = max(0.002, displayInterval / 2)
+        guard !framePending, fullRate || now + tolerance >= nextFrame, let device else { return }
+        nextFrame = now + 1.0 / 30
         framePending = true
         let generation = displayGeneration
         let turns = previewTurns
         let size = panelSize
-        let previous = curSurface
+        let reader = foldable ? nil : simulatorFramebuffer
         frames.async { [weak self] in
             guard let self else { return }
             autoreleasepool {
-                let surface = SGFrameForSize(device, size.0, size.1)
-                var rotated: CGImage?
-                if turns != 0, let surface, surface !== previous {
-                    let image = CIImage(ioSurface: surface as! IOSurface).oriented(forExifOrientation: [1, 6, 3, 8][turns])
-                    rotated = self.ciCtx.createCGImage(image, from: image.extent)
-                }
+                let surface: AnyObject?
+                if let reader { surface = reader.read(device: device, now: now) }
+                else { surface = SGFrameForSize(device, size.0, size.1) }
                 DispatchQueue.main.async {
                     self.framePending = false
-                    guard self.issueEditor == nil, generation == self.displayGeneration,
-                          let surface, surface !== self.curSurface, self.window != nil else { return }
+                    guard self.issueEditor == nil, generation == self.displayGeneration, self.simulatorVisible,
+                          self.lastPushedFrame <= now, let surface, surface !== self.curSurface, self.window != nil else { return }
                     self.curSurface = surface
-                    CATransaction.begin()
-                    CATransaction.setDisableActions(true)
-                    self.displayView.layer?.contents = turns != 0 ? rotated as AnyObject? : surface
-                    CATransaction.commit()
+                    self.applyScreenContents(surface, turns: turns)
                     self.setSurfaceAspect(surface)
                 }
             }
         }
+    }
+
+    private func presentPushedSimulatorFrame(_ surface: IOSurface) {
+        guard simulatorVisible, !isPreviewHidden, window != nil, issueEditor == nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        lastPushedFrame = now
+        let foreground = preferFullRate || press != nil || now < fastFramesUntil
+        guard foreground || now - lastSimulatorPresentation >= 0.030 else { return }
+        lastSimulatorPresentation = now
+        curSurface = surface
+        applyScreenContents(surface, turns: previewTurns, refresh: true)
+        setSurfaceAspect(surface)
     }
 
     private func updateAndroidViewport(_ viewport: AndroidDevice.Viewport?) {
@@ -455,9 +527,17 @@ final class SimTile: NSView {
         nextFrame = 0
     }
 
-    func pausePreviews(now: TimeInterval) {
-        androidPreview?.hide(now: now)
-        wiredPreview?.hide(now: now)
+    func pausePreviews(now: TimeInterval, immediately: Bool = false) {
+        androidPreview?.hide(now: now, immediately: immediately)
+        wiredPreview?.hide(now: now, immediately: immediately)
+        if simulatorVisible {
+            simulatorVisible = false
+            lastPushedFrame = 0
+            if device != nil && !foldable {
+                let reader = simulatorFramebuffer
+                frames.async { reader.suspend() }
+            }
+        }
     }
 
     private func updateWiredPreview(_ phone: WiredIPhone, now: TimeInterval) {
@@ -474,12 +554,13 @@ final class SimTile: NSView {
         guard now >= nextFrame, !framePending else { return }
         nextFrame = now + 1
         framePending = true
+        let generation = displayGeneration
         frames.async { [weak self] in
             let result = Result { try phone.capture() }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.framePending = false
-                guard self.issueEditor == nil, self.lastWiredVideoFrame <= now else { return }
+                guard self.issueEditor == nil, self.displayGeneration == generation, self.lastWiredVideoFrame <= now else { return }
                 switch result {
                 case let .success(image):
                     self.wiredStatus.isHidden = true
@@ -497,13 +578,26 @@ final class SimTile: NSView {
         }
     }
 
-    private func applyScreenContents(_ contents: AnyObject) {
+    private func applyScreenContents(_ contents: AnyObject, turns: Int = 0, refresh: Bool = false) {
         guard issueEditor == nil else { return }
         displayView.toolTip = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        displayView.layer?.contents = contents
+        displayedFrameTurns = turns
+        if turns != 0 {
+            if displayView.layer?.contents != nil { displayView.layer?.contents = nil }
+            setContents(contents, on: rotatedScreen, refresh: refresh)
+        } else {
+            if rotatedScreen.contents != nil { rotatedScreen.contents = nil }
+            if let layer = displayView.layer { setContents(contents, on: layer, refresh: refresh) }
+        }
         CATransaction.commit()
+    }
+
+    private func setContents(_ contents: AnyObject, on layer: CALayer, refresh: Bool) {
+        // CoreSimulator updates a shared surface in place. Mark the layer dirty even when the surface identity stays the same.
+        if refresh && layer.contents as AnyObject? === contents { SGRefreshFramebufferLayer(layer) }
+        else { layer.contents = contents }
     }
 
     func setSurfaceAspect(_ s: AnyObject) {
@@ -521,11 +615,12 @@ final class SimTile: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
+        if allowsReordering, hit === dragGrip || hit === indexLabel || hit === deviceTitle { return self }
         return hit === displayView ? self : hit
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override var acceptsFirstResponder: Bool { wiredIPhone == nil }
+    override var acceptsFirstResponder: Bool { wiredIPhone == nil && !isPreviewHidden }
 
     override func keyDown(with event: NSEvent) {
         guard wiredIPhone == nil, !isAnnotatingIssue else { super.keyDown(with: event); return }
@@ -719,6 +814,12 @@ final class SimTile: NSView {
 
     override func layout() {
         super.layout()
+        if isPreviewHidden {
+            let width = min(shortcuts.preferredWidth, max(1, bounds.width - 10))
+            let y = isMini ? (bounds.height - DeviceShortcuts.height) / 2 : 6
+            shortcuts.frame = NSRect(x: (bounds.width - width) / 2, y: y, width: width, height: DeviceShortcuts.height)
+            return
+        }
         let ratio = surfH > 0 ? (rotateScreen ? surfH / surfW : surfW / surfH) : 0.46
         let available = bounds.insetBy(dx: isMini ? 0 : 12, dy: 0)
         let topSpace: CGFloat = isMini ? 4 : 37
@@ -738,6 +839,14 @@ final class SimTile: NSView {
                              width: width + 2 * edge, height: height + 2 * edge)
         displayView.frame = bezel.bounds.insetBy(dx: edge, dy: edge)
         displayView.layer?.cornerRadius = bezel.screenRadius(inset: edge)
+        if device != nil {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            rotatedScreen.position = CGPoint(x: displayView.bounds.midX, y: displayView.bounds.midY)
+            rotatedScreen.bounds = CGRect(origin: .zero, size: rotateScreen ? CGSize(width: height, height: width) : CGSize(width: width, height: height))
+            rotatedScreen.setAffineTransform(CGAffineTransform(rotationAngle: -CGFloat(previewTurns) * .pi / 2))
+            CATransaction.commit()
+        }
         updateIssuePin()
         shortcuts.placeAgentActions()
         layoutIssueEditor()
@@ -756,7 +865,39 @@ final class SimTile: NSView {
 
     override func resetCursorRects() {
         super.resetCursorRects()
-        if isAnnotatingIssue { addCursorRect(convert(displayView.bounds, from: displayView), cursor: .crosshair) }
+        if allowsReordering && !header.isHidden { addCursorRect(reorderArea, cursor: .openHand) }
+        if isAnnotatingIssue && !isPreviewHidden { addCursorRect(convert(displayView.bounds, from: displayView), cursor: .crosshair) }
+    }
+
+    private var reorderArea: NSRect {
+        convert(dragGrip.bounds, from: dragGrip).union(convert(deviceTitle.bounds, from: deviceTitle))
+    }
+
+    private func startCardDrag(with event: NSEvent) {
+        let pasteboard = NSPasteboardItem()
+        pasteboard.setString(inventoryKey, forType: DeviceGridView.cardType)
+        let item = NSDraggingItem(pasteboardWriter: pasteboard)
+        let size = NSSize(width: 188, height: 30)
+        let appearance = effectiveAppearance
+        let name = deviceName
+        let image = NSImage(size: size, flipped: false) { bounds in
+            appearance.performAsCurrentDrawingAppearance {
+                NSColor.controlBackgroundColor.setFill()
+                NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+                let style = NSMutableParagraphStyle()
+                style.lineBreakMode = .byTruncatingTail
+                (name as NSString).draw(in: bounds.insetBy(dx: 10, dy: 6), withAttributes: [
+                    .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                    .foregroundColor: NSColor.labelColor, .paragraphStyle: style
+                ])
+            }
+            return true
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        item.setDraggingFrame(NSRect(x: point.x - 12, y: point.y - size.height / 2,
+                                    width: size.width, height: size.height), contents: image)
+        let session = beginDraggingSession(with: [item], event: event, source: self)
+        session.animatesToStartingPositionsOnCancelOrFail = false
     }
 
     private func endIssueAnnotation() {
@@ -790,14 +931,14 @@ final class SimTile: NSView {
 
     private func openIssueEditor(at location: CGPoint) {
         guard issueEditor == nil else { return }
-        guard let contents = displayView.layer?.contents else {
+        guard let contents = displayedScreenContents else {
             presentError(DeviceTools.failure("请等设备画面加载后再标注。"))
             return
         }
         let type = CFGetTypeID(contents as CFTypeRef)
         let frame: CGImage?
         if type == IOSurfaceGetTypeID() {
-            let source = CIImage(ioSurface: contents as! IOSurface)
+            let source = CIImage(ioSurface: contents as! IOSurface).oriented(forExifOrientation: [1, 6, 3, 8][displayedFrameTurns])
             frame = ciCtx.createCGImage(source, from: source.extent, format: .BGRA8,
                                         colorSpace: CGColorSpaceCreateDeviceRGB(), deferred: false)
         } else if type == CGImage.typeID {
@@ -851,6 +992,12 @@ final class SimTile: NSView {
     }
 
     override func mouseDown(with e: NSEvent) {
+        let pointInTile = convert(e.locationInWindow, from: nil)
+        if allowsReordering && !header.isHidden && reorderArea.contains(pointInTile) {
+            dragOrigin = pointInTile
+            return
+        }
+        guard !isPreviewHidden else { return }
         let location = displayView.convert(e.locationInWindow, from: nil)
         guard displayView.bounds.contains(location) else { return }
         if isAnnotatingIssue {
@@ -884,6 +1031,13 @@ final class SimTile: NSView {
     }
 
     override func mouseDragged(with e: NSEvent) {
+        if let dragOrigin {
+            let point = convert(e.locationInWindow, from: nil)
+            guard allowsReordering, hypot(point.x - dragOrigin.x, point.y - dragOrigin.y) >= 4 else { return }
+            self.dragOrigin = nil
+            startCardDrag(with: e)
+            return
+        }
         guard press != nil, let point = fraction(e) else { return }
         lastLocation = point
         if directContact { digitizer?.move(to: point) }
@@ -894,6 +1048,7 @@ final class SimTile: NSView {
     }
 
     override func mouseUp(with e: NSEvent) {
+        dragOrigin = nil
         defer { press = nil; showContact(nil); releaseGestureLeaseWhenIdle() }
         guard let press else { return }
         let end = fraction(e) ?? lastLocation
@@ -957,6 +1112,7 @@ final class SimTile: NSView {
         if directContact { digitizer?.end(at: lastLocation) }
         directContact = false
         press = nil
+        dragOrigin = nil
         if androidContact, let androidTouch {
             androidContact = false
             pendingAndroidTouches += 1
@@ -985,6 +1141,7 @@ final class SimTile: NSView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if let window {
+            pausePreviews(now: ProcessInfo.processInfo.systemUptime, immediately: true)
             NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
             cancelContact()
             shortcuts.hideAgentActions()
@@ -999,10 +1156,26 @@ final class SimTile: NSView {
 
 }
 
+extension SimTile: NSDraggingSource {
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : []
+    }
+}
+
 // MARK: - Device workspace
 
 final class Workspace: NSView {
-    private let document = FlippedView()
+    private final class DisplayTarget: NSObject {
+        weak var workspace: Workspace?
+        @objc func refresh(_ link: CADisplayLink) { workspace?.refreshPreviews(interval: link.targetTimestamp - link.timestamp) }
+    }
+
+    private static let orderPreference = "workspace.deviceOrder"
+    private static let hiddenPreference = "workspace.hiddenDevicePreviews"
+    private let preferences: UserDefaults
+    private var deviceOrder: [String]
+    private var hiddenPreviews: Set<String>
+    private let document = DeviceGridView(frame: .zero)
     private let scroll = NSScrollView()
     private let chooser = NSPopUpButton()
     private let density = NSSegmentedControl(labels: ["紧凑", "标准", "宽松"], trackingMode: .selectOne, target: nil, action: nil)
@@ -1033,7 +1206,8 @@ final class Workspace: NSView {
     private var lastInventory: [(String, String, Bool)]?
     private var inventoryRequest = 0
     private var selected: String?
-    private var refreshTimer: Timer?
+    private var displayLink: CADisplayLink?
+    private let displayTarget = DisplayTarget()
     private var toolbar: NSStackView!
     private lazy var agentPanel = AgentPanel()
     private let launch = NSPopUpButton(frame: .zero, pullsDown: true)
@@ -1051,7 +1225,14 @@ final class Workspace: NSView {
         }
     }
 
-    override init(frame: NSRect) {
+    override convenience init(frame: NSRect) {
+        self.init(frame: frame, preferences: .standard)
+    }
+
+    init(frame: NSRect, preferences: UserDefaults) {
+        self.preferences = preferences
+        deviceOrder = preferences.stringArray(forKey: Self.orderPreference) ?? []
+        hiddenPreviews = Set(preferences.stringArray(forKey: Self.hiddenPreference) ?? [])
         super.init(frame: frame)
         wantsLayer = true
         refreshWorkspaceColor()
@@ -1089,30 +1270,65 @@ final class Workspace: NSView {
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.documentView = document
+        document.moveCard = { [weak self] source, target, after in self?.moveDevice(source, relativeTo: target, after: after) ?? false }
         addSubview(scroll)
         empty.alignment = .center
         empty.textColor = .secondaryLabelColor
         document.addSubview(empty)
         refreshDevices()
-        let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            let visible = self.scroll.documentVisibleRect
-            let online = self.window?.occlusionState.contains(.visible) == true
-            let now = ProcessInfo.processInfo.systemUptime
-            for tile in self.tiles {
-                if online && !tile.isHidden && tile.frame.intersects(visible) { tile.tick() }
-                else { tile.pausePreviews(now: now) }
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        refreshTimer = timer
+        displayTarget.workspace = self
         inventoryTimer = Timer.scheduledTimer(withTimeInterval: 6, repeats: true) { [weak self] _ in
             guard let self, !self.inventoryPending, self.window?.occlusionState.contains(.visible) == true else { return }
             self.refreshDevices()
         }
     }
     required init?(coder: NSCoder) { fatalError() }
-    deinit { refreshTimer?.invalidate(); inventoryTimer?.invalidate() }
+    deinit { displayLink?.invalidate(); inventoryTimer?.invalidate() }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let window {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        }
+        displayLink?.invalidate()
+        displayLink = nil
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        let link = window.displayLink(target: displayTarget, selector: #selector(DisplayTarget.refresh(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+        NotificationCenter.default.addObserver(self, selector: #selector(updatePreviewVisibility),
+            name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        updatePreviewVisibility()
+    }
+
+    @objc private func updatePreviewVisibility() {
+        let visible = window?.occlusionState.contains(.visible) == true
+        displayLink?.isPaused = !visible
+        if !visible {
+            let now = ProcessInfo.processInfo.systemUptime
+            for tile in tiles { tile.pausePreviews(now: now, immediately: true) }
+        }
+    }
+
+    private func refreshPreviews(interval: TimeInterval) {
+        guard let window else { return }
+        let visible = scroll.documentVisibleRect
+        let pointer = document.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        let now = ProcessInfo.processInfo.systemUptime
+        for tile in tiles where !tile.isPreviewHidden {
+            if !tile.isHidden && tile.frame.intersects(visible) {
+                let primary = selected != nil || tiles.count == 1 || (window.isKeyWindow && visible.contains(pointer) && tile.frame.contains(pointer))
+                tile.tick(preferFullRate: primary, displayInterval: interval)
+            } else {
+                tile.pausePreviews(now: now)
+            }
+        }
+    }
 
     @objc private func openAgentPanel() { agentPanel.show(from: window) }
     @objc private func openIssueInbox() { IssueInbox.shared.show() }
@@ -1187,7 +1403,13 @@ final class Workspace: NSView {
         }
         if let lastInventory, snapshot.elementsEqual(lastInventory, by: ==) { return }
         lastInventory = snapshot
-        tiles = sorted.enumerated().compactMap { index, record in
+        let ranks = Dictionary(deviceOrder.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
+        let ordered = sorted.enumerated().sorted { first, second in
+            let firstKey = inventoryKey(first.element, first.element["udid"] as? String ?? "")
+            let secondKey = inventoryKey(second.element, second.element["udid"] as? String ?? "")
+            return (ranks[firstKey] ?? deviceOrder.count + first.offset) < (ranks[secondKey] ?? deviceOrder.count + second.offset)
+        }.map(\.element)
+        tiles = ordered.enumerated().compactMap { index, record in
             guard let id = record["udid"] as? String else { return nil }
             let name = record["name"] as? String ?? id
             let key = inventoryKey(record, id)
@@ -1200,6 +1422,14 @@ final class Workspace: NSView {
                                android: record["android"] as? AndroidDevice, wiredIPhone: wired,
                                foldable: record["foldable"] as? Bool ?? false)
             tile.isMini = savedWorkspace != nil && selected == key
+            tile.setPreviewHidden(hiddenPreviews.contains(key))
+            tile.onPreviewVisibilityChange = { [weak self, weak tile] hidden in
+                guard let self else { return }
+                if hidden { self.hiddenPreviews.insert(key) } else { self.hiddenPreviews.remove(key) }
+                self.preferences.set(self.hiddenPreviews.sorted(), forKey: Self.hiddenPreference)
+                if let tile, tile.isMini { self.fitMini(tile) }
+                self.needsLayout = true
+            }
             tile.onDisplayResize = { [weak self, weak tile] in
                 guard let self, let tile else { return }
                 self.needsLayout = true
@@ -1212,6 +1442,13 @@ final class Workspace: NSView {
             return tile
         }
         for tile in old.values where !tiles.contains(where: { $0 === tile }) { tile.removeFromSuperview() }
+        rebuildChooser()
+        summary.stringValue = "\(tiles.count) 台在线"
+        if savedWorkspace != nil && !tiles.contains(where: { $0.inventoryKey == selected }) { exitMini() }
+        focus(tiles.contains(where: { $0.inventoryKey == selected }) ? selected : nil)
+    }
+
+    private func rebuildChooser() {
         chooser.removeAllItems()
         chooser.addItem(withTitle: "全部设备")
         for tile in tiles {
@@ -1219,9 +1456,29 @@ final class Workspace: NSView {
             entry.representedObject = tile.inventoryKey
             chooser.menu?.addItem(entry)
         }
-        summary.stringValue = "\(tiles.count) 台在线"
-        if savedWorkspace != nil && !tiles.contains(where: { $0.inventoryKey == selected }) { exitMini() }
-        focus(tiles.contains(where: { $0.inventoryKey == selected }) ? selected : nil)
+    }
+
+    private func moveDevice(_ source: String, relativeTo target: String, after: Bool) -> Bool {
+        guard selected == nil, source != target,
+              let from = tiles.firstIndex(where: { $0.inventoryKey == source }),
+              let destination = tiles.firstIndex(where: { $0.inventoryKey == target }) else { return false }
+        let insertion = destination + (after ? 1 : 0) - (from < destination ? 1 : 0)
+        guard from != insertion else { return true }
+        var known = Set(deviceOrder)
+        deviceOrder += tiles.map(\.inventoryKey).filter { known.insert($0).inserted }
+        deviceOrder.removeAll { $0 == source }
+        if let sibling = deviceOrder.firstIndex(of: target) {
+            deviceOrder.insert(source, at: sibling + (after ? 1 : 0))
+        }
+        preferences.set(deviceOrder, forKey: Self.orderPreference)
+        let tile = tiles.remove(at: from)
+        tiles.insert(tile, at: insertion)
+        for (index, tile) in tiles.enumerated() { tile.indexLabel.stringValue = String(index + 1) }
+        rebuildChooser()
+        chooser.selectItem(at: 0)
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        return true
     }
 
     @objc private func selectDevice() { focus(chooser.selectedItem?.representedObject as? String) }
@@ -1247,8 +1504,15 @@ final class Workspace: NSView {
 
     private func fitMini(_ tile: SimTile) {
         guard let window else { return }
+        if tile.isPreviewHidden {
+            window.minSize = NSSize(width: 150, height: 110)
+            let compact = NSRect(x: 0, y: 0, width: 230, height: 28 + SimTile.collapsedHeight)
+            positionMini(window, size: window.frameRect(forContentRect: compact).size)
+            return
+        }
         guard let aspect = tile.attachedAspect else {
             let size = tile.rotateScreen ? NSSize(width: 418, height: 265) : NSSize(width: 230, height: 510)
+            window.minSize = NSSize(width: 185, height: 250)
             positionMini(window, size: NSSize(width: size.width, height: size.height + DeviceShortcuts.reservedHeight))
             return
         }
@@ -1284,7 +1548,10 @@ final class Workspace: NSView {
         selected = id
         chooser.selectItem(at: id.flatMap { target in tiles.firstIndex(where: { $0.inventoryKey == target }).map { $0 + 1 } } ?? 0)
         density.isEnabled = id == nil
-        for tile in tiles { tile.isHidden = id != nil && tile.inventoryKey != id }
+        for tile in tiles {
+            tile.isHidden = id != nil && tile.inventoryKey != id
+            tile.allowsReordering = id == nil && tiles.count > 1
+        }
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
         needsLayout = true
@@ -1315,19 +1582,22 @@ final class Workspace: NSView {
         let preferred = preferredWidths[max(0, density.selectedSegment)]
         let capacity = max(1, Int((width + gap) / (preferred + gap)))
         let columns = selected == nil ? max(1, min(visible.count, capacity)) : 1
+        document.usesColumns = columns > 1
         let columnWidth = selected == nil ? min(preferred, width) : width
         let gridWidth = CGFloat(columns) * columnWidth + CGFloat(columns - 1) * gap
         let leading = floor((viewport.width - gridWidth) / 2)
         var rowY = gap
         for rowStart in stride(from: 0, to: visible.count, by: columns) {
             let row = visible[rowStart..<min(rowStart + columns, visible.count)]
-            let height = selected == nil ? ceil(row.map { tile in
+            let height = ceil(row.map { tile in
+                if tile.isPreviewHidden { return SimTile.collapsedHeight }
+                if selected != nil { return max(180, viewport.height - 2 * gap) }
                 if let aspect = tile.attachedAspect { return max(150, (columnWidth - 26) / aspect + 55 + DeviceShortcuts.reservedHeight) }
                 return max(280, (columnWidth - 32) / 0.46 + 55 + DeviceShortcuts.reservedHeight)
-            }.max() ?? 280) : max(180, viewport.height - 2 * gap)
+            }.max() ?? 280)
             for (column, tile) in row.enumerated() {
                 let frame = NSRect(x: leading + CGFloat(column) * (columnWidth + gap), y: rowY,
-                                   width: columnWidth, height: height)
+                                   width: columnWidth, height: tile.isPreviewHidden ? SimTile.collapsedHeight : height)
                 if frame != tile.frame { tile.frame = frame; tile.needsLayout = true }
             }
             rowY += height + gap

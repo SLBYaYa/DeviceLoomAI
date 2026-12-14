@@ -4,7 +4,9 @@
 
 USB 真机首次连接时，iPhone、iPad 需要解锁并信任 Mac，在 Xcode 中完成配对。工作台优先通过 Apple Core Media I/O 和 AVFoundation 接收 USB 实时画面，只显示最新一帧。卡片隐藏后会暂停视频。视频暂不可用时，工作台使用 Xcode 的设备截图继续预览。手动保存 PNG 仍通过 Xcode 截图，需要目标设备支持该命令。iOS 真机触控使用已有的 MCP 与 Appium 桥。Android 需要开启 USB 调试并授权 ADB，连接后可在工作台操作。 [Apple 信任电脑说明](https://support.apple.com/en-us/109054) · [Apple Core Media I/O](https://developer.apple.com/documentation/coremediaio/kcmiohardwarepropertyallowscreencapturedevices?language=objc) · [Android USB 调试](https://developer.android.com/studio/run/device#connect)
 
-模拟器和 Android 设备正下方有快捷按钮。左侧提供回到主屏幕、截图和录屏，iOS 模拟器在主屏幕与截图按钮之间还有「热刷新」闪电按钮。右侧单独放置旋转按钮。USB iPhone、iPad 卡片下方提供截图按钮。网格、单设备放大和置顶小窗都显示设备可用的快捷按钮。录屏期间按钮变红，再点一次即可结束。iOS 模拟器的旋转依赖当前 Xcode 支持设备方向命令，应用按自身规则响应方向变化。
+模拟器和 Android 设备正下方有快捷按钮。左侧从主屏幕开始，接着是录屏和截图。iOS 模拟器在主屏幕与录屏之间还有「热刷新」闪电按钮。右侧提供旋转和眼睛按钮。USB iPhone、iPad 卡片下方提供截图和眼睛按钮。录屏期间按钮变红，再点一次即可结束。iOS 模拟器的旋转依赖当前 Xcode 支持设备方向命令，应用按自身规则响应方向变化。
+
+在「全部设备」网格中，按住卡片标题或左边的拖拽图标，把卡片拖到目标位置。蓝线标出放手后的位置，设备顺序会保存在本机。点击眼睛按钮会收起该设备的屏幕并暂停预览采集，设备保持运行。再次点击「显示屏幕」即可恢复预览。每台设备的显示状态都会保存在本机。
 
 在卡片右上角点击「…」或右键设备画面打开完整操作菜单。窗口变窄时可以选择单台设备或缩为置顶小窗。
 
@@ -69,7 +71,9 @@ python3 agent/fold_device.py --device "$DEVICE_UDID" --orientation landscape-lef
 
 ```sh
 xcrun swiftc -D SIMGRID_TESTING -parse-as-library -import-objc-header src/TouchChannel.h \
-  src/*.swift tests/FoldSmoke.swift build/Shim.o build/TouchChannel.o -o build/fold-smoke
+  src/*.swift tests/FoldSmoke.swift build/Shim.o build/TouchChannel.o build/AndroidVideo.o \
+  -framework Cocoa -framework IOSurface -framework VideoToolbox -framework CoreMedia -framework CoreVideo \
+  -o build/fold-smoke
 python3 tests/fold_fixture.py "$DEVICE_UDID" build/fold-smoke
 ```
 
@@ -77,6 +81,8 @@ python3 tests/fold_fixture.py "$DEVICE_UDID" build/fold-smoke
 ## 外观和 Android 预览
 
 工具栏的外观菜单支持「跟随系统 / 浅色 / 深色」。悬浮小窗右键菜单、原生 Agent 和网页运行台也可设置同一偏好。设备实时画面继续使用设备自身的主题。
+
+iOS 单屏模拟器在新帧就绪时直接更新共享画面。单设备视图和正在操作的卡片优先刷新，网格里其余卡片最多约 30 帧/秒。工作台会合并来不及显示的帧，优先显示最新画面。旋转由 GPU 合成。多屏设备继续按当前面板读取画面。
 
 Android 预览优先使用屏幕的连续 H.264 视频流。解码后只保留最新帧。设备卡片滚出视口、隐藏或窗口被遮挡会停止该卡片的视频流。交互期间视频帧暂时停滞时会主动请求 PNG，视频恢复后继续显示实时画面。本机 Android 模拟器在屏幕坐标与默认方向吻合时，通过本地控制台持续接收按下、移动和松开。旋转屏幕、连接 Android 真机或控制台不可用时，根据设备能力使用 ADB 的持续触摸或点按、滑动命令。
 
