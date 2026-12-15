@@ -8,11 +8,14 @@ final class DeviceRecording {
     private let temporary: URL
     private let handle: FileHandle
     private var stopping = false
+    private var stopCompletions: [() -> Void] = []
 
     static func isRecording(_ id: String) -> Bool { active[id] != nil }
 
-    static func stop(_ id: String) {
-        guard let session = active[id], !session.stopping else { return }
+    static func stop(_ id: String, after completion: (() -> Void)? = nil) {
+        guard let session = active[id] else { completion?(); return }
+        if let completion { session.stopCompletions.append(completion) }
+        guard !session.stopping else { return }
         session.stopping = true
         if session.process.isRunning { session.process.interrupt() }
     }
@@ -42,6 +45,8 @@ final class DeviceRecording {
                 let result = Result { try self.finish(destination, status: process.terminationStatus) }
                 Self.active.removeValue(forKey: id)
                 completed(result)
+                self.stopCompletions.forEach { $0() }
+                self.stopCompletions.removeAll()
                 if Self.active.isEmpty {
                     Self.finishQuit?()
                     Self.finishQuit = nil

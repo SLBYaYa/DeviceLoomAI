@@ -12,7 +12,7 @@ struct DeviceCanvasLayout {
     let height: CGFloat
     let usesHeightLimit: Bool
 
-    static func arrange(in viewport: CGSize, aspects: [CGFloat?], zoom: CGFloat?) -> Self {
+    static func arrange(in viewport: CGSize, aspects: [CGFloat], zoom: CGFloat?) -> Self {
         let available = max(1, viewport.width - 2 * gap)
         let minimum = min(available, minimumWidth)
         let maximum = min(available, maximumWidth)
@@ -22,7 +22,6 @@ struct DeviceCanvasLayout {
         func rowHeights(_ width: CGFloat, columns: Int) -> [CGFloat] {
             stride(from: 0, to: aspects.count, by: columns).map { index in
                 aspects[index..<min(index + columns, aspects.count)].map { aspect in
-                    guard let aspect else { return SimTile.collapsedHeight }
                     return ceil(max(112, (width - 28) / max(0.33, aspect) + 49 + DeviceShortcuts.reservedHeight))
                 }.max() ?? 0
             }
@@ -71,9 +70,8 @@ struct DeviceCanvasLayout {
             let gridWidth = CGFloat(count) * width + CGFloat(count - 1) * gap
             let leading = floor((viewport.width - gridWidth) / 2)
             for column in 0..<count {
-                let collapsed = aspects[row * columns + column] == nil
                 frames.append(CGRect(x: leading + CGFloat(column) * (width + gap), y: y, width: width,
-                                     height: collapsed ? SimTile.collapsedHeight : height))
+                                     height: height))
             }
             y += height + gap
         }

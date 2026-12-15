@@ -24,6 +24,9 @@ def tool_path(name):
         for root in roots:
             if root:
                 paths.append(str(Path(root) / "platform-tools"))
+        if override := os.environ.get("SIM_USE_ADB"):
+            if binary := shutil.which(override, path=os.pathsep.join(paths)):
+                return binary
     return shutil.which(name, path=os.pathsep.join(paths))
 
 

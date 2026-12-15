@@ -12,6 +12,22 @@ struct AndroidDevice {
 
     private static let preservedSettings = "--skip=animations,bluetooth,bglimit,sync,location,setup"
 
+    func shutdown() throws {
+        guard supportsResourceTuning else { throw DeviceTools.failure("关机操作仅适用于 Android 模拟器。") }
+        let project = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        let python = project.appendingPathComponent("build/capture-venv/bin/python")
+        let script = project.appendingPathComponent("agent/capture_service.py")
+        if FileManager.default.isExecutableFile(atPath: python.path), FileManager.default.fileExists(atPath: script.path) {
+            _ = try DeviceTools.run(python.path, [script.path, "--shutdown-android", serial])
+        } else {
+            let output = try DeviceTools.run("adb", ["-s", serial, "emu", "kill"])
+            let response = String(decoding: output, as: UTF8.self)
+            if response.split(whereSeparator: \.isNewline).contains(where: { $0.hasPrefix("KO:") }) {
+                throw DeviceTools.failure(response)
+            }
+        }
+    }
+
     func resources(_ action: ResourceAction) throws -> Data {
         guard supportsResourceTuning else { throw DeviceTools.failure("avdslim 仅支持 Android 模拟器。") }
         try Self.requireAVDSlim(writes: action != .measure)

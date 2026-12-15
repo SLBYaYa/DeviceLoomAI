@@ -3,7 +3,7 @@ import SQLite3
 import UniformTypeIdentifiers
 import WebKit
 
-final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
+final class NetworkCapture: NSView, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
     private final class Assets: NSObject, WKURLSchemeHandler {
         static let scheme = "deviceloom-capture"
         static let host = "panel"
@@ -58,6 +58,8 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
     private var installedSimulatorCertificates: [String: Data] = [:]
     private var networkProfiles: [String: String] = [:]
     private var decryptDomains = UserDefaults.standard.string(forKey: "networkCapture.decryptDomains") ?? ""
+    private var automaticHTTPS = UserDefaults.standard.object(forKey: "networkCapture.automaticHTTPS") as? Bool ?? true
+    private var androidHTTPSDevices = UserDefaults.standard.dictionary(forKey: "networkCapture.androidHTTPS") as? [String: String] ?? [:]
     var onClose: (() -> Void)?
     var onActivity: ((Bool) -> Void)?
 
@@ -70,6 +72,7 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
         browser = WKWebView(frame: .zero, configuration: config)
         super.init(frame: frame)
         bridge.owner = self
+        browser.navigationDelegate = self
         browser.autoresizingMask = [.width, .height]
         browser.frame = bounds
         addSubview(browser)
@@ -80,7 +83,34 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        applyWorkspaceAppearance()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        applyWorkspaceAppearance()
+    }
+
+    private func applyWorkspaceAppearance() {
         browser.appearance = effectiveAppearance
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            browser.underPageBackgroundColor = .underPageBackgroundColor
+            let colors: [String: NSColor] = [
+                "--surface": .underPageBackgroundColor, "--subtle": .controlBackgroundColor,
+                "--line": .separatorColor, "--ink": .labelColor, "--muted": .secondaryLabelColor
+            ]
+            let values = colors.compactMapValues { color -> String? in
+                guard let rgb = color.usingColorSpace(.sRGB) else { return nil }
+                let components = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent]
+                return "#" + components.map { String(format: "%02x", Int((min(1, max(0, $0)) * 255).rounded())) }.joined()
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject: values),
+                  let style = String(data: data, encoding: .utf8) else { return }
+            browser.evaluateJavaScript("""
+                for (const [name, value] of Object.entries(\(style))) {
+                    document.documentElement?.style.setProperty(name, value);
+                }
+                """)
+        }
     }
 
     func setPanelVisible(_ visible: Bool) {
@@ -103,6 +133,10 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
         task.executableURL = python
         task.arguments = [service.path, "--parent", String(ProcessInfo.processInfo.processIdentifier),
                           "--decrypt", decryptDomains]
+        if automaticHTTPS { task.arguments?.append("--auto-debug-https") }
+        if let selection = try? JSONSerialization.data(withJSONObject: androidHTTPSDevices) {
+            task.arguments?.append(contentsOf: ["--android-debug-https", String(decoding: selection, as: UTF8.self)])
+        }
         if resume { task.arguments?.append("--resume") }
         let log = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         guard FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600]),
@@ -172,6 +206,45 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
         }
     }
 
+    private func setAutomaticHTTPS(_ enabled: Bool, androidDevices: [String: String]) throws {
+        if let process, process.isRunning, !stopping {
+            let request: [String: Any] = ["pid": process.processIdentifier, "enabled": enabled, "androidDevices": androidDevices]
+            let update = try JSONSerialization.data(withJSONObject: request)
+            try update.write(to: root.appendingPathComponent("auto-https-settings.json"), options: .atomic)
+        }
+        automaticHTTPS = enabled
+        androidHTTPSDevices = androidDevices
+        UserDefaults.standard.set(enabled, forKey: "networkCapture.automaticHTTPS")
+        UserDefaults.standard.set(androidDevices, forKey: "networkCapture.androidHTTPS")
+    }
+
+    private func androidCaptureRoute(_ request: [String: Any]) -> (id: String, serial: String, avd: String)? {
+        guard let id = request["device"] as? String,
+              id.range(of: #"^android:emulator-[0-9]{1,8}$"#, options: .regularExpression) != nil else { return nil }
+        return Self.read(root.appendingPathComponent("requests.sqlite")) { db in
+            guard let row = Self.rows(db, """
+                SELECT value FROM capture_state, json_each(capture_state.data, '$.devices')
+                WHERE json_extract(value, '$.udid') = ? AND json_extract(value, '$.state') = 'active'
+                """, argument: id).first, let avd = Self.object(row)?["avdName"] as? String, !avd.isEmpty else { return nil }
+            return (id, String(id.dropFirst("android:".count)), avd)
+        } ?? nil
+    }
+
+    private func prepareAndroidCertificate(_ serial: String, avd: String, reply: @escaping (Any?, String?) -> Void) {
+        work.async {
+            do {
+                let result = try DeviceTools.run("adb", ["-s", serial, "emu", "avd", "name"])
+                let current = String(decoding: result, as: UTF8.self).split(whereSeparator: \.isNewline).first
+                guard let current, current == avd else { throw DeviceTools.failure("Android 模拟器已更换，请重新选择。") }
+                let certificate = self.root.appendingPathComponent("ca/mitmproxy-ca-cert.pem")
+                guard FileManager.default.fileExists(atPath: certificate.path) else { throw DeviceTools.failure("启动抓包后会生成调试证书。") }
+                _ = try DeviceTools.run("adb", ["-s", serial, "push", certificate.path, "/sdcard/Download/DeviceLoomAI-Capture.crt"])
+                _ = try DeviceTools.run("adb", ["-s", serial, "shell", "am", "start", "-a", "android.settings.SECURITY_SETTINGS"])
+                DispatchQueue.main.async { reply(true, nil) }
+            } catch { DispatchQueue.main.async { reply(nil, error.localizedDescription) } }
+        }
+    }
+
     // Runs on the capture work queue. Trust applies to this simulator only.
     private func installSimulatorCertificate(_ device: String, force: Bool) throws {
         let certificate = root.appendingPathComponent("ca/mitmproxy-ca-cert.pem")
@@ -228,23 +301,23 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
             let showResponse = CommandLine.arguments.contains("--resume-network-capture")
             let database = root.appendingPathComponent("requests.sqlite")
             let configuredDomains = decryptDomains
+            let automaticHTTPS = automaticHTTPS
             work.async {
                 let update = Self.read(database) { db -> [String: Any] in
                     let raw = Self.rows(db, "SELECT data FROM capture_state WHERE id = 1").first ?? "{}"
-                    let sequence = Self.rows(db, "SELECT CAST(COALESCE(max(seq), 0) AS TEXT) FROM requests").first ?? "0"
-                    let token = [raw, sequence, String(running), String(isStopping), serviceError, configuredDomains].joined(separator: "|")
+                    let sequence = Self.rows(db, "SELECT latest_seq || '/' || cleared_before FROM capture_log WHERE id = 1").first
+                        ?? Self.rows(db, "SELECT CAST(COALESCE(max(seq), 0) AS TEXT) FROM requests").first ?? "0"
+                    let token = [raw, sequence, String(running), String(isStopping), serviceError, configuredDomains,
+                                 String(automaticHTTPS)].joined(separator: "|")
                     if token == version { return ["version": token] }
                     let state = Self.object(raw) ?? [:]
-                    let pinned = Self.rows(db, """
-                        SELECT meta FROM requests WHERE id IN (SELECT request_id FROM request_marks WHERE pinned=1)
-                        AND seq NOT IN (SELECT seq FROM requests ORDER BY seq DESC LIMIT 250) ORDER BY seq DESC
-                        """)
-                    let items = (Self.rows(db, "SELECT meta FROM requests ORDER BY seq DESC LIMIT 250") + pinned).compactMap(Self.object)
+                    let items = Self.rows(db, "SELECT meta FROM requests ORDER BY seq DESC").compactMap(Self.object)
                     return ["version": token, "state": state, "items": items, "running": running,
                             "stopping": isStopping, "error": serviceError, "configuredDomains": configuredDomains,
-                            "showResponse": showResponse]
+                            "automaticHTTPS": automaticHTTPS, "showResponse": showResponse]
                 } ?? ["state": [:], "items": [], "running": running, "stopping": isStopping,
-                      "error": serviceError, "configuredDomains": configuredDomains, "showResponse": showResponse]
+                      "error": serviceError, "configuredDomains": configuredDomains, "automaticHTTPS": automaticHTTPS,
+                      "showResponse": showResponse]
                 DispatchQueue.main.async { replyHandler(update, nil) }
             }
         case "detail":
@@ -308,6 +381,30 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
                 try setDomains(domains, device: request["device"] as? String)
                 replyHandler(true, nil)
             } catch { replyHandler(nil, error.localizedDescription) }
+        case "automaticHTTPS":
+            guard let enabled = request["enabled"] as? Bool else {
+                replyHandler(nil, "自动解密设置无效"); return
+            }
+            do {
+                try setAutomaticHTTPS(enabled, androidDevices: androidHTTPSDevices)
+                replyHandler(true, nil)
+            } catch { replyHandler(nil, error.localizedDescription) }
+        case "prepareAndroidCertificate", "androidAutomaticHTTPS":
+            guard process?.isRunning == true, !stopping, let route = androidCaptureRoute(request) else {
+                replyHandler(nil, "请选择已接入抓包的 Android 模拟器。"); return
+            }
+            if action == "prepareAndroidCertificate" {
+                prepareAndroidCertificate(route.serial, avd: route.avd, reply: replyHandler)
+            } else if let enabled = request["enabled"] as? Bool {
+                var devices = androidHTTPSDevices
+                devices[route.id] = enabled ? route.avd : nil
+                do {
+                    try setAutomaticHTTPS(automaticHTTPS, androidDevices: devices)
+                    replyHandler(true, nil)
+                } catch { replyHandler(nil, error.localizedDescription) }
+            } else {
+                replyHandler(nil, "Android 解密设置无效。")
+            }
         case "showAuthorization":
             let url = URL(string: "x-apple.systempreferences:com.apple.ExtensionsPreferences?extensionPointIdentifier=com.apple.system_extension.network_extension.extension-point")!
             if NSWorkspace.shared.open(url) { replyHandler(true, nil) }
@@ -349,6 +446,17 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
             var exportRequest = request
             exportRequest["command"] = request["session"] == nil ? "exportHAR" : "archiveHAR"
             export(exportRequest, reply: replyHandler)
+        case "clearRequests":
+            guard let window else { replyHandler(nil, "抓包窗口已关闭。"); return }
+            let alert = NSAlert()
+            alert.messageText = "清空未固定的抓包记录？"
+            alert.informativeText = "会清空所有设备的未固定记录。已固定的请求与已保存的会话会保留。"
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "清空记录")
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard response == .alertSecondButtonReturn, let self else { replyHandler(NSNull(), nil); return }
+                self.runWorkspace(["command": "clearRequests"], reply: replyHandler)
+            }
         case "importHAR":
             importHAR(replyHandler)
         case "workspace":

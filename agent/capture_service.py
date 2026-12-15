@@ -20,13 +20,15 @@ from mitmproxy import certs, http, options
 from mitmproxy.proxy.mode_servers import ServerInstance
 from mitmproxy.tools.dump import DumpMaster
 
-from capture_rules import ACTION_DIRECTORY, RULE_FILE, public_rule
+from capture_rules import ACTION_DIRECTORY, RULE_FILE, public_rule, write_json
+from capture_tls import DebugHTTPSDiscovery
 from device_backend import android_devices, simulators, tool_path
 from devices import canonical_device, target_id
 from network_capture import BODY_LIMIT, ROOT, body, clean_headers, clean_url, encoded, put_requests, put_state, websocket_payload, writer
 
 CAPTURE_DEVICE = ContextVar("capture_device", default=None)
 PROXY_SETTING = "http_proxy"
+ANDROID_SHUTDOWNS = "android-shutdowns"
 NETWORK_PROFILES = {"mobile": (.12, 768_000, 256_000), "slow": (.35, 256_000, 96_000), "latency": (.7, 0, 0)}
 
 
@@ -65,13 +67,42 @@ def empty_body():
     return {"bytes": None, "format": "omitted", "text": ""}
 
 
+HTTP_FAILURES = (
+    ("timeout", "连接超时", ("timeout", "timed out")),
+    ("dns", "域名解析失败", ("name resolution", "getaddrinfo", "name or service not known", "nodename nor servname", "no such host")),
+    ("tls", "TLS 握手失败", ("certificate", "ssl", "tls")),
+    ("client_closed", "客户端中断", ("closed by client", "client disconnected", "client closed", "killed by client", "cancel")),
+    ("refused", "上游拒绝连接", ("connection refused",)),
+    ("closed", "连接中断", ("closed", "reset", "broken pipe", "eof", "killed")),
+    ("protocol", "HTTP 协议错误", ("protocol", "invalid http", "malformed")),
+)
+
+
+def http_failure(message):
+    message = message.lower()
+    for code, label, matches in HTTP_FAILURES:
+        if any(part in message for part in matches):
+            return code, label
+    return "network", "网络失败"
+
+
+def android_tls_devices(values):
+    if not isinstance(values, dict):
+        return {}
+    return {key: name for key, name in list(values.items())[:64]
+            if re.fullmatch(r"android:emulator-[0-9]{1,8}", key) and isinstance(name, str) and 1 <= len(name) <= 120}
+
+
 class Recorder:
-    def __init__(self, ports, allowed, decrypt):
+    def __init__(self, ports, allowed, decrypt, automatic_https):
         self.ports = ports
         self.allowed = allowed
         self.decrypt = decrypt
         self.device_decrypt = {}
         self.untrusted_ios = set()
+        self.automatic_https = automatic_https
+        self.automatic_connections = {}
+        self.certificate_passthrough = set()
         self.network_profiles = {}
         self.debug_rules = []
         self.breakpoints = {}
@@ -83,7 +114,16 @@ class Recorder:
         return CAPTURE_DEVICE.get() or (self.ports.get(conn.sockname[1]) if conn.sockname else None)
 
     def decrypts(self, device, host):
-        return device not in self.untrusted_ios and (matches(host, self.decrypt) or matches(host, self.device_decrypt.get(device, ())))
+        return (device not in self.untrusted_ios and (device, host.lower().rstrip(".")) not in self.certificate_passthrough
+                and (matches(host, self.decrypt) or matches(host, self.device_decrypt.get(device, ()))))
+
+    def discovers_https(self, device, host):
+        key = device["udid"]
+        host = host.lower().rstrip(".")
+        android = self.automatic_https.android_devices.get(key) == device.get("avdName")
+        return ((device["platform"] == "ios" or (android and device.get("avdName"))) and key not in self.untrusted_ios
+                and (key, host) not in self.certificate_passthrough
+                and self.automatic_https.eligible(key, host, self.decrypt, self.device_decrypt.get(key, ())))
 
     def set_decryption(self, domains, device, proxy, retry_host=None):
         targets = [(conn, key, host) for conn, (key, events) in self.connections.items() for host, kind in events
@@ -94,6 +134,8 @@ class Recorder:
             self.device_decrypt[device] = domains
         else:
             self.device_decrypt.pop(device, None)
+        self.certificate_passthrough = {(key, host) for key, host in self.certificate_passthrough
+                                        if (device is not None and key != device) or (retry_host and host != retry_host)}
         # A TLS tunnel cannot be changed in place. Only reconnect tracked tunnels that have just become eligible.
         for conn, key, host in targets:
             if self.decrypts(key, host) and (handler := proxy.connections.get(conn)):
@@ -128,23 +170,42 @@ class Recorder:
 
     def client_disconnected(self, client):
         self.connections.pop(client.id, None)
+        self.automatic_connections.pop(client.id, None)
 
     def http_connect(self, flow: http.HTTPFlow):
         host = flow.request.host
         device = self.device(flow.client_conn)
-        if device and not self.decrypts(device["udid"], host):
+        if device and not self.decrypts(device["udid"], host) and not self.discovers_https(device, host):
             self.connection(flow.client_conn, host)
 
     def tls_clienthello(self, data):
         client = data.context.client
         device = self.device(client)
-        host = data.client_hello.sni or (data.context.server.address or ("", 0))[0]
-        if not device or not host or not self.decrypts(device["udid"], host) or (self.allowed and not matches(host, self.allowed)):
-            data.ignore_connection = True
-            self.connection(client, host)
+        destination = (data.context.server.address or ("", 0))[0].lower().rstrip(".")
+        sni = data.client_hello.sni
+        host = sni.lower().rstrip(".") if sni else destination
+        if device and host and (not self.allowed or matches(host, self.allowed)):
+            if self.decrypts(device["udid"], host):
+                return
+            if sni and (host == destination or CAPTURE_DEVICE.get()) and self.discovers_https(device, host):
+                self.automatic_connections[client.id] = (device["udid"], host)
+                return
+        data.ignore_connection = True
+        self.connection(client, host)
+
+    def automatic_tls_failed(self, client):
+        attempt = self.automatic_connections.pop(client.id, None)
+        if not attempt:
+            return False
+        device, host = attempt
+        self.automatic_https.update(device, host, passthrough=True)
+        self.connection(client, host, "tls_error", "自动解密握手失败，后续连接将透传", "auto_tls_passthrough")
+        return True
 
     def tls_failed_client(self, data):
         client = data.context.client
+        if self.automatic_tls_failed(client):
+            return
         device = self.device(client)
         host = client.sni or (data.context.server.address or ("", 0))[0]
         if device and host and self.decrypts(device["udid"], host):
@@ -152,9 +213,13 @@ class Recorder:
             rejected_certificate = "certificate" in error or "unknown ca" in error
             description = "客户端未接受调试证书" if rejected_certificate else "客户端 TLS 握手失败"
             self.connection(client, host, "tls_error", description, "client_certificate" if rejected_certificate else None)
+            if rejected_certificate:
+                self.certificate_passthrough.add((device["udid"], host.lower().rstrip(".")))
 
     def tls_failed_server(self, data):
         client = data.context.client
+        if self.automatic_tls_failed(client):
+            return
         device = self.device(client)
         host = client.sni or (data.context.server.address or ("", 0))[0]
         if device and host and self.decrypts(device["udid"], host):
@@ -329,14 +394,20 @@ class Recorder:
         device = self.device(flow.client_conn)
         if not device or req.method == "CONNECT" or (self.allowed and not matches(req.pretty_host, self.allowed)):
             return
+        attempt = self.automatic_connections.get(flow.client_conn.id)
+        if attempt and (attempt != (device["udid"], req.pretty_host.lower().rstrip(".")) or req.scheme != "https"):
+            return
         try:
             url, query = clean_url(req.pretty_url)
             stopped = (res.timestamp_end if res and not flow.metadata.get("captureResponseDelay") else None) or time.time()
+            error = getattr(flow, "error", None)
+            failed = bool(error) or res is None
+            diagnostic, status_text = http_failure(error.msg if error else "") if failed else (None, res.reason)
             capture = {"id": flow.id, "device": device["udid"], "deviceName": device["name"],
                        "host": req.pretty_host.lower(), "method": req.method, "path": urlsplit(url).path,
-                       "url": url, "status": res.status_code if res else 0, "statusText": res.reason if res else "连接失败",
+                       "url": url, "status": res.status_code if res else 0, "statusText": status_text, "diagnostic": diagnostic,
                        "durationMs": elapsed(req.timestamp_start, stopped), "startedAt": req.timestamp_start,
-                       "kind": "http" if res else "error", "websocket": flow.websocket is not None,
+                       "kind": "error" if failed else "http", "websocket": flow.websocket is not None,
                        "eventStream": bool(flow.metadata.get("captureSSE")), "mocked": flow.metadata.get("captureRule") == "mock"}
             detail = {"httpVersion": req.http_version, "responseVersion": res.http_version if res else "",
                       "query": query, "requestHeaders": clean_headers(req.headers), "requestBody": body(req),
@@ -348,6 +419,8 @@ class Recorder:
                                   "awaitResponseMs": elapsed(req.timestamp_end, res.timestamp_start if res else stopped),
                                   "receiveResponseMs": elapsed(res.timestamp_start, res.timestamp_end) if res else 0}}
             self.enqueue(capture, detail)
+            if attempt and not failed and self.discovers_https(device, attempt[1]):
+                self.automatic_https.update(*attempt)
         except (ValueError, RecursionError, UnicodeError):
             # A malformed URL or body must not change the proxied response.
             pass
@@ -358,6 +431,7 @@ class AndroidRoutes:
         self.path = root / "android-routes.json"
         self.entries = json.loads(self.path.read_text()) if self.path.exists() else {}
         self.adb = tool_path("adb")
+        self.lock = asyncio.Lock()
 
     def save(self):
         draft = self.path.with_suffix(".tmp")
@@ -368,6 +442,24 @@ class AndroidRoutes:
         if not self.adb:
             raise ValueError("ADB 未安装")
         return (await run(self.adb, "-s", serial, *args)).decode().strip()
+
+    async def identify(self, device):
+        try:
+            reply = await self.command(target_id(device["udid"]), "emu", "avd", "name")
+            name = reply.splitlines()[0]
+            if name != "OK" and not name.startswith("KO:"):
+                device.update(name=name, avdName=name)
+        except (OSError, ValueError, TimeoutError, IndexError):
+            pass
+
+    async def verify(self, serial, port):
+        current = await self.command(serial, "shell", "settings", "get", "global", PROXY_SETTING)
+        if current != f"127.0.0.1:{port}":
+            raise ValueError("Android 系统代理已被更改")
+        spec = f"tcp:{port}"
+        reverse = await self.command(serial, "reverse", "--list")
+        if not any(line.split()[-2:] == [spec, spec] for line in reverse.splitlines()):
+            await self.command(serial, "reverse", "--no-rebind", spec, spec)
 
     async def add(self, serial, port):
         if serial in self.entries:
@@ -413,6 +505,75 @@ class AndroidRoutes:
     async def restore_all(self):
         for serial in list(self.entries):
             await self.restore(serial)
+
+    async def shutdown(self, serial):
+        if not isinstance(serial, str) or not re.fullmatch(r"emulator-[0-9]+", serial):
+            raise ValueError("关机操作仅适用于 Android 模拟器。")
+        if not self.adb:
+            raise ValueError("ADB 未安装")
+        devices = (await run(self.adb, "devices")).decode().splitlines()[1:]
+        if not any(line.split()[:1] == [serial] for line in devices):
+            return
+        if serial in self.entries and not await self.restore(serial):
+            raise ValueError("未能恢复该模拟器的抓包代理，请停止抓包后重试。")
+        reply = await self.command(serial, "emu", "kill")
+        if any(line.startswith("KO:") for line in reply.splitlines()):
+            raise ValueError(reply)
+
+
+async def process_android_shutdowns(root, android, state, db, ports):
+    for path in (root / ANDROID_SHUTDOWNS).glob("*.request"):
+        try:
+            payload = json.loads(path.read_text())
+            if payload["expiresAt"] < time.time():
+                raise TimeoutError("关闭请求已过期，请重试。")
+            serial = payload["serial"]
+            async with android.lock:
+                await android.shutdown(serial)
+                for route in state["devices"]:
+                    if route["udid"] == "android:" + serial:
+                        route["state"] = "stopped"
+                        ports.pop(route.get("port"), None)
+            put_state(db, state)
+            result = {"ok": True}
+        except (OSError, ValueError, TypeError, KeyError, TimeoutError) as exc:
+            result = {"error": str(exc)}
+        with suppress(OSError):
+            write_json(path.with_suffix(".result"), result)
+            path.unlink(missing_ok=True)
+
+
+async def shutdown_android(root, serial):
+    # Separate processes share the route journal. Only the lock holder may restore the route.
+    request = root / ANDROID_SHUTDOWNS / (str(uuid4()) + ".request")
+    reply = request.with_suffix(".result")
+    deadline = time.monotonic() + 36
+    submitted = False
+    try:
+        with (root / ".capture.lock").open("a+b") as lock:
+            while time.monotonic() < deadline:
+                if reply.is_file():
+                    result = json.loads(reply.read_text())
+                    if not result.get("ok"):
+                        raise ValueError(result.get("error", "关闭 Android 模拟器失败。"))
+                    return
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    if not submitted:
+                        write_json(request, {"serial": serial, "expiresAt": time.time() + deadline - time.monotonic()})
+                        submitted = True
+                else:
+                    if reply.exists():
+                        continue
+                    request.unlink(missing_ok=True)
+                    await AndroidRoutes(root).shutdown(serial)
+                    return
+                await asyncio.sleep(.12)
+            raise TimeoutError("关闭 Android 模拟器超时，请刷新设备列表。")
+    finally:
+        for path in (request, reply):
+            path.unlink(missing_ok=True)
 
 
 async def simulator_processes(devices):
@@ -517,11 +678,33 @@ async def prepare_ios():
         print("iOS 分流组件已启动，可以重新开始抓包。")
 
 
-async def monitor_ios(redirector, routes, state, db):
+async def monitor_ios(root, redirector, recorder, chosen, state, db):
     requested = False
+    available = {device["udid"] for device in redirector.devices}
     while True:
+        changed = False
         try:
-            if redirector.redirector:
+            devices = [device for device in await simulators(run) if not chosen or device["udid"] in chosen]
+        except (OSError, ValueError, TimeoutError):
+            devices = redirector.devices
+        current = {device["udid"] for device in devices}
+        if current != available:
+            routes = {route["udid"]: route for route in state["devices"] if route["platform"] == "ios"}
+            for device in devices:
+                key = device["udid"]
+                if key not in routes:
+                    state["devices"].append(dict(device, state="connecting"))
+                if key not in available:
+                    recorder.untrusted_ios.add(key)
+            await prepare_configured_simulators(root, devices, recorder, state, recorder.decrypt)
+            redirector.devices = devices
+            available = current
+            changed = True
+        try:
+            if not available:
+                redirector.close()
+                status = "enabled"
+            elif redirector.redirector:
                 await redirector.update()
                 status = "enabled"
             else:
@@ -540,11 +723,12 @@ async def monitor_ios(redirector, routes, state, db):
         ready = {device["udid"] for device in redirector.pids.values()}
         waiting = {"enabled": "connecting", "approval": "approval",
                    "missing": "unavailable", "unavailable": "unavailable"}[status]
-        changed = False
-        for route in routes:
-            current = "active" if route["udid"] in ready else waiting
-            if route["state"] != current:
-                route["state"] = current
+        for route in state["devices"]:
+            if route["platform"] != "ios":
+                continue
+            route_state = ("active" if route["udid"] in ready else waiting) if route["udid"] in available else "stopped"
+            if route["state"] != route_state:
+                route["state"] = route_state
                 changed = True
         if changed:
             put_state(db, state)
@@ -559,6 +743,70 @@ def allocate(devices):
             listener.bind(("127.0.0.1", 0))
             ports[listener.getsockname()[1]] = device
         return ports
+
+
+def proxy_modes(ports):
+    return [f"regular@127.0.0.1:{port}" for port in ports]
+
+
+async def monitor_android(master, proxy, android, ports, chosen, state, db):
+    while True:
+        await asyncio.sleep(5)
+        try:
+            inventory = await android_devices(run)
+        except (OSError, ValueError, TimeoutError):
+            continue
+        devices = {d["udid"]: d for d in inventory if d["kind"] == "emulator" and (not chosen or d["udid"] in chosen)}
+        async with android.lock:
+            routes = {route["udid"]: route for route in state["devices"] if route["platform"] == "android"}
+            previous = encoded(list(routes.values()))
+            new_devices = []
+            for key, route in routes.items():
+                if key not in devices:
+                    route["state"] = "stopped"
+                    route.pop("message", None)
+                    ports.pop(route.get("port"), None)
+            for key, device in devices.items():
+                port = routes.get(key, {}).get("port")
+                if ports.get(port, {}).get("udid") != key:
+                    serial = target_id(key)
+                    if serial in android.entries and not await android.restore(serial):
+                        route = routes.get(key)
+                        if route:
+                            route.update(state="blocked", message="上次抓包的代理还在等待恢复")
+                        continue
+                    await android.identify(device)
+                    new_devices.append(device)
+            for port, device in allocate(new_devices).items():
+                key = device["udid"]
+                routes.setdefault(key, {}).update(device, port=port, state="connecting")
+                ports[port] = device
+            modes = proxy_modes(ports)
+            if modes != master.options.mode:
+                master.options.update(mode=modes)
+                await proxy.setup_servers()
+            for key in devices:
+                route = routes.get(key)
+                if not route or ports.get(route.get("port"), {}).get("udid") != key:
+                    continue
+                port = route["port"]
+                serial = target_id(key)
+                try:
+                    if not proxy.servers[f"regular@127.0.0.1:{port}"].is_running:
+                        ports.pop(port, None)
+                        raise ValueError("本机抓包代理未启动")
+                    if serial in android.entries:
+                        await android.verify(serial, port)
+                    else:
+                        await android.add(serial, port)
+                    route["state"] = "active"
+                    route.pop("message", None)
+                except (OSError, ValueError, TimeoutError) as exc:
+                    route.update(state="blocked", message=str(exc))
+            known = {device["udid"] for device in state["devices"]}
+            state["devices"].extend(route for key, route in routes.items() if key not in known)
+            if previous != encoded(list(routes.values())):
+                put_state(db, state)
 
 
 def saved_scopes(path, previous):
@@ -637,6 +885,46 @@ async def apply_decryption(config, updated, recorder, state, db, proxy, scopes_p
         return signature
     except (OSError, ValueError, TypeError, KeyError):
         return updated
+
+
+def apply_automatic_https(config, updated, recorder):
+    try:
+        signature = config.stat().st_mtime_ns
+        if signature == updated:
+            return updated
+        request = json.loads(config.read_text())
+        if request.get("pid") == os.getpid() and isinstance(request.get("enabled"), bool):
+            discovery = recorder.automatic_https
+            discovery.enabled = request["enabled"]
+            if "androidDevices" in request:
+                desired = android_tls_devices(request["androidDevices"])
+                reenrolled = {key for key, name in desired.items() if discovery.android_devices.get(key) != name}
+                recorder.certificate_passthrough = {(key, host) for key, host in recorder.certificate_passthrough
+                                                    if key not in reenrolled}
+                for device in reenrolled:
+                    if discovery.passthrough.pop(device, None):
+                        discovery.dirty = True
+                discovery.android_devices = desired
+        return signature
+    except (OSError, ValueError, TypeError, AttributeError):
+        return updated
+
+
+def publish_automatic_https(discovery, state):
+    android = discovery.android_devices
+    if (not discovery.dirty and discovery.enabled == state["automaticHTTPS"]["enabled"]
+            and android == state["automaticHTTPS"]["androidDevices"]):
+        return False
+    snapshot = {"enabled": discovery.enabled, "androidDevices": dict(android), **discovery.snapshot()}
+    if discovery.dirty:
+        try:
+            discovery.flush()
+        except OSError:
+            snapshot["error"] = "暂时无法保存自动解密记录。"
+    if snapshot == state["automaticHTTPS"]:
+        return False
+    state["automaticHTTPS"] = snapshot
+    return True
 
 
 def apply_https_actions(directory, recorder, state, db, proxy, scopes_path):
@@ -731,14 +1019,19 @@ async def serve(args, root):
     previous = db.execute("SELECT data FROM capture_state WHERE id = 1").fetchone()
     scopes_path = root / "tls-scopes.json"
     scopes = saved_scopes(scopes_path, previous)
+    discovery = DebugHTTPSDiscovery(root / "auto-tls-scopes.json", args.auto_debug_https,
+                                    android_tls_devices(json.loads(args.android_debug_https)))
     if not scopes_path.exists():
         save_scopes(scopes_path, scopes)
     if not args.resume:
         db.executescript("BEGIN IMMEDIATE; DELETE FROM websocket_messages; DELETE FROM request_marks; DELETE FROM requests; COMMIT;")
     state = {"active": False, "devices": [], "ca": str(root / "ca/mitmproxy-ca-cert.pem"), "session": str(uuid4()),
              "decryptDomains": sorted(decrypt), "deviceDecryptDomains": serialize_scopes(scopes), "decryptError": "",
-             "iosCertificate": {}, "networkProfiles": {}}
+             "iosCertificate": {}, "networkProfiles": {},
+             "automaticHTTPS": {"enabled": discovery.enabled, "androidDevices": dict(discovery.android_devices),
+                                **discovery.snapshot()}}
     config = root / "decrypt-settings.json"
+    auto_config = root / "auto-https-settings.json"
     network_config = root / "network-profile.json"
     https_actions = root / "https-actions"
     updated = None
@@ -756,16 +1049,16 @@ async def serve(args, root):
         raise ValueError("请先启动模拟器。")
     if not (root / "ca/mitmproxy-ca-cert.pem").is_file():
         certs.CertStore.from_store(root / "ca", "mitmproxy", 2048)
-    master = DumpMaster(options.Options(confdir=str(root / "ca"), mode=[f"regular@127.0.0.1:{port}" for port in ports]),
+    master = DumpMaster(options.Options(confdir=str(root / "ca"), mode=proxy_modes(ports)),
                         with_termlog=False, with_dumper=False)
     master.options.update(connection_strategy="lazy", stream_large_bodies=str(BODY_LIMIT), upstream_cert=False)
-    recorder = Recorder(ports, allowed, decrypt)
+    recorder = Recorder(ports, allowed, decrypt, discovery)
     recorder.device_decrypt = scopes
     recorder.untrusted_ios = {device["udid"] for device in ios}
     master.addons.add(recorder)
     redirector = SimulatorRedirector(master.addons.get("proxyserver"), ios)
     worker = asyncio.create_task(master.run())
-    ios_monitor = None
+    monitors = []
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -785,6 +1078,8 @@ async def serve(args, root):
         else:
             raise ValueError("代理启动超时")
         for port, device in ports.items():
+            if device["platform"] == "android":
+                await android.identify(device)
             route = dict(device, port=port, state="active")
             if device["platform"] == "android":
                 try:
@@ -796,11 +1091,15 @@ async def serve(args, root):
         state["devices"].extend(ios_routes)
         state["active"] = True
         put_state(db, state)
-        if ios_routes:
-            ios_monitor = asyncio.create_task(monitor_ios(redirector, ios_routes, state, db))
-        profile_updated = debug_updated = None
+        if not args.explicit_ios:
+            monitors.append(asyncio.create_task(monitor_ios(root, redirector, recorder, chosen, state, db)))
+        if android.adb and (not chosen or any(key.startswith("android:") for key in chosen)):
+            monitors.append(asyncio.create_task(monitor_android(master, proxy, android, ports, chosen, state, db)))
+        profile_updated = debug_updated = auto_updated = None
         while not stop.is_set() and not worker.done() and os.getppid() == args.parent:
+            await process_android_shutdowns(root, android, state, db, ports)
             updated = await apply_decryption(config, updated, recorder, state, db, proxy, scopes_path)
+            auto_updated = apply_automatic_https(auto_config, auto_updated, recorder)
             profile_updated = apply_network_profiles(network_config, profile_updated, recorder, state, db)
             debug_updated = sync_debug_rules(root, debug_updated, recorder, state, db)
             apply_https_actions(https_actions, recorder, state, db, proxy, scopes_path)
@@ -808,13 +1107,16 @@ async def serve(args, root):
                 put_requests(db, list(recorder.pending), list(recorder.pending_messages))
                 recorder.pending.clear()
                 recorder.pending_messages.clear()
+            if publish_automatic_https(discovery, state):
+                put_state(db, state)
             await asyncio.sleep(.18)
     finally:
         try:
-            if ios_monitor:
-                ios_monitor.cancel()
+            for monitor in monitors:
+                monitor.cancel()
+            for monitor in monitors:
                 with suppress(asyncio.CancelledError):
-                    await ios_monitor
+                    await monitor
             with suppress(RuntimeError, OSError):
                 redirector.close()
             await android.restore_all()
@@ -825,10 +1127,12 @@ async def serve(args, root):
             state["debugRules"] = []
             state["breakpoints"] = []
             state["unrestored"] = list(android.entries)
+            publish_automatic_https(discovery, state)
             put_state(db, state)
         finally:
             with suppress(OSError):
                 config.unlink(missing_ok=True)
+                auto_config.unlink(missing_ok=True)
                 network_config.unlink(missing_ok=True)
                 (root / RULE_FILE).unlink(missing_ok=True)
             for future, _ in recorder.breakpoints.values():
@@ -846,11 +1150,14 @@ def main():
     parser.add_argument("--parent", type=int, default=os.getppid())
     parser.add_argument("--include", default="")
     parser.add_argument("--decrypt", default="")
+    parser.add_argument("--auto-debug-https", action="store_true")
+    parser.add_argument("--android-debug-https", default="{}")
     parser.add_argument("--explicit-ios", action="store_true")
     parser.add_argument("--prepare-ios", action="store_true")
     parser.add_argument("--prepare-ca", action="store_true")
     parser.add_argument("--device", action="append", default=[])
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--shutdown-android", metavar="SERIAL")
     args = parser.parse_args()
     if args.prepare_ios:
         asyncio.run(prepare_ios())
@@ -858,6 +1165,12 @@ def main():
     os.umask(0o077)
     root = args.root.resolve()
     root.mkdir(parents=True, exist_ok=True)
+    if args.shutdown_android:
+        try:
+            asyncio.run(shutdown_android(root, args.shutdown_android))
+        except (OSError, ValueError, TimeoutError) as exc:
+            sys.exit(str(exc))
+        return
     with (root / ".capture.lock").open("a+b") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

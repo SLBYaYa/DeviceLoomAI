@@ -16,6 +16,7 @@
   <div class="actions">
     <button id="record">开始</button>
     <button id="export">导出 HAR</button>
+    <button id="clear-requests">清空</button>
     <button id="workspace" aria-label="会话与调试工具">工具</button>
     <button id="paused" hidden>断点</button>
     <button id="close" aria-label="关闭抓包面板">关闭</button>
@@ -23,13 +24,24 @@
 </header>
 <div id="alert" role="status" hidden></div>
 <div id="connection-status" hidden><span id="connection-note" role="status"></span><button id="authorization" hidden>打开系统授权</button></div>
+<details class="setup" id="device-coverage">
+  <summary>设备抓包状态</summary>
+  <div id="coverage-list"></div>
+</details>
 <details class="setup" id="tls-settings">
   <summary>HTTPS 解密</summary>
   <label for="domains">调试域名</label>
   <div class="setup-row"><input id="domains" placeholder="api.example.com, *.example.test"><button id="apply-tls">保存域名</button></div>
   <p id="tls-status" role="status">调试域名会保存，下次抓包自动启用。</p>
+  <label class="auto-https-option"><input id="auto-https" type="checkbox" checked>自动解密同环境的新域名</label>
+  <p id="auto-https-status" role="status">适用于已配置调试域名的模拟器。Android 需先完成证书设置。</p>
   <div class="setup-row"><select id="trust-device" aria-label="安装调试证书的 iOS 模拟器"></select><button id="trust-ios">安装到模拟器</button><button id="ca">查找证书</button></div>
   <p id="trust-status" role="status">开始抓包会自动为已配置域名的 iOS 模拟器准备证书。</p>
+  <div class="setup-row" id="android-https-controls" hidden>
+    <select id="android-https-device" aria-label="设置 HTTPS 的 Android 模拟器"></select>
+    <button id="android-certificate">打开证书设置</button><button id="android-enable-https">证书已安装，启用</button>
+  </div>
+  <p id="android-https-status" role="status" hidden></p>
 </details>
 <details class="setup" id="network-settings">
   <summary>弱网模拟 <span id="network-badge"></span></summary>
@@ -56,11 +68,11 @@
     </div>
     <select id="method" aria-label="筛选 HTTP 方法"><option value="">方法</option></select>
     <select id="status" aria-label="筛选 HTTP 状态">
-      <option value="">状态</option><option>2xx</option><option>3xx</option><option>4xx</option><option>5xx</option>
+      <option value="">状态</option><option>2xx</option><option>3xx</option><option>4xx</option><option>5xx</option><option value="no-http">无 HTTP 状态码</option>
     </select>
     <div class="list-actions"><button id="expand">展开全部</button><button id="latest">最新接口</button><button id="app-logs">应用日志</button></div>
   </div>
-  <div id="active-filters" hidden><button id="host-filter" hidden></button><span id="filter-count"></span><button id="reset-filters">清除筛选</button></div>
+  <div id="active-filters"><button id="host-filter" hidden></button><span id="filter-count"></span><button id="more-results" hidden>加载更早</button><button id="reset-filters" hidden>清除筛选</button></div>
   <div id="batch-bar" hidden><span id="batch-count" role="status"></span><button id="batch-export">导出选中</button><button id="batch-clear">取消多选</button></div>
 </section>
 <main class="inspection">

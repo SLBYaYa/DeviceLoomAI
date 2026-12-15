@@ -1,15 +1,15 @@
 :root {
   color-scheme: light dark;
-  --ink: #172536; --muted: #5c6a7d; --surface: #ffffff; --subtle: #f5f7fb;
-  --line: #dde4ed; --blue: #2456cd; --selected: #eaf0ff; --green: #126446;
+  --ink: #202020; --muted: #606060; --surface: #f6f6f6; --subtle: #ffffff;
+  --line: #d9d9d9; --blue: #2456cd; --selected: #eaf0ff; --green: #126446;
   --success: #e3f4eb; --red: #a62942; --failure: #fbeaf0; --activity: #d5e8ff;
   font: 13px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
   color: var(--ink); background: var(--surface);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --ink: #e7eefb; --muted: #a6b4c9; --surface: #192231; --subtle: #232f41;
-    --line: #364459; --blue: #a7bfff; --selected: #283d65; --green: #a2eed2;
+    --ink: #f0f0f0; --muted: #b5b5b5; --surface: #262626; --subtle: #2e2e2e;
+    --line: #444444; --blue: #a7bfff; --selected: #28384f; --green: #a2eed2;
     --success: #1e3d35; --red: #ffa9ba; --failure: #493044; --activity: #385781;
   }
 }
@@ -40,7 +40,13 @@ header p, .muted { color: var(--muted); font-size: 11px; }
 .setup-row input, .filters input { flex: 1; min-width: 0; }
 .setup-row { margin: 3px 0; }
 .setup-row select { min-width: 0; flex: 1; }
+.auto-https-option { display: flex; align-items: center; gap: 5px; width: fit-content; cursor: pointer; }
 .connection-help { margin: 6px 0; }
+#coverage-list { display: grid; gap: 3px; margin-top: 5px; }
+.coverage-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 8px; padding: 5px 0; }
+.coverage-row button { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.coverage-row p { grid-column: 1 / -1; }
+.failure-detail { color: var(--red); padding: 8px; margin-bottom: 8px; background: var(--failure); border-radius: 6px; }
 .list-toolbar { align-items: center; flex-wrap: wrap; margin: 7px 0; }
 .list-toolbar button, .list-toolbar select, #active-filters button, .detail-actions button, .payload-heading button { font-size: 11px; min-height: 26px; }
 .view-controls, .list-actions, .detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }

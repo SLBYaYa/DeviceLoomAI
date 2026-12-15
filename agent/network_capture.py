@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import zlib
 
@@ -192,6 +193,10 @@ def writer(root):
         CREATE TABLE IF NOT EXISTS request_marks (
             request_id TEXT PRIMARY KEY, pinned INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT ''
         );
+        CREATE TABLE IF NOT EXISTS capture_log (
+            id INTEGER PRIMARY KEY, cleared_before REAL NOT NULL, latest_seq INTEGER NOT NULL
+        );
+        INSERT OR IGNORE INTO capture_log SELECT 1, 0, COALESCE(MAX(seq), 0) FROM requests;
     """)
     return db
 
@@ -207,10 +212,16 @@ def put_state(db, state):
 def put_requests(db, rows, messages=()):
     with db:
         db.execute("BEGIN IMMEDIATE")
-        db.executemany("INSERT OR IGNORE INTO requests (id, device, host, meta, detail) VALUES (?,?,?,?,?)", rows)
         if rows:
-            removed = db.execute("""DELETE FROM requests WHERE seq <= (SELECT max(seq) FROM requests) - ?
-                                  AND id NOT IN (SELECT request_id FROM request_marks WHERE pinned = 1)""", (MAX_ROWS,)).rowcount
+            cleared, latest = db.execute("SELECT cleared_before, latest_seq FROM capture_log WHERE id = 1").fetchone()
+            kept = [row for row in rows if not cleared or json.loads(row[3]).get("startedAt", cleared) >= cleared]
+            db.executemany("INSERT OR IGNORE INTO requests (seq, id, device, host, meta, detail) VALUES (?,?,?,?,?,?)",
+                           ((seq, *row) for seq, row in enumerate(kept, latest + 1)))
+            if kept:
+                db.execute("UPDATE capture_log SET latest_seq = ? WHERE id = 1", (latest + len(kept),))
+            removed = db.execute("""DELETE FROM requests WHERE seq IN (
+                     SELECT seq FROM requests WHERE id NOT IN (SELECT request_id FROM request_marks WHERE pinned = 1)
+                     ORDER BY seq DESC LIMIT -1 OFFSET ?)""", (MAX_ROWS,)).rowcount
             if removed:
                 db.execute("DELETE FROM websocket_messages WHERE request_id NOT IN (SELECT id FROM requests)")
                 db.execute("DELETE FROM request_marks WHERE request_id NOT IN (SELECT id FROM requests)")
@@ -219,6 +230,16 @@ def put_requests(db, rows, messages=()):
                            [(data, request_id) for request_id, data in messages])
             db.execute("DELETE FROM websocket_messages WHERE seq <= (SELECT max(seq) FROM websocket_messages) - ?",
                        (MAX_WEBSOCKET_MESSAGES,))
+
+
+def clear_requests(db):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("UPDATE capture_log SET cleared_before = ? WHERE id = 1", (time.time(),))
+        removed = db.execute("DELETE FROM requests WHERE id NOT IN (SELECT request_id FROM request_marks WHERE pinned = 1)")
+        db.execute("DELETE FROM websocket_messages WHERE request_id NOT IN (SELECT id FROM requests)")
+        db.execute("DELETE FROM request_marks WHERE request_id NOT IN (SELECT id FROM requests)")
+        return removed.rowcount
 
 
 def list_requests(device, host=None, after=0, limit=50, root=None, include_connections=False):

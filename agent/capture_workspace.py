@@ -466,6 +466,14 @@ def dispatch(root, request):
         return mark_requests(root, request["ids"], pinned=request.get("pinned"), note=request.get("note"))
     if action == "sessions":
         return archives(root)
+    if action == "clearRequests":
+        if not (root / "requests.sqlite").is_file():
+            return {"removed": 0}
+        db = capture.writer(root)
+        try:
+            return {"removed": capture.clear_requests(db)}
+        finally:
+            db.close()
     if action == "saveSession":
         rows = selected_rows(root, request.get("ids"))
         marks = request_marks(root)

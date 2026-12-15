@@ -8,6 +8,7 @@ final class DeviceMenu: NSObject {
     private let name: String
     private let android: Bool
     private var captureItems: [NSMenuItem] = []
+    private var shuttingDown = false
 
     init(tile: SimTile) {
         self.tile = tile
@@ -77,6 +78,7 @@ final class DeviceMenu: NSObject {
             if tile?.android?.supportsResourceTuning == true {
                 group("内存与服务", [("查看 Android 内存", "androidMemory"),
                     ("精简后台服务…", "androidSlim"), ("恢复精简设置…", "androidRestore")], in: menu)
+                item("关机…", "shutdown", in: menu)
             }
         } else {
             group("传感器与方向", [("生物识别通过", "biometricSuccess"), ("生物识别失败", "biometricFail"),
@@ -150,13 +152,19 @@ final class DeviceMenu: NSObject {
         return values[picker.indexOfSelectedItem].1
     }
 
-    private func job<T>(write: Bool = false, _ body: @escaping () throws -> T, finished: @escaping (T) -> Void) {
+    private func job<T>(write: Bool = false, onFailure: (() -> Void)? = nil,
+                        _ body: @escaping () throws -> T, finished: @escaping (T) -> Void) {
         jobs.async {
             do {
                 let lease = write ? try DeviceTools.Lease(self.android ? "android:" + self.id : self.id.uppercased()) : nil
                 let value = try withExtendedLifetime(lease) { try body() }
                 DispatchQueue.main.async { finished(value) }
-            } catch { DispatchQueue.main.async { self.tile?.presentError(error) } }
+            } catch {
+                DispatchQueue.main.async {
+                    onFailure?()
+                    self.tile?.presentError(error)
+                }
+            }
         }
     }
 
@@ -389,9 +397,35 @@ final class DeviceMenu: NSObject {
             let action = key == "delete" ? "删除模拟器" : "抹掉设备内容"
             guard confirm(action, detail: "这将永久删除该模拟器的 App、数据和设置。") else { return }
             run("simslim", [key, id], report: action, write: true, refresh: true)
-        case "shutdown", "reboot":
+        case "shutdown":
+            shutdownSimulator()
+        case "reboot":
             if confirm(sender.title, detail: "这台模拟器上运行的 App 将停止。") { simctl([key], refresh: true) }
         default: break
+        }
+    }
+
+    private func shutdownSimulator() {
+        guard let tile, tile.canShutDown, !shuttingDown else { return }
+        let recording = DeviceRecording.isRecording(id)
+        let detail = recording ? "会先保存当前录屏，再关闭这台模拟器。" : "这台模拟器上运行的 App 将停止。"
+        guard confirm("关闭模拟器", detail: detail) else { return }
+        shuttingDown = true
+        tile.showShuttingDown(true)
+        let reset = { [weak self] in
+            self?.shuttingDown = false
+            self?.tile?.showShuttingDown(false)
+        }
+        let androidDevice = tile.android
+        DeviceRecording.stop(id) { [weak self] in
+            guard let self else { return }
+            self.job(write: true, onFailure: reset, {
+                if let androidDevice { try androidDevice.shutdown() }
+                else { _ = try DeviceTools.run("xcrun", ["simctl", "shutdown", self.id]) }
+            }) { _ in
+                reset()
+                self.tile?.onRefresh?()
+            }
         }
     }
 

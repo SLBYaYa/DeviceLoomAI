@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+import time
 from types import SimpleNamespace
 import unittest
 
@@ -89,5 +90,27 @@ class CaptureStoreTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     capture.list_websocket_messages("android:emulator-2", "ws", root=root)
                 self.assertEqual(db.execute("SELECT count(*) FROM websocket_messages").fetchone(), (2,))
+            finally:
+                db.close()
+
+    def test_clear_preserves_pins_and_ignores_pending_old_requests(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            db = capture.writer(root)
+            device = "android:emulator-1"
+
+            def row(key, started):
+                return key, device, "api.test", json.dumps({"id": key, "startedAt": started}), "{}"
+
+            try:
+                started = time.time()
+                capture.put_requests(db, [row("pin", started), row("remove", started)], [("remove", "{}")])
+                db.execute("INSERT INTO request_marks (request_id, pinned) VALUES ('pin', 1)")
+                last_sequence = capture.list_requests(device, limit=1, root=root)[0]["sequence"]
+                self.assertEqual(capture.clear_requests(db), 1)
+                capture.put_requests(db, [row("pending", started - 1), row("new", time.time())])
+                self.assertEqual([item["id"] for item in capture.list_requests(device, root=root)], ["new", "pin"])
+                self.assertEqual([item["id"] for item in capture.list_requests(device, root=root, after=last_sequence)], ["new"])
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM websocket_messages").fetchone()[0], 0)
             finally:
                 db.close()

@@ -69,11 +69,18 @@ import AppKit
             return view.subviews.lazy.compactMap { button(identifier, in: $0) }.first
         }
         guard let eye = button("devicePreviewVisibility", in: tile) else { throw DeviceTools.failure("Missing preview toggle") }
+        workspace.layoutSubtreeIfNeeded()
+        tile.layoutSubtreeIfNeeded()
+        let originalFrame = tile.frame
+        let originalBezel = tile.bezel.frame
+        let originalEye = tile.convert(eye.bounds, from: eye)
         eye.performClick(nil)
         workspace.layoutSubtreeIfNeeded()
-        guard tile.isPreviewHidden, tile.bezel.isHidden, tile.displayView.layer?.contents == nil,
-              eye.toolTip == "显示屏幕", tile.frame.height == SimTile.collapsedHeight else {
-            throw DeviceTools.failure("Hidden previews must collapse while retaining the show action")
+        guard tile.isPreviewHidden, !tile.bezel.isHidden, tile.displayView.layer?.contents == nil,
+              eye.title.isEmpty, eye.imagePosition == .imageOnly, eye.toolTip == "恢复画面",
+              tile.frame == originalFrame, tile.bezel.frame == originalBezel,
+              tile.convert(eye.bounds, from: eye) == originalEye else {
+            throw DeviceTools.failure("Pausing must black out the screen and leave the card and eye button in place. Frames \([originalFrame, originalBezel, originalEye]) became \([tile.frame, tile.bezel.frame, tile.convert(eye.bounds, from: eye)]). Paused \(tile.isPreviewHidden), bezel hidden \(tile.bezel.isHidden), eye title '\(eye.title)', image position \(eye.imagePosition.rawValue), tooltip \(eye.toolTip ?? "")")
         }
         let beforeTick = try Data(contentsOf: directory.appendingPathComponent("calls"))
         tile.tick()

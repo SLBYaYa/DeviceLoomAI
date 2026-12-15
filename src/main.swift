@@ -11,10 +11,10 @@ import ObjectiveC
 // MARK: - Tile (card with phone bezel + live IOSurface)
 
 final class SimTile: NSView {
-    static let collapsedHeight: CGFloat = 77
     let displayView = NSView(frame: .zero)
     let bezel = BezelView()
     private let rotatedScreen = CALayer()
+    private let previewBlackout = CALayer()
     private let contact = CALayer()
     private let resources = NSPopUpButton(frame: .zero, pullsDown: true)
     var device: AnyObject?
@@ -77,6 +77,9 @@ final class SimTile: NSView {
         guard surfH > 0, surfW > 0 else { return rotateScreen ? 1 / 0.46 : 0.46 }
         return rotateScreen ? surfH / surfW : surfW / surfH
     }
+    private(set) var cardAspect: CGFloat = 0.46
+    private var hasFixedCardAspect = false
+    var canShutDown: Bool { wiredIPhone == nil && (android?.supportsResourceTuning ?? true) }
     var onFocus: (() -> Void)?
     var onMini: (() -> Void)?
     var onRefresh: (() -> Void)?
@@ -252,6 +255,11 @@ final class SimTile: NSView {
         issuePin.backgroundColor = IssueAnnotation.markerColor.cgColor
         issuePin.isHidden = true
         displayView.layer?.addSublayer(issuePin)
+        previewBlackout.name = "previewBlackout"
+        previewBlackout.backgroundColor = NSColor.black.cgColor
+        previewBlackout.zPosition = 1
+        previewBlackout.isHidden = true
+        displayView.layer?.addSublayer(previewBlackout)
 
         digitizer?.prepare()
         if device != nil && !foldable {
@@ -264,6 +272,7 @@ final class SimTile: NSView {
     @objc private func openMini() { onMini?() }
     @objc private func focusDevice() { onFocus?() }
     func invokeDeviceShortcut(_ key: String) { deviceMenu.invokeShortcut(key) }
+    func showShuttingDown(_ pending: Bool) { shortcuts.showShuttingDown(pending) }
 
     @discardableResult
     func pressSimulatorHome(count: UInt = 1, recordAsRecents: Bool = false, replacesHome: Bool = false) -> Bool {
@@ -299,11 +308,15 @@ final class SimTile: NSView {
     func setPreviewHidden(_ hidden: Bool) {
         guard isPreviewHidden != hidden else { return }
         isPreviewHidden = hidden
-        bezel.isHidden = hidden
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        previewBlackout.isHidden = !hidden
+        CATransaction.commit()
         issueEditor?.isHidden = hidden
         shortcuts.showPreviewHidden(hidden)
         refreshDisplay()
         if hidden {
+            hasFixedCardAspect = true
             cancelContact()
             if window?.firstResponder === self { window?.makeFirstResponder(nil) }
             let now = ProcessInfo.processInfo.systemUptime
@@ -378,11 +391,9 @@ final class SimTile: NSView {
 
     func showDeviceOrientation(turns: Int) {
         guard turns != manualTurns else { return }
-        let oldShape = rotateScreen
         cancelContact()
         manualTurns = turns
         refreshDisplay()
-        if oldShape != rotateScreen { onDisplayResize?() }
     }
 
     func showPanel(_ panel: Panel) {
@@ -396,11 +407,9 @@ final class SimTile: NSView {
         digitizer?.displayUUID = uuid.uppercased()
         digitizer?.prepare()
         panelSize = size
-        let oldShape = rotateScreen
         panelTurns = turns
         manualTurns = 0
         refreshDisplay()
-        if oldShape != rotateScreen { onDisplayResize?() }
     }
 
     private func updateFoldablePanel(_ now: TimeInterval) {
@@ -641,7 +650,11 @@ final class SimTile: NSView {
         guard w > 0, h > 0, CGFloat(w) != surfW || CGFloat(h) != surfH else { return }
         if android != nil { cancelContact() }
         surfW = CGFloat(w); surfH = CGFloat(h)
-        if android != nil || wiredIPhone != nil { onDisplayResize?() }
+        if !hasFixedCardAspect {
+            hasFixedCardAspect = true
+            cardAspect = min(surfW, surfH) / max(surfW, surfH)
+            onDisplayResize?()
+        }
         needsLayout = true
     }
 
@@ -861,39 +874,33 @@ final class SimTile: NSView {
 
     override func layout() {
         super.layout()
-        if isPreviewHidden {
-            let width = min(shortcuts.preferredWidth, max(1, bounds.width - 10))
-            let y = isMini ? (bounds.height - DeviceShortcuts.height) / 2 : 6
-            shortcuts.frame = NSRect(x: (bounds.width - width) / 2, y: y, width: width, height: DeviceShortcuts.height)
-            return
-        }
+        let dockWidth = min(shortcuts.preferredWidth, max(1, bounds.width - 10))
+        let bottomSpace: CGFloat = isMini ? 4 : 9
+        shortcuts.frame = NSRect(x: (bounds.width - dockWidth) / 2, y: bottomSpace,
+                                 width: dockWidth, height: DeviceShortcuts.height)
         let ratio = previewAspect
         let available = bounds.insetBy(dx: isMini ? 0 : 12, dy: 0)
         let topSpace: CGFloat = isMini ? 4 : 37
-        let bottomSpace: CGFloat = isMini ? 4 : 9
         let deviceHeight = max(1, bounds.height - topSpace - bottomSpace - DeviceShortcuts.reservedHeight)
         let fittedHeight = min(deviceHeight, max(1, available.width) / ratio)
         let edge = bezel.inset(for: fittedHeight * min(1, ratio))
         let height = max(1, min(deviceHeight - 2 * edge, max(1, available.width - 2 * edge) / ratio))
         let width = height * ratio
         let verticalSpace = max(0, deviceHeight - height - 2 * edge)
-        let shortcutY = bottomSpace + verticalSpace / 2
-        let dockWidth = min(shortcuts.preferredWidth, max(1, bounds.width - 10))
-        shortcuts.frame = NSRect(x: (bounds.width - dockWidth) / 2, y: shortcutY,
-                                 width: dockWidth, height: DeviceShortcuts.height)
         bezel.frame = NSRect(x: (bounds.width - width - 2 * edge) / 2,
-                             y: shortcutY + DeviceShortcuts.reservedHeight,
+                             y: bottomSpace + DeviceShortcuts.reservedHeight + verticalSpace / 2,
                              width: width + 2 * edge, height: height + 2 * edge)
         displayView.frame = bezel.bounds.insetBy(dx: edge, dy: edge)
         displayView.layer?.cornerRadius = bezel.screenRadius(inset: edge)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        previewBlackout.frame = displayView.bounds
         if device != nil {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
             rotatedScreen.position = CGPoint(x: displayView.bounds.midX, y: displayView.bounds.midY)
             rotatedScreen.bounds = CGRect(origin: .zero, size: rotateScreen ? CGSize(width: height, height: width) : CGSize(width: width, height: height))
             rotatedScreen.setAffineTransform(CGAffineTransform(rotationAngle: -CGFloat(previewTurns) * .pi / 2))
-            CATransaction.commit()
         }
+        CATransaction.commit()
         updateIssuePin()
         shortcuts.placeAgentActions()
         layoutIssueEditor()
@@ -1572,12 +1579,10 @@ final class Workspace: NSView {
                                foldable: record["foldable"] as? Bool ?? false)
             tile.isMini = savedWorkspace != nil && selected == key
             tile.setPreviewHidden(hiddenPreviews.contains(key))
-            tile.onPreviewVisibilityChange = { [weak self, weak tile] hidden in
+            tile.onPreviewVisibilityChange = { [weak self] hidden in
                 guard let self else { return }
                 if hidden { self.hiddenPreviews.insert(key) } else { self.hiddenPreviews.remove(key) }
                 self.preferences.set(self.hiddenPreviews.sorted(), forKey: Self.hiddenPreference)
-                if let tile, tile.isMini { self.fitMini(tile) }
-                self.needsLayout = true
             }
             tile.onDisplayResize = { [weak self, weak tile] in
                 guard let self, let tile else { return }
@@ -1678,12 +1683,6 @@ final class Workspace: NSView {
 
     private func fitMini(_ tile: SimTile) {
         guard let window else { return }
-        if tile.isPreviewHidden {
-            window.minSize = NSSize(width: 150, height: 110)
-            let compact = NSRect(x: 0, y: 0, width: 230, height: 28 + SimTile.collapsedHeight)
-            positionMini(window, size: window.frameRect(forContentRect: compact).size)
-            return
-        }
         guard let aspect = tile.attachedAspect else {
             let size = tile.rotateScreen ? NSSize(width: 418, height: 265) : NSSize(width: 230, height: 510)
             window.minSize = NSSize(width: 185, height: 250)
@@ -1768,7 +1767,7 @@ final class Workspace: NSView {
         let gap = DeviceCanvasLayout.gap
         let width = max(1, viewport.width - 2 * gap)
         let visible = tiles.filter { !$0.isHidden }
-        let canvas = DeviceCanvasLayout.arrange(in: viewport, aspects: visible.map { $0.isPreviewHidden ? nil : $0.previewAspect }, zoom: zoom)
+        let canvas = DeviceCanvasLayout.arrange(in: viewport, aspects: visible.map(\.cardAspect), zoom: zoom)
         layoutZoom = (canvas.usesHeightLimit ? DeviceCanvasLayout.minimumWidth : canvas.cardWidth) / DeviceCanvasLayout.standardWidth
         if selected != nil { zoomLabel.stringValue = "单台" }
         else if visible.isEmpty { zoomLabel.stringValue = "—" }
@@ -1781,8 +1780,7 @@ final class Workspace: NSView {
         fitButton.isEnabled = !visible.isEmpty
         document.usesColumns = selected == nil && canvas.columns > 1
         if selected != nil, let tile = visible.first {
-            let frame = NSRect(x: gap, y: gap, width: width,
-                               height: tile.isPreviewHidden ? SimTile.collapsedHeight : max(180, viewport.height - 2 * gap))
+            let frame = NSRect(x: gap, y: gap, width: width, height: max(180, viewport.height - 2 * gap))
             if tile.frame != frame { tile.frame = frame; tile.needsLayout = true }
         } else {
             for (tile, frame) in zip(visible, canvas.frames) where tile.frame != frame {

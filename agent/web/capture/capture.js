@@ -23,6 +23,9 @@ let requestMarks = {};
 let batchSelection = new Set();
 let networkTarget = '*';
 let networkDirty = false;
+const pageSize = 250;
+let visibleLimit = pageSize;
+let coverageSignature;
 const expanded = new Set();
 const hostActivity = new Map();
 const details = new Map();
@@ -47,9 +50,10 @@ function click(parent, text, action) {
 }
 
 function badge(parent, row) {
-    const label = row.status || (row.kind === 'tunnel' ? 'TLS' : '错误');
+    const label = row.status || (row.kind === 'tunnel' ? 'TLS' : row.kind === 'tls_error' ? 'TLS 失败' : '无状态码');
     const style = row.kind === 'tunnel' ? 'neutral' : failed(row) ? 'failure' : '';
-    add(parent, 'span', String(label), 'badge code ' + style);
+    const badge = add(parent, 'span', String(label), 'badge code ' + style);
+    if (failed(row)) badge.title = row.statusText || '网络失败';
 }
 
 function isRequest(row) { return row.kind === 'http' || row.kind === 'error'; }
@@ -73,11 +77,18 @@ function httpsAction(row) {
     return action?.session === snapshot?.state.session ? action : undefined;
 }
 
+function automaticHTTPSStatus(row) {
+    const scopes = snapshot?.state.automaticHTTPS;
+    if (scopes?.passthrough?.[row.device]?.includes(row.host)) return 'passthrough';
+    if (snapshot?.automaticHTTPS && scopes?.remembered?.[row.device]?.includes(row.host)) return 'remembered';
+    return '';
+}
+
 function connectionVersion(row) {
     if (!row || isRequest(row)) return '';
     const action = httpsAction(row);
     const result = action?.id ? snapshot?.state.httpsActions?.[action.id] : undefined;
-    return JSON.stringify([nextHTTPSRequest(row)?.id, action, result, snapshot?.running, snapshot?.stopping,
+    return JSON.stringify([nextHTTPSRequest(row)?.id, action, result, automaticHTTPSStatus(row), snapshot?.running, snapshot?.stopping,
         snapshot?.state.devices?.find(device => device.udid === row.device)?.state, snapshot?.state.iosCertificate?.[row.device]]);
 }
 
@@ -125,11 +136,13 @@ function accepts(row) {
         && (!kind || isRequest(row) === (kind === 'api'))
         && (!focusedHost || row.host === focusedHost)
         && (!method || (isRequest(row) && row.method === method))
-        && (!status || (isRequest(row) && Math.floor(row.status / 100) === Number(status[0])))
+        && (!status || (status === 'no-http' ? failed(row) && !row.status
+            : isRequest(row) && Math.floor(row.status / 100) === Number(status[0])))
         && row.url.toLowerCase().includes(search);
 }
 
 function applyFilters() {
+    visibleLimit = pageSize;
     if (byId('search').value.trim() || focusedHost) {
         for (const row of items.filter(accepts)) expanded.add(row.host);
     }
@@ -148,6 +161,8 @@ function chooseRequest(row) {
 
 function revealRequest(row) {
     expanded.add(row.host);
+    const index = items.filter(accepts).findIndex(item => item.id === row.id);
+    if (index >= visibleLimit) visibleLimit = Math.ceil((index + 1) / pageSize) * pageSize;
     chooseRequest(row);
     renderList();
     byId('requests').querySelector(`[data-request="${CSS.escape(row.id)}"]`)?.scrollIntoView({block: 'nearest'});
@@ -264,13 +279,14 @@ function renderTable(filter, groups) {
 }
 
 function renderList() {
-    const filter = items.filter(accepts);
+    const matching = items.filter(accepts);
+    const filter = matching.slice(0, visibleLimit);
     const groups = new Map();
     for (const item of filter) {
         if (!groups.has(item.host)) groups.set(item.host, []);
         groups.get(item.host).push(item);
     }
-    if (!items.some(item => item.id === selected)) {
+    if (!matching.some(item => item.id === selected)) {
         selected = (filter.find(isRequest) ?? filter[0])?.id;
         const initial = filter.find(item => item.id === selected);
         if (initial) expanded.add(initial.host);
@@ -284,15 +300,17 @@ function renderList() {
     }
     const filtering = focusedHost || byId('search').value.trim() || ['device', 'kind', 'method', 'status'].some(id => byId(id).value)
         || byId('errors').getAttribute('aria-pressed') === 'true';
-    byId('active-filters').hidden = !filtering;
-    byId('filter-count').textContent = `显示 ${filter.length} / ${items.length} 条记录`;
+    byId('active-filters').hidden = !filtering && !items.length;
+    byId('reset-filters').hidden = !filtering;
+    byId('more-results').hidden = matching.length <= filter.length;
+    byId('filter-count').textContent = `显示 ${filter.length} / ${matching.length} 条${filtering ? ` · 全部 ${items.length} 条` : ''}`;
     byId('host-filter').hidden = !focusedHost;
     byId('host-filter').textContent = focusedHost + ' ×';
     byId('host-filter').setAttribute('aria-label', '取消域名筛选 ' + focusedHost);
     byId('expand').hidden = timeline;
     byId('expand').disabled = !groups.size;
     byId('expand').textContent = groups.size && open.length === groups.size ? '折叠全部' : '展开全部';
-    byId('latest').disabled = !filter.some(isRequest);
+    byId('latest').disabled = !matching.some(isRequest);
     updateLogButton(row);
     const detail = byId('detail');
     if (detail.dataset.selection !== (selected ?? '') || detail.dataset.connectionVersion !== connectionVersion(row) ||
@@ -391,6 +409,18 @@ async function renderDetail() {
             const alreadyEnabled = hostMatches(row.host, [...(snapshot?.state.decryptDomains ?? []), ...scoped]);
             const trustFailed = snapshot?.state.iosCertificate?.[row.device] === 'failed';
             const live = snapshot?.running && !snapshot?.stopping && device?.state === 'active';
+            if (live && device.avdName && (certificateFailure(row) || row.kind === 'tunnel')) {
+                click(content, '设置 Android HTTPS', () => selectAndroidHTTPS(device.udid));
+            }
+            const automatic = automaticHTTPSStatus(row);
+            if (!alreadyEnabled && automatic === 'passthrough') {
+                add(content, 'p', '自动解密握手失败，后续连接将保持加密透传。', 'connection-help muted');
+                return;
+            }
+            if (!alreadyEnabled && automatic === 'remembered') {
+                add(content, 'p', '此域名已自动记住，新的连接会尝试解密。', 'connection-help muted');
+                return;
+            }
             if (live && device.platform === 'ios' && (certificateFailure(row) || (row.kind === 'tunnel' && (!alreadyEnabled || trustFailed)))) {
                 const action = httpsAction(row);
                 const result = action?.id ? snapshot?.state.httpsActions?.[action.id] : undefined;
@@ -409,9 +439,12 @@ async function renderDetail() {
                 return;
             }
             if (row.kind === 'tls_error') {
-                add(content, 'p', '核对当前 App 的调试证书配置。', 'connection-help muted');
+                const hint = device?.platform === 'android' && certificateFailure(row)
+                    ? 'Android App 拒绝了调试证书，HTTPS 正文未进入代理。可检查应用 Debug 构建的证书信任配置。'
+                    : '核对当前 App 的调试证书配置。';
+                add(content, 'p', hint, 'connection-help muted');
             } else {
-                add(content, 'p', '此连接仍处于加密状态，暂未读取接口路径和正文。', 'connection-help muted');
+                add(content, 'p', '代理看到了 HTTPS 连接。接口路径和正文仍在加密通道内。', 'connection-help muted');
                 if (live && !alreadyEnabled) {
                     click(content, '解密此域名', async () => {
                         byId('tls-settings').open = true;
@@ -435,9 +468,13 @@ async function renderDetail() {
         }
         const content = add(view, 'div', '', 'content');
         content.setAttribute('role', 'tabpanel');
+        if (row.kind === 'error' && ['概览', '响应'].includes(activeTab)) {
+            const status = row.status ? `已收到 HTTP ${row.status}，响应传输中断。` : '代理未收到 HTTP 响应头，因此没有状态码。';
+            add(content, 'p', row.statusText + '。' + status + (row.diagnostic ? '' : ' 此条旧记录未保存更具体的原因。'), 'failure-detail');
+        }
         if (activeTab === '概览') {
             facts(content, [['URL', row.url], ['设备', row.deviceName], ['协议', row.httpVersion || 'TLS'],
-                ['状态', [row.status || null, row.statusText].filter(Boolean).join(' ')],
+                ['状态', [row.status || '无 HTTP 状态码', row.statusText].filter(Boolean).join(' ')],
                 ['开始时间', new Date(row.startedAt * 1000).toLocaleString('zh-CN', {hour12:false})],
                 ['正文大小', (row.requestBody.bytes ?? '—') + ' B 请求 / ' + (row.responseBody.bytes ?? '—') + ' B 响应']]);
             if (row.kind !== 'tunnel') {
@@ -453,8 +490,10 @@ async function renderDetail() {
             if (row.requestBody.json?.operationName) facts(content, [['GraphQL 操作', row.requestBody.json.operationName]]);
             payload(content, row.requestBody, row.requestMediaType);
         } else if (activeTab === '响应') {
-            fields(content, '响应头', row.responseHeaders);
-            payload(content, row.responseBody, row.responseMediaType);
+            if (row.kind !== 'error' || row.status) {
+                fields(content, '响应头', row.responseHeaders);
+                payload(content, row.responseBody, row.responseMediaType);
+            }
         } else if (activeTab === '消息') {
             showWebSocketMessages(content, row);
         } else {
@@ -595,6 +634,66 @@ function refreshNetworkControls() {
     profile.disabled = !active;
 }
 
+function selectAndroidHTTPS(device) {
+    byId('tls-settings').open = true;
+    byId('android-https-device').value = device;
+    updateAndroidHTTPSControls();
+    byId('android-certificate').focus();
+}
+
+function updateAndroidHTTPSControls() {
+    const key = byId('android-https-device').value;
+    const device = snapshot?.state.devices?.find(item => item.udid === key);
+    const active = Boolean(device?.avdName && device.state === 'active' && snapshot.running && !snapshot.stopping);
+    const enabled = active && snapshot.state.automaticHTTPS?.androidDevices?.[key] === device.avdName;
+    const button = byId('android-enable-https');
+    button.textContent = enabled ? '关闭此设备自动解密' : '证书已安装，启用';
+    button.disabled = !active;
+    byId('android-certificate').disabled = !active;
+    return enabled;
+}
+
+function renderCoverage(devices, running) {
+    const list = byId('coverage-list');
+    const totals = new Map();
+    for (const row of items) {
+        if (!totals.has(row.device)) totals.set(row.device, {api: 0, connections: 0, failed: 0, certificate: 0, latest: 0});
+        const count = totals.get(row.device);
+        if (isRequest(row)) count.api++;
+        else count.connections++;
+        if (failed(row)) count.failed++;
+        if (certificateFailure(row)) count.certificate++;
+        count.latest = Math.max(count.latest, row.startedAt);
+    }
+    const key = JSON.stringify([devices, running, [...totals]]);
+    if (coverageSignature === key) return;
+    coverageSignature = key;
+    list.replaceChildren();
+    const states = {active: '代理已接入', connecting: '正在接入', approval: '等待系统授权',
+        blocked: '代理未接入', unavailable: '当前无法接入', stopped: '模拟器已下线'};
+    if (!devices.length) add(list, 'p', '开启抓包后显示各模拟器的接入情况。');
+    for (const device of devices) {
+        const row = add(list, 'div', '', 'coverage-row');
+        click(row, device.name, () => {
+            byId('reset-filters').click();
+            preferredDevice = device.udid;
+            byId('device').value = device.udid;
+            applyFilters();
+        }).title = '筛选 ' + device.name;
+        add(row, 'span', (running ? states[device.state] : '会话已停止') ?? '等待接入');
+        const count = totals.get(device.udid);
+        const notes = count
+            ? [`${count.api} 条接口 · ${count.connections} 条连接 · ${count.failed} 条失败`, '最近 ' + clock.format(count.latest * 1000)]
+            : ['尚无抓包记录'];
+        if (!count?.api && count?.connections) notes.push('只收到连接记录');
+        if (device.message) notes.push(device.message);
+        if (count?.certificate) notes.push(`${count.certificate} 条连接未接受调试证书`);
+        if (snapshot?.state.iosCertificate?.[device.udid] === 'failed') notes.push('调试证书安装失败');
+        if (device.platform === 'android' && !count?.api) notes.push('仅采集经过 Android 系统代理的流量');
+        add(row, 'p', notes.join(' · '));
+    }
+}
+
 function update(state) {
     const first = !snapshot;
     const sameSession = snapshot?.state.session === state.state.session;
@@ -611,6 +710,7 @@ function update(state) {
         expanded.clear();
         details.clear();
         networkDirty = false;
+        visibleLimit = pageSize;
         if (typeof readCaptureMarks === 'function') void readCaptureMarks();
     }
     const devices = state.state.devices ?? [];
@@ -618,16 +718,19 @@ function update(state) {
     const api = items.filter(isRequest).length;
     const connections = items.length - api;
     const recording = state.stopping ? '正在恢复设备代理' : active ? '抓包中' : state.running ? '正在连接模拟器' : '已停止';
-    const connected = devices.filter(device => device.state === 'active').length;
-    const summary = [recording, active ? connected + '/' + devices.length + ' 台已连接' : devices.length + ' 台设备',
-        api + ' 条接口', connections + ' 条 HTTPS 连接'];
+    const online = devices.filter(device => device.state !== 'stopped');
+    const connected = online.filter(device => device.state === 'active').length;
+    const summary = [recording, active ? connected + '/' + online.length + ' 台代理已接入' : devices.length + ' 台设备',
+        api + ' 条接口', connections + ' 条连接', items.filter(failed).length + ' 条失败'];
     byId('summary').textContent = summary.join(' · ');
+    renderCoverage(devices, active);
     byId('record').textContent = state.running ? '停止' : items.length ? '继续' : '开始';
     byId('record').disabled = state.stopping;
     byId('close').textContent = state.running ? '隐藏' : '关闭';
     byId('close').setAttribute('aria-label', state.running ? '隐藏抓包面板' : '关闭抓包面板');
     byId('close').title = state.running ? '收起面板并继续抓包' : '关闭面板并恢复设备工作台';
     byId('export').disabled = !items.length;
+    byId('clear-requests').disabled = !items.length || state.stopping;
     byId('apply-tls').disabled = state.running && !active;
     if (!domainsInitialized) {
         byId('domains').value = state.configuredDomains ?? '';
@@ -643,24 +746,36 @@ function update(state) {
     byId('tls-status').textContent = state.state.decryptError || (decrypt.length || remembered
         ? `已保存 ${decrypt.length} 个通用域名，${remembered} 台设备有专属域名。抓包时自动启用。`
         : '调试域名会保存，下次抓包自动启用。');
+    const automatic = byId('auto-https');
+    if (!automatic.disabled) automatic.checked = state.automaticHTTPS ?? true;
+    const automaticScopes = state.state.automaticHTTPS;
+    const learned = Object.values(automaticScopes?.remembered ?? {}).reduce((count, hosts) => count + hosts.length, 0);
+    byId('auto-https-status').textContent = automaticScopes?.error || (automatic.checked
+        ? `从已配置的调试域名识别同环境域名，已自动记住 ${learned} 项。`
+        : '已关闭自动识别，已配置的调试域名仍可解密。');
     const routes = JSON.stringify(devices);
     if (routeSignature !== routes) {
         routeSignature = routes;
-        const scopes = Object.keys(state.state.deviceDecryptDomains ?? {});
-        if (state.showResponse && !preferredDevice && scopes.length === 1) preferredDevice = scopes[0];
         byId('device').replaceChildren(new Option('全部设备', ''), ...devices.map(d => new Option(d.name, d.udid)));
         if (devices.some(d => d.udid === preferredDevice)) byId('device').value = preferredDevice;
-        else if (first && state.showResponse && devices.length === 1) byId('device').value = devices[0].udid;
         const oldTrust = byId('trust-device').value;
         const ios = devices.filter(d => d.platform === 'ios' && d.state === 'active');
         byId('trust-device').replaceChildren(new Option('选择 iOS 模拟器', ''), ...ios.map(d => new Option(d.name, d.udid)));
         if (ios.some(d => d.udid === oldTrust)) byId('trust-device').value = oldTrust;
+        const android = devices.filter(d => d.avdName && d.state === 'active');
+        const androidSelect = byId('android-https-device');
+        const androidPrevious = androidSelect.value;
+        androidSelect.replaceChildren(...android.map(d => new Option(d.name, d.udid)));
+        if (android.some(d => d.udid === androidPrevious)) androidSelect.value = androidPrevious;
+        byId('android-https-controls').hidden = !android.length;
+        byId('android-https-status').hidden = !android.length;
         const connectedDevices = devices.filter(d => d.state === 'active');
         byId('network-device').replaceChildren(new Option('全部模拟器', '*'), ...connectedDevices.map(d => new Option(d.name, d.udid)));
         if (!connectedDevices.some(d => d.udid === networkTarget)) networkTarget = '*';
         byId('network-device').value = networkTarget;
     }
     byId('trust-ios').disabled = !byId('trust-device').value;
+    updateAndroidHTTPSControls();
     const notices = [];
     const awaitingApproval = active && devices.some(device => device.state === 'approval');
     if (active) {
@@ -675,7 +790,6 @@ function update(state) {
     byId('authorization').hidden = !awaitingApproval;
     showError(state.error);
     if (first && state.showResponse && items.some(isRequest)) {
-        byId('kind').value = 'api';
         const row = items.find(item => isRequest(item) && accepts(item));
         if (row) {
             selected = row.id;
@@ -709,6 +823,16 @@ async function action(name, fields) {
 }
 
 byId('search').oninput = applyFilters;
+byId('more-results').onclick = () => { visibleLimit += pageSize; renderList(); };
+byId('clear-requests').onclick = async () => {
+    try {
+        const result = await rpc('clearRequests');
+        if (result) {
+            visibleLimit = pageSize;
+            if (typeof readCaptureMarks === 'function') void readCaptureMarks();
+        }
+    } catch (error) { showError(String(error)); }
+};
 byId('device').onchange = event => { preferredDevice = event.currentTarget.value; applyFilters(); };
 for (const id of ['kind', 'method', 'status']) byId(id).onchange = applyFilters;
 byId('host-filter').onclick = () => { focusedHost = ''; applyFilters(); };
@@ -781,6 +905,35 @@ async function applyTLS() {
     }
 }
 byId('apply-tls').onclick = () => void applyTLS();
+byId('auto-https').onchange = async event => {
+    const control = event.currentTarget;
+    control.disabled = true;
+    try {
+        await rpc('automaticHTTPS', {enabled: control.checked});
+    } catch (error) {
+        control.checked = snapshot?.automaticHTTPS ?? true;
+        showError(String(error));
+    } finally {
+        control.disabled = false;
+    }
+};
+byId('android-https-device').onchange = updateAndroidHTTPSControls;
+byId('android-certificate').onclick = async () => {
+    const device = byId('android-https-device').value;
+    try {
+        await rpc('prepareAndroidCertificate', {device});
+        byId('android-https-status').textContent = '已将 DeviceLoomAI-Capture.crt 复制到下载目录。请在模拟器的安全设置中选择安装 CA 证书。';
+    } catch (error) { showError(String(error)); }
+};
+byId('android-enable-https').onclick = async () => {
+    const device = byId('android-https-device').value;
+    const enabled = !updateAndroidHTTPSControls();
+    try {
+        await rpc('androidAutomaticHTTPS', {device, enabled});
+        byId('android-https-status').textContent = enabled
+            ? '已启用。新连接会尝试解密同环境的调试域名。' : '已关闭此模拟器的自动解密。';
+    } catch (error) { showError(String(error)); }
+};
 byId('trust-device').onchange = () => { byId('trust-ios').disabled = !byId('trust-device').value; };
 byId('trust-ios').onclick = async () => {
     const target = byId('trust-device').value;

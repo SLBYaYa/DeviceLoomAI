@@ -50,6 +50,13 @@ do {
 let marker = ProcessInfo.processInfo.environment["DEVICELOOM_LAUNCH_AVD"]!
 try FileManager.default.removeItem(atPath: marker)
 try AndroidDevice.bootAVD(names[1], slim: false)
+try AndroidDevice(serial: "emulator-5568", name: "QA_Stock").shutdown()
+do {
+    try AndroidDevice(serial: "physical-usb", name: "Phone").shutdown()
+    fatalError("A physical Android phone was allowed to shut down")
+} catch {
+    precondition(error.localizedDescription.contains("仅适用于 Android 模拟器"))
+}
 SWIFT
 
 xcrun swiftc src/DeviceTools.swift src/AndroidDevice.swift "$scratch/main.swift" -o "$scratch/check"
@@ -62,5 +69,6 @@ xcrun simctl bootstatus B691E63D-CAB5-445F-95AA-C7A62E823ED9 -b
 avdslim start QA_Android --headless --cold --no-slim -- -no-snapshot-save
 avdslim on emulator-5568 --skip=animations,bluetooth,bglimit,sync,location,setup
 emulator -avd QA_Stock -no-window
+adb -s emulator-5568 emu kill
 EXPECTED
 diff -u "$scratch/expected" "$scratch/log"
