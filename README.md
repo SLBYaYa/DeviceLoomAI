@@ -4,7 +4,7 @@
 
 DeviceLoomAI 是面向开发与测试的 macOS 多设备工作台。你可以在同一个窗口操作 iOS 和 Android 模拟器、预览已配对的 USB iPhone，并在右侧查看多台模拟器的 HTTP / HTTPS 接口。发现问题时可直接在设备画面打点并保存截图。支持 MCP 的 AI 客户端可在同一会话中操作多台设备、读取问题标注和对比接口。
 
-![DeviceLoomAI 深色工作台，左侧展示五台设备、问题标注和设备菜单，右侧展示按域名分组的网络请求及接口详情](docs/screenshots/workspace.png)
+![DeviceLoomAI 深色工作台，左侧展示六台设备、问题标注和设备菜单，右侧展示按域名分组的网络请求、查询参数和请求头](docs/screenshots/workspace.png)
 
 ## 已有功能
 
