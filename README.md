@@ -71,7 +71,7 @@ codex mcp add simgrid-local -- "$PWD/build/agent-venv/bin/python" "$PWD/agent/se
 2. 保存 Swift 改动后，点击卡片底部的 **热刷新**。现有方法体和布局改动优先在当前进程更新。类型结构、资源和依赖变化需要增量构建。
 3. 支持 MCP 的客户端可调用 `refresh_native_preview` 验证目标设备的页面，也可指定只尝试热更并保留当前进程。
 
-在 IMWE 的 iOS 18.6 模拟器中，聊天照片缩小至一半用了 **1.98 秒**，撤销后恢复原尺寸用了 **1.27 秒**。两次均保留当前聊天、输入框位置和 App 进程。这是同一台开发机上从保存到首次截图匹配的实测。[完整用法与实测条件](docs/NATIVE_DEBUG.md#实测)
+已在 iOS 模拟器实测热刷新。 [实测记录](docs/NATIVE_DEBUG.md#实测)
 
 ## 问题标注与 Agent 协作
 
