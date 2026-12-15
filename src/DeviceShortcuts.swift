@@ -9,18 +9,18 @@ final class DeviceShortcuts: NSView {
     private weak var owner: SimTile?
     private let glass = WorkbenchGlass(radius: 18)
     private let divider = NSBox()
-    private let record = WorkbenchButton()
     private let rotate = WorkbenchButton()
+    private let resources: WorkbenchButton
     private let agent = WorkbenchButton()
     private let hotRefresh = WorkbenchButton()
     private let preview = WorkbenchButton()
     private let shutdown = WorkbenchButton()
-    private let screenshotOnly: Bool
+    private let isWiredIPhone: Bool
     private let supportsHotRefresh: Bool
     private let supportsShutdown: Bool
     private var primaryButtons: [WorkbenchButton] = []
     private var accessoryButtons: [WorkbenchButton] {
-        (screenshotOnly ? [] : [rotate]) + [preview, agent] + (supportsShutdown ? [shutdown] : [])
+        (isWiredIPhone ? [] : [rotate]) + [preview, agent, resources] + (supportsShutdown ? [shutdown] : [])
     }
     var preferredWidth: CGFloat {
         CGFloat(primaryButtons.count + accessoryButtons.count) * Self.buttonWidth + 20
@@ -29,19 +29,16 @@ final class DeviceShortcuts: NSView {
     private var eventMonitor: Any?
     private var pendingHomeClick: DispatchWorkItem?
 
-    init(owner: SimTile) {
+    init(owner: SimTile, resources: WorkbenchButton) {
         self.owner = owner
-        screenshotOnly = owner.wiredIPhone != nil
+        self.resources = resources
+        isWiredIPhone = owner.wiredIPhone != nil
         supportsHotRefresh = owner.android == nil && owner.wiredIPhone == nil
         supportsShutdown = owner.canShutDown
         super.init(frame: .zero)
         let home = WorkbenchButton(symbol: "square.grid.2x2", label: "回到主屏幕", target: self, action: #selector(goHome))
         home.setAccessibilityIdentifier("deviceHomeShortcut")
         if supportsHotRefresh { home.toolTip = "回到主屏幕 · 双击打开 App 切换器" }
-        let capture = WorkbenchButton(symbol: "camera", label: "保存截图", target: self, action: #selector(screenshot))
-        capture.setAccessibilityIdentifier("deviceScreenshot")
-        configure(record, symbol: "record.circle", label: "开始录屏", action: #selector(recordScreen))
-        record.setAccessibilityIdentifier("deviceRecording")
         configure(rotate, symbol: "rectangle.portrait.rotate", label: "旋转屏幕", action: #selector(rotateScreen))
         configure(agent, symbol: "ellipsis.bubble", label: "Agent", action: #selector(openAgentMenu))
         agent.setAccessibilityIdentifier("deviceAgentShortcut")
@@ -54,12 +51,12 @@ final class DeviceShortcuts: NSView {
         shutdown.isDangerous = true
         shutdown.setAccessibilityIdentifier("deviceShutdown")
         shutdown.isHidden = !supportsShutdown
-        primaryButtons = screenshotOnly ? [capture] : supportsHotRefresh ? [home, hotRefresh, record, capture] : [home, record, capture]
-        rotate.isHidden = screenshotOnly
+        primaryButtons = isWiredIPhone ? [] : supportsHotRefresh ? [home, hotRefresh] : [home]
+        rotate.isHidden = isWiredIPhone
         divider.boxType = .separator
         addSubview(glass)
         addSubview(divider)
-        for button in primaryButtons + [rotate, preview, agent, shutdown] { addSubview(button) }
+        for button in primaryButtons + [rotate, preview, agent, resources, shutdown] { addSubview(button) }
         showAnnotationMode(owner.isAnnotatingIssue)
     }
 
@@ -74,7 +71,7 @@ final class DeviceShortcuts: NSView {
         super.layout()
         let accessories = accessoryButtons
         let buttonCount = CGFloat(primaryButtons.count + accessories.count)
-        let dividerGap: CGFloat = bounds.width >= 180 ? 10 : 6
+        let dividerGap: CGFloat = primaryButtons.isEmpty ? 0 : bounds.width >= 180 ? 10 : 6
         let inset: CGFloat = bounds.width >= 180 ? 5 : 3
         let available = bounds.width - 2 * inset - dividerGap
         let buttonWidth = max(1, min(Self.buttonWidth, floor(available / buttonCount)))
@@ -85,6 +82,7 @@ final class DeviceShortcuts: NSView {
             button.frame = NSRect(x: x, y: 2, width: buttonWidth, height: Self.height - 4)
             x += buttonWidth
         }
+        divider.isHidden = primaryButtons.isEmpty
         divider.frame = NSRect(x: x + floor(dividerGap / 2), y: 9, width: 1, height: Self.height - 18)
         x += dividerGap
         for button in accessories {
@@ -92,14 +90,6 @@ final class DeviceShortcuts: NSView {
             x += buttonWidth
         }
         placeAgentActions()
-    }
-
-    func showRecording(_ active: Bool) {
-        let label = active ? "停止录屏" : "开始录屏"
-        record.image = WorkbenchChrome.icon(active ? "stop.circle.fill" : "record.circle")
-        record.statusTintColor = active ? WorkbenchChrome.danger : nil
-        record.setAccessibilityLabel(label)
-        record.toolTip = label
     }
 
     func showShuttingDown(_ pending: Bool) {
@@ -159,8 +149,6 @@ final class DeviceShortcuts: NSView {
         pendingHomeClick = singleClick
         DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: singleClick)
     }
-    @objc private func screenshot() { owner?.invokeDeviceShortcut("screenshot") }
-    @objc private func recordScreen() { owner?.invokeDeviceShortcut("record") }
     @objc private func rotateScreen() { owner?.invokeDeviceShortcut("rotate") }
     @objc private func shutDownDevice() { owner?.invokeDeviceShortcut("shutdown") }
     @objc private func togglePreview() { owner?.togglePreviewVisibility() }

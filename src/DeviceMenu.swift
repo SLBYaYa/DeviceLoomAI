@@ -39,6 +39,7 @@ final class DeviceMenu: NSObject {
     }
 
     func populate(_ menu: NSMenu) {
+        item("查看数据库…", "database", in: menu)
         if tile?.wiredIPhone != nil {
             item("保存截图…", "screenshot", in: menu)
             item("复制设备 ID", "copy", in: menu)
@@ -207,6 +208,7 @@ final class DeviceMenu: NSObject {
     @objc private func performAction(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String else { return }
         switch key {
+        case "database": tile?.onDatabase?()
         case "closed", "half-open", "open":
             changePosture([key], sender: sender)
         case "androidInit":

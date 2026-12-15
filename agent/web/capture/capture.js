@@ -33,6 +33,14 @@ const httpsActions = new Map();
 const clock = new Intl.DateTimeFormat('zh-CN', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const pulseLength = 1500;
+const scrollTimers = new WeakMap();
+document.addEventListener('scroll', event => {
+    const target = event.target === document ? document.scrollingElement : event.target;
+    if (!(target instanceof Element)) return;
+    target.classList.add('scrolling');
+    clearTimeout(scrollTimers.get(target));
+    scrollTimers.set(target, setTimeout(() => target.classList.remove('scrolling'), 700));
+}, {capture: true, passive: true});
 
 function add(parent, tag, text = '', className = '') {
     const element = document.createElement(tag);

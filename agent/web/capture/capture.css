@@ -5,6 +5,8 @@
   --success: #e3f4eb; --red: #a62942; --failure: #fbeaf0; --activity: #d5e8ff;
   font: 13px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
   color: var(--ink); background: var(--surface);
+  --glass: color-mix(in srgb, var(--subtle) 78%, transparent);
+  --glass-edge: color-mix(in srgb, var(--line) 72%, transparent);
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -15,9 +17,16 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; padding: 12px; border-left: 1px solid var(--line); height: 100vh; display: flex; flex-direction: column; overflow: auto; }
+body { margin: 0; padding: 12px; height: 100vh; display: flex; flex-direction: column; overflow: auto;
+  background: radial-gradient(ellipse at top left, color-mix(in srgb, var(--blue) 7%, var(--surface)), var(--surface) 72%); }
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { border-radius: 4px; background: transparent; }
+.scrolling::-webkit-scrollbar-thumb, ::-webkit-scrollbar-thumb:hover, ::-webkit-scrollbar-thumb:active {
+  background: color-mix(in srgb, var(--muted) 48%, transparent);
+}
 body > :not(.inspection) { flex: none; }
-button, input, select { font: inherit; color: inherit; background: var(--surface); }
+button, input, select { font: inherit; color: inherit; background: var(--glass); }
 button, input, select { border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
 button { cursor: pointer; white-space: nowrap; }
 button:disabled { opacity: .55; cursor: default; }
@@ -27,7 +36,8 @@ h1, h2, h3, p { margin: 0; }
 h1 { font-size: 19px; }
 h2 { font-size: 14px; }
 h3 { font-size: 13px; margin: 10px 0 5px; }
-header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  padding: 9px 10px; border: 1px solid var(--glass-edge); border-radius: 12px; background: var(--glass); backdrop-filter: blur(14px); }
 header p, .muted { color: var(--muted); font-size: 11px; }
 .actions { display: flex; gap: 5px; }
 #record { color: var(--blue); }
@@ -61,7 +71,7 @@ header p, .muted { color: var(--muted); font-size: 11px; }
 #reset-filters { margin-left: auto; }
 .filters select { max-width: 33%; }
 .inspection { flex: 1; min-height: 250px; display: grid; grid-template-rows: minmax(0, var(--list-size, 52%)) 10px minmax(0, 1fr); }
-.requests { overflow: auto; overflow-anchor: none; border: 1px solid var(--line); border-radius: 7px; }
+.requests { overflow: auto; overflow-anchor: none; border: 1px solid var(--glass-edge); border-radius: 9px; background: var(--glass); }
 #splitter { cursor: row-resize; display: grid; place-items: center; touch-action: none; }
 #splitter::before { content: ""; width: 30px; height: 3px; border-radius: 2px; background: var(--line); }
 #splitter:hover::before, #splitter:focus-visible::before { background: var(--blue); }
@@ -89,8 +99,8 @@ button[aria-pressed=true], #host-filter { background: var(--selected); color: va
 .message { border-bottom: 1px solid var(--line); }
 .message summary { padding: 5px 2px; cursor: pointer; }
 .message pre { margin: 0 0 5px; }
-#detail { border: 1px solid var(--line); border-radius: 7px; overflow: auto; }
-.detail-top { position: sticky; top: 0; z-index: 2; background: var(--surface); box-shadow: 0 1px var(--line); }
+#detail { border: 1px solid var(--glass-edge); border-radius: 9px; overflow: auto; background: var(--glass); }
+.detail-top { position: sticky; top: 0; z-index: 2; background: var(--glass); backdrop-filter: blur(14px); box-shadow: 0 1px var(--line); }
 .detail-head, .content { padding: 8px; }
 .detail-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 5px; overflow-wrap: anywhere; }
 .detail-actions { margin-left: auto; }
@@ -125,7 +135,11 @@ dialog::backdrop { background: #0b142660; }
 .dialog-status { color: var(--muted); font-size: 12px; }
 .dialog-status:empty { display: none; }
 .timing-waterfall { display: grid; grid-template-columns: max-content 1fr max-content; gap: 5px 8px; align-items: center; font-size: 11px; }
-.timing-waterfall meter { width: 100%; }
+.timing-waterfall meter { width: 100%; height: 5px; vertical-align: middle; }
+@media (prefers-reduced-transparency: reduce) {
+  :root { --glass: var(--subtle); }
+  header, .detail-top { backdrop-filter: none; }
+}
 @media (max-width: 425px) {
   body { padding: 8px; }
   h1 { font-size: 16px; }

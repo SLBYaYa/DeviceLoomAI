@@ -6,7 +6,7 @@
 
 USB 真机首次连接时，iPhone、iPad 需要解锁并信任 Mac，在 Xcode 中完成配对。工作台优先通过 Apple Core Media I/O 和 AVFoundation 接收 USB 实时画面，只显示最新一帧。卡片隐藏后会暂停视频。视频暂不可用时，工作台使用 Xcode 的设备截图继续预览。手动保存 PNG 仍通过 Xcode 截图，需要目标设备支持该命令。iOS 真机触控使用已有的 MCP 与 Appium 桥。Android 需要开启 USB 调试并授权 ADB，连接后可在工作台操作。 [Apple 信任电脑说明](https://support.apple.com/en-us/109054) · [Apple Core Media I/O](https://developer.apple.com/documentation/coremediaio/kcmiohardwarepropertyallowscreencapturedevices?language=objc) · [Android USB 调试](https://developer.android.com/studio/run/device#connect)
 
-设备快捷栏固定在卡片底边。旋转时设备画面在原卡片内重新适配。左侧是主屏幕、录屏和截图，iOS 模拟器还有「热刷新」。右侧是旋转、眼睛、Agent 和模拟器关机。关机仅作用于选中的 iOS 或 Android 模拟器，进行中的录屏会先保存。Android 模拟器抓包时会先恢复这台设备的代理。USB 真机继续使用截图、眼睛和 Agent。iOS 模拟器的方向切换依赖当前 Xcode 支持的设备方向命令。
+卡片右上角可放大当前设备或打开悬浮小窗。设备快捷栏固定在卡片底边，可暂停画面、打开 Agent 和设备菜单。旋转时设备画面在原卡片内重新适配。截图和录屏在设备菜单里，iOS 模拟器还可从底栏热刷新。关机仅作用于选中的 iOS 或 Android 模拟器，进行中的录屏会先保存。Android 模拟器抓包时会先恢复这台设备的代理。iOS 模拟器的方向切换依赖当前 Xcode 支持的设备方向命令。
 
 在「全部设备」网格中，按住卡片标题或左边的拖拽图标，把卡片拖到目标位置。蓝线标出放手后的位置，设备顺序会保存在本机。点眼睛图标可让画面变黑并暂停预览采集，设备继续运行，卡片和底栏留在原位。再点一次图标即可恢复画面。每台设备的显示状态都会保存在本机。
 
@@ -122,6 +122,13 @@ Android 预览优先使用屏幕的连续 H.264 视频流。解码后只保留�
 - **数据和导出**。本机保留最近 1,000 条未固定记录和已固定的请求。面板按筛选结果分页，每页 250 条，HAR 可导出全部保留记录。授权头、Cookie 和识别出的敏感字段会脱敏。支持查看 JSON、表单、纯文本、头信息和代理侧耗时。大型正文、其他正文类型和部分压缩格式显示其采集状态。
 
 AI 领取设备后可用 `list_network_requests`、`get_network_request` 和 `export_network_request_code` 查看请求或导出复现代码。用 `list_saved_network_sessions` 查会话，再用 `compare_network_sessions` 批量对比，或用 `compare_network_requests` 对比单条接口。`list_websocket_messages` 和 `list_sse_events` 可读取已领取设备的流式消息。
+
+## 数据库预览
+
+点击顶部「数据库」或设备菜单里的「查看数据库」，在抓包所在的侧栏选择设备、应用、文件和数据表。可查看和复制字段，按关键词筛选当前表并翻页。「打开文件」可读取本机的 SQLite 导出文件。网络抓包可在切换侧栏期间继续运行。左右拖动中间分隔线可以调整侧栏宽度，双击恢复默认。
+
+- iOS 模拟器可列出应用沙盒和所属 App Group 中的数据库。Android 通过 ADB 读取启用调试的应用数据库，并在本机临时副本里预览。iPhone、iPad 真机可通过本机文件入口查看应用导出的 SQLite 文件。 [Android 应用文件访问](https://developer.android.com/studio/debug/device-file-explorer)
+- SQLCipher 文件可以使用应用提供的开发密钥，以只读方式预览。安装 SQLCipher CLI（`brew install sqlcipher`）后，点击「使用 SQLCipher 密钥」，按库的版本选择 SQLCipher 4 或 3。保留 32 字节明文文件头的库需要选择 SQLCipher 4，并提供包含 32 字节原始密钥和 16 字节盐值的完整 `x'…'` 密钥。密钥仅用于当前预览会话。应用自定义的加密格式可从应用导出 SQLite 副本后查看。 [SQLCipher 配置](https://www.zetetic.net/sqlcipher/sqlcipher-api/)
 
 ## 问题标注
 

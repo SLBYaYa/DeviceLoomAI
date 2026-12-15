@@ -20,6 +20,8 @@ final class SimTile: NSView {
     private let previewBlackout = CALayer()
     private let contact = CALayer()
     private let resources = WorkbenchButton(symbol: "ellipsis.circle", label: "设备操作")
+    private lazy var focusButton = WorkbenchButton(symbol: "arrow.up.left.and.arrow.down.right", label: "放大设备",
+                                                   target: self, action: #selector(focusDevice))
     private let resourcesMenu = NSMenu()
     var device: AnyObject?
     var deviceName = "?"
@@ -42,7 +44,7 @@ final class SimTile: NSView {
     let workflowCaptureQueue = DispatchQueue(label: "DeviceLoom.WorkflowCapture", qos: .utility)
     var pendingWorkflowSnapshot: DispatchWorkItem?
     private lazy var deviceMenu = DeviceMenu(tile: self)
-    private lazy var shortcuts = DeviceShortcuts(owner: self)
+    private lazy var shortcuts = DeviceShortcuts(owner: self, resources: resources)
     func setupNativeRefresh() { deviceMenu.startXcodeBuild() }
     private var issueEditor: IssueAnnotationEditor?
     private let issuePin = CALayer()
@@ -85,6 +87,18 @@ final class SimTile: NSView {
     private var hasFixedCardAspect = false
     var canShutDown: Bool { wiredIPhone == nil && (android?.supportsResourceTuning ?? true) }
     var onFocus: (() -> Void)?
+    var onDatabase: (() -> Void)?
+    var isFocused = false {
+        didSet {
+            guard isFocused != oldValue else { return }
+            let label = isFocused ? "返回所有设备" : "放大设备"
+            let symbol = isFocused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+            focusButton.image = WorkbenchChrome.icon(symbol)
+            focusButton.setAccessibilityLabel(label)
+            focusButton.toolTip = label
+            focusButton.isAccent = isFocused
+        }
+    }
     var onMini: (() -> Void)?
     var onRefresh: (() -> Void)?
     var isMini = false {
@@ -147,8 +161,8 @@ final class SimTile: NSView {
         CATransaction.setDisableActions(true)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             cardSurface.colors = [
-                Self.cardHighlight.withAlphaComponent(opaque ? 1 : 0.78).cgColor,
-                Self.cardTint.withAlphaComponent(opaque ? 1 : 0.60).cgColor,
+                Self.cardHighlight.withAlphaComponent(opaque ? 1 : 0.67).cgColor,
+                Self.cardTint.withAlphaComponent(opaque ? 1 : 0.48).cgColor,
             ]
             layer?.borderColor = NSColor.separatorColor.cgColor
         }
@@ -210,16 +224,14 @@ final class SimTile: NSView {
         if wiredIPhone == nil {
             recordingChanged(DeviceRecording.isRecording(udid))
         }
-        let focus = WorkbenchButton(symbol: "arrow.up.left.and.arrow.down.right", label: "切换单设备视图",
-                                    target: self, action: #selector(focusDevice))
-        focus.setAccessibilityIdentifier("deviceCardFocus")
         let mini = WorkbenchButton(symbol: "pip.enter", label: "缩为悬浮小窗", target: self, action: #selector(openMini))
         mini.setAccessibilityIdentifier("deviceCardMini")
-        for button in [resources, mini, focus] {
+        focusButton.setAccessibilityIdentifier("deviceCardFocus")
+        for button in [mini, focusButton] {
             button.widthAnchor.constraint(equalToConstant: 26).isActive = true
             button.heightAnchor.constraint(equalToConstant: 26).isActive = true
         }
-        let actions = WorkbenchChrome.group([resources, mini, focus], height: 32)
+        let actions = WorkbenchChrome.group([mini, focusButton], height: 32)
         actions.identifier = NSUserInterfaceItemIdentifier("deviceCardActionGroup")
         dragGrip.image = WorkbenchChrome.icon("grip")
         dragGrip.imageScaling = .scaleNone
@@ -355,7 +367,6 @@ final class SimTile: NSView {
     }
 
     func recordingChanged(_ active: Bool) {
-        shortcuts.showRecording(active)
         resources.image = WorkbenchChrome.icon(active ? "record.circle" : "ellipsis.circle")
         resources.statusTintColor = active ? WorkbenchChrome.danger : nil
         resources.setAccessibilityValue(active ? "正在录屏" : nil)
@@ -1274,12 +1285,15 @@ final class Workspace: NSView {
     private static let orderPreference = "workspace.deviceOrder"
     private static let hiddenPreference = "workspace.hiddenDevicePreviews"
     private static let zoomPreference = "workspace.zoom"
+    private static let sidebarWidthPreference = "workspace.sidebarWidth"
     private let preferences: UserDefaults
     private var deviceOrder: [String]
     private var hiddenPreviews: Set<String>
     private let document = DeviceGridView(frame: .zero)
     private let scroll = NSScrollView()
     private let canvasBackdrop = NSVisualEffectView()
+    private let sidebarDivider = WorkspaceDivider()
+    private var sidebarWidth: CGFloat?
     private let chooser = NSPopUpButton()
     private let title = NSTextField(labelWithString: "设备工作台")
     private let summary = NSTextField(labelWithString: "")
@@ -1327,11 +1341,15 @@ final class Workspace: NSView {
     private lazy var agentPanel = AgentPanel()
     private let launch = NSPopUpButton(frame: .zero, pullsDown: true)
     private var capturePane: NetworkCapture?
+    private var databasePane: DatabaseInspector?
     private lazy var captureButton = WorkbenchButton(symbol: "waveform", title: "抓包", label: "全局抓包",
                                                      target: self, action: #selector(toggleCapture))
+    private lazy var databaseButton = WorkbenchButton(symbol: "cylinder.split.1x2", title: "数据库", label: "数据库预览",
+                                                      target: self, action: #selector(toggleDatabase))
     private lazy var dashboardButton = WorkbenchButton(symbol: "terminal", title: "运行台", label: "运行台",
                                                        target: self, action: #selector(openDashboard))
     private lazy var captureButtonWidth = captureButton.widthAnchor.constraint(equalToConstant: 72)
+    private lazy var databaseButtonWidth = databaseButton.widthAnchor.constraint(equalToConstant: 85)
     private lazy var dashboardButtonWidth = dashboardButton.widthAnchor.constraint(equalToConstant: 78)
 
     override var isFlipped: Bool { true }
@@ -1363,6 +1381,10 @@ final class Workspace: NSView {
         if let value = preferences.object(forKey: Self.zoomPreference) as? NSNumber {
             zoom = CGFloat(value.doubleValue)
         }
+        if let width = preferences.object(forKey: Self.sidebarWidthPreference) as? NSNumber {
+            let value = CGFloat(width.doubleValue)
+            if value.isFinite && value > 0 { sidebarWidth = value }
+        }
         super.init(frame: frame)
         wantsLayer = true
         title.font = .systemFont(ofSize: 18, weight: .semibold)
@@ -1388,15 +1410,15 @@ final class Workspace: NSView {
         identity.alignment = .leading
         identity.spacing = 3
         let devices = WorkbenchChrome.group([chooser, launch])
-        let captureTools = WorkbenchChrome.group([captureButton, dashboardButton])
+        let captureTools = WorkbenchChrome.group([captureButton, databaseButton, dashboardButton])
         let utilities = WorkbenchChrome.group([agent, issues, appearance, reload])
-        for control in [chooser, launch, captureButton, dashboardButton, agent, issues, appearance, reload] as [NSView] {
+        for control in [chooser, launch, captureButton, databaseButton, dashboardButton, agent, issues, appearance, reload] as [NSView] {
             control.heightAnchor.constraint(equalToConstant: 32).isActive = true
         }
         for control in [agent, issues, reload] { control.widthAnchor.constraint(equalToConstant: 34).isActive = true }
         appearance.widthAnchor.constraint(equalToConstant: 42).isActive = true
         launch.widthAnchor.constraint(greaterThanOrEqualToConstant: 94).isActive = true
-        NSLayoutConstraint.activate([captureButtonWidth, dashboardButtonWidth])
+        NSLayoutConstraint.activate([captureButtonWidth, databaseButtonWidth, dashboardButtonWidth])
         toolbar = NSStackView(views: [identity, devices, captureTools, utilities, NSView()])
         toolbar.spacing = 10
         toolbar.alignment = .centerY
@@ -1418,11 +1440,33 @@ final class Workspace: NSView {
         addSubview(restore)
         chooser.widthAnchor.constraint(equalToConstant: 132).isActive = true
         scroll.hasVerticalScroller = true
+        scroll.verticalScroller = WorkbenchScroller(frame: NSRect(x: 0, y: 0, width: 12, height: 100))
+        scroll.scrollerStyle = .overlay
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.documentView = document
         document.moveCard = { [weak self] source, target, after in self?.moveDevice(source, relativeTo: target, after: after) ?? false }
         addSubview(scroll)
+        sidebarDivider.isHidden = true
+        sidebarDivider.onDrag = { [weak self] delta in
+            guard let self else { return }
+            let available = self.bounds.width
+            let current = WorkspaceDivider.width(self.sidebarWidth, available: available)
+            self.sidebarWidth = WorkspaceDivider.width(current + delta, available: available)
+            self.needsLayout = true
+            self.layoutSubtreeIfNeeded()
+        }
+        sidebarDivider.onResizeEnd = { [weak self] in
+            guard let self, let width = self.sidebarWidth else { return }
+            self.preferences.set(Double(width), forKey: Self.sidebarWidthPreference)
+        }
+        sidebarDivider.onReset = { [weak self] in
+            guard let self else { return }
+            self.sidebarWidth = nil
+            self.preferences.removeObject(forKey: Self.sidebarWidthPreference)
+            self.needsLayout = true
+        }
+        addSubview(sidebarDivider)
         zoomRail.addSubview(zoomGlass)
         zoomGlass.autoresizingMask = [.width, .height]
         zoomLabel.font = .monospacedDigitSystemFont(ofSize: 9, weight: .medium)
@@ -1500,6 +1544,7 @@ final class Workspace: NSView {
     @objc private func openIssueInbox() { IssueInbox.shared.show() }
 
     @objc private func toggleCapture() {
+        hideDatabase()
         if let panel = capturePane {
             panel.setPanelVisible(panel.isHidden)
             needsLayout = true
@@ -1522,6 +1567,44 @@ final class Workspace: NSView {
         capturePane = panel
         addSubview(panel)
         panel.start(resume: resume)
+        needsLayout = true
+    }
+
+    private var databaseDevices: [AppDatabase.Device] {
+        tiles.map { tile in
+            let connection: AppDatabase.Connection
+            if let android = tile.android { connection = .android(android.serial) }
+            else if tile.wiredIPhone != nil { connection = .exportOnly }
+            else { connection = .simulator(tile.udid) }
+            return AppDatabase.Device(id: tile.inventoryKey, name: tile.deviceName, connection: connection)
+        }
+    }
+
+    @objc private func toggleDatabase() {
+        if databasePane?.isHidden == false { hideDatabase() }
+        else { showDatabase(device: selected) }
+    }
+
+    private func showDatabase(device: String?) {
+        if databasePane == nil {
+            let pane = DatabaseInspector(frame: .zero)
+            pane.onClose = { [weak self] in self?.hideDatabase() }
+            databasePane = pane
+            addSubview(pane)
+        }
+        capturePane?.setPanelVisible(false)
+        databasePane?.setDevices(databaseDevices, preferred: device)
+        databasePane?.isHidden = false
+        databaseButton.isAccent = true
+        databaseButton.showsAccentBackground = true
+        needsLayout = true
+    }
+
+    private func hideDatabase() {
+        guard databasePane?.isHidden == false else { return }
+        databasePane?.isHidden = true
+        databaseButton.isAccent = false
+        databaseButton.showsAccentBackground = false
         needsLayout = true
     }
 
@@ -1647,12 +1730,14 @@ final class Workspace: NSView {
             }
             tile.onRefresh = { [weak self] in self?.refreshDevices() }
             tile.onFocus = { [weak self] in self?.focus(self?.selected == key ? nil : key) }
+            tile.onDatabase = { [weak self] in self?.showDatabase(device: key) }
             tile.onMini = { [weak self] in self?.enterMini(key) }
             document.addSubview(tile)
             return tile
         }
         for tile in old.values where !tiles.contains(where: { $0 === tile }) { tile.removeFromSuperview() }
         rebuildChooser()
+        databasePane?.setDevices(databaseDevices)
         if launch.isEnabled { summary.stringValue = "\(tiles.count) 台在线" }
         if savedWorkspace != nil && !tiles.contains(where: { $0.inventoryKey == selected }) { exitMini() }
         focus(tiles.contains(where: { $0.inventoryKey == selected }) ? selected : nil)
@@ -1773,6 +1858,7 @@ final class Workspace: NSView {
         chooser.selectItem(at: id.flatMap { target in tiles.firstIndex(where: { $0.inventoryKey == target }).map { $0 + 1 } } ?? 0)
         for tile in tiles {
             tile.isHidden = id != nil && tile.inventoryKey != id
+            tile.isFocused = tile.inventoryKey == id
             tile.allowsReordering = id == nil && tiles.count > 1
         }
         scroll.contentView.scroll(to: .zero)
@@ -1788,6 +1874,8 @@ final class Workspace: NSView {
         zoomRail.isHidden = mini
         if mini {
             capturePane?.frame = .zero
+            databasePane?.frame = .zero
+            sidebarDivider.isHidden = true
             restore.frame = NSRect(x: 6, y: 2, width: bounds.width - 12, height: 24)
             scroll.frame = NSRect(x: 0, y: 28, width: bounds.width, height: max(1, bounds.height - 28))
             canvasBackdrop.frame = scroll.frame
@@ -1798,24 +1886,31 @@ final class Workspace: NSView {
         }
 
         let header = Self.toolbarHeight
-        let narrow = bounds.width < 720
+        let narrow = bounds.width < 840
         let captureWidth: CGFloat = narrow ? 34 : 72
         if captureButtonWidth.constant != captureWidth {
             captureButtonWidth.constant = captureWidth
+            databaseButtonWidth.constant = narrow ? 34 : 85
             dashboardButtonWidth.constant = narrow ? 34 : 78
-            for button in [captureButton, dashboardButton] {
+            for button in [captureButton, databaseButton, dashboardButton] {
                 button.imagePosition = narrow ? .imageOnly : .imageLeading
             }
         }
         toolbarBackground.frame = NSRect(x: 0, y: 0, width: bounds.width, height: header)
         toolbarDivider.frame = NSRect(x: 0, y: header - 1, width: bounds.width, height: 1)
         toolbar.frame = NSRect(x: 16, y: 10, width: max(1, bounds.width - 32), height: 42)
-        let paneWidth = capturePane?.isHidden == false ? min(720, max(330, floor(bounds.width * 0.54))) : 0
+        let paneVisible = capturePane?.isHidden == false || databasePane?.isHidden == false
+        let paneWidth = paneVisible ? WorkspaceDivider.width(sidebarWidth, available: bounds.width) : 0
+        let handleWidth = paneVisible ? WorkspaceDivider.thickness : 0
         let railWidth: CGFloat = 56
-        scroll.frame = NSRect(x: railWidth, y: header, width: max(1, bounds.width - paneWidth - railWidth),
+        scroll.frame = NSRect(x: railWidth, y: header, width: max(1, bounds.width - handleWidth - paneWidth - railWidth),
                               height: max(1, bounds.height - header))
-        canvasBackdrop.frame = NSRect(x: 0, y: header, width: scroll.frame.maxX, height: scroll.frame.height)
-        capturePane?.frame = NSRect(x: scroll.frame.maxX, y: header, width: paneWidth, height: scroll.frame.height)
+        canvasBackdrop.frame = bounds
+        sidebarDivider.isHidden = !paneVisible
+        sidebarDivider.frame = NSRect(x: scroll.frame.maxX, y: header, width: handleWidth, height: scroll.frame.height)
+        let pane = NSRect(x: sidebarDivider.frame.maxX, y: header, width: paneWidth, height: scroll.frame.height)
+        capturePane?.frame = pane
+        databasePane?.frame = pane
 
         zoomRail.frame = NSRect(x: 10, y: header + 14, width: 38, height: 119)
         zoomInButton.frame = NSRect(x: 4, y: 87, width: 30, height: 26)

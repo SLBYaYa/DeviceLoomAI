@@ -19,8 +19,8 @@ enum DeviceTools {
         let sdkRoots = [sdk, "/opt/homebrew/share/android-commandlinetools", "/usr/local/share/android-commandlinetools"]
         directories += sdkRoots.flatMap { [$0 + "/platform-tools", $0 + "/emulator"] }
         let override = tool == "adb" ? env["SIM_USE_ADB"] : nil
-        let projectTool = tool == "avdslim"
-            ? Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("tools/avdslim").path : nil
+        let projectTool = ["avdslim", "sqlcipher"].contains(tool)
+            ? Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("tools/\(tool)").path : nil
         let candidates = tool.hasPrefix("/") ? [tool] : [override, projectTool].compactMap { $0 } + directories.map {
             URL(fileURLWithPath: $0).appendingPathComponent(tool).path
         }

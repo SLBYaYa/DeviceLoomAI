@@ -52,21 +52,48 @@ import IOSurface
             return view.subviews.flatMap(shortcutButtons)
         }
         let buttons = shortcutButtons(in: shortcuts)
-        let headerIDs = ["deviceCardActions", "deviceCardMini", "deviceCardFocus"]
+        let headerIDs = ["deviceCardMini", "deviceCardFocus"]
         let headerButtons = shortcutButtons(in: tile).filter { button in
             headerIDs.contains { $0 == button.accessibilityIdentifier() }
         }
-        guard headerButtons.count == 3, Set(headerButtons.map(\.frame.size)) == [CGSize(width: 26, height: 26)],
+        guard headerButtons.count == 2, Set(headerButtons.map(\.frame.size)) == [CGSize(width: 26, height: 26)],
               headerButtons.allSatisfy({ $0.image?.size == WorkbenchChrome.iconBox }) else {
-            throw DeviceTools.failure("The device header must use three equal controls with the shared icons")
+            throw DeviceTools.failure("The device header must contain the focus and floating-window controls")
         }
         guard let actionGroup = headerButtons[0].superview?.superview,
               actionGroup.identifier?.rawValue == "deviceCardActionGroup",
               let glass = actionGroup.subviews.compactMap({ $0 as? WorkbenchGlass }).first,
               actionGroup.bounds == glass.frame else {
-            throw DeviceTools.failure("The three header controls must share one glass background")
+            throw DeviceTools.failure("The header controls must share a glass background")
         }
-        guard buttons.count == 8, Set(buttons.map(\.frame.size)).count == 1,
+        guard let focusButton = headerButtons.first(where: { $0.accessibilityIdentifier() == "deviceCardFocus" }) else {
+            throw DeviceTools.failure("Cannot find the header focus control")
+        }
+        tile.onFocus = { [weak tile] in tile?.isFocused.toggle() }
+        focusButton.performClick(nil)
+        guard tile.isFocused, focusButton.toolTip == "返回所有设备" else {
+            throw DeviceTools.failure("The header focus control did not switch to the restore action")
+        }
+        focusButton.performClick(nil)
+        guard !tile.isFocused, focusButton.toolTip == "放大设备" else {
+            throw DeviceTools.failure("The header focus control did not restore the device grid")
+        }
+        let dockIDs = Set(buttons.compactMap { $0.accessibilityIdentifier() })
+        guard !dockIDs.contains("deviceCardFocus"), dockIDs.contains("deviceCardActions"),
+              !dockIDs.contains("deviceRecording"), !dockIDs.contains("deviceScreenshot"),
+              tile.menu?.items.contains(where: { $0.representedObject as? String == "record" }) == true,
+              tile.menu?.items.contains(where: { $0.representedObject as? String == "screenshot" }) == true else {
+            throw DeviceTools.failure("The device menu must be in the dock, with screenshot and recording inside the menu")
+        }
+        for available in [680.0, 1000.0, 2000.0, 3000.0] {
+            let minimum = WorkspaceDivider.width(0, available: available)
+            let maximum = WorkspaceDivider.width(2000, available: available)
+            let normal = WorkspaceDivider.width(nil, available: available)
+            guard minimum <= normal, normal <= maximum, maximum <= available - 285 - WorkspaceDivider.thickness else {
+                throw DeviceTools.failure("Resizing the sidebar must leave room for the device canvas")
+            }
+        }
+        guard buttons.count == 7, Set(buttons.map(\.frame.size)).count == 1,
               buttons.allSatisfy({ $0.imagePosition == .imageOnly && $0.title.isEmpty && $0.image?.size == WorkbenchChrome.iconBox }),
               buttons.allSatisfy({ shortcuts.bounds.contains(shortcuts.convert($0.bounds, from: $0)) }) else {
             throw DeviceTools.failure("The shortcut bar must align its icon buttons and keep them within the dock")
@@ -114,6 +141,6 @@ import IOSurface
         guard !tile.isPreviewHidden, blackout.isHidden, eye.title.isEmpty else {
             throw DeviceTools.failure("Resuming must reveal the screen and keep the button icon-only")
         }
-        print("Verified light and dark card surfaces, fit, fixed shortcuts after rotation, and black screen with unchanged card, bezel and button frames.")
+        print("Verified sidebar width, light and dark card surfaces, dock controls, and stable previews during rotation and pause.")
     }
 }
