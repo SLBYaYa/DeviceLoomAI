@@ -6,7 +6,7 @@ DeviceLoomAI 是面向移动端开发与测试的 macOS 多设备工作台。在
 
 同一个页面在两端表现不同，可以并排复现并对比请求、响应和耗时。发现界面问题，可以直接在画面上打点，把位置、说明、截图和关联请求一起交给开发或 AI。修复后可热刷新验证 iOS Debug App，或在多台设备上重跑同一份回归测试。
 
-![DeviceLoomAI 工作台，显示 iOS 和 Android 模拟器、USB iPhone、问题标注与清单，以及右侧的域名分组和 HTTPS 请求详情](docs/screenshots/workspace.png)
+![DeviceLoomAI 浅色工作台，显示 iOS 和 Android 模拟器、USB iPhone、问题标注与清单，以及右侧的域名分组和 HTTPS 请求详情](docs/screenshots/workspace-light.png)
 
 ## 功能
 
