@@ -25,14 +25,51 @@ import IOSurface
             throw DeviceTools.failure("Fit All must respect different device shapes")
         }
         let tile = SimTile(device: nil, name: "Layout Test", udid: UUID().uuidString, index: 1)
+        tile.appearance = NSAppearance(named: .aqua)
         tile.frame = NSRect(x: 0, y: 0, width: 302, height: 750)
         guard let screen = IOSurface(properties: [.width: 390, .height: 844, .bytesPerElement: 4]) else {
             throw DeviceTools.failure("Cannot create layout test framebuffer")
         }
         tile.setSurfaceAspect(screen)
         tile.layoutSubtreeIfNeeded()
+        guard let cardSurface = tile.layer?.sublayers?.first as? CAGradientLayer,
+              cardSurface.name == "deviceCardSurface", cardSurface.frame == tile.bounds,
+              cardSurface.cornerRadius == tile.layer?.cornerRadius,
+              let stops = cardSurface.colors as? [CGColor], stops.count == 2,
+              stops.allSatisfy({ $0.alpha > 0 && $0.alpha <= 1 }),
+              stops.allSatisfy({ ($0.alpha == 1) == NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }) else {
+            throw DeviceTools.failure("The card surface must cover the tile behind its controls and respect reduced transparency")
+        }
+        tile.appearance = NSAppearance(named: .darkAqua)
+        guard let darkStops = cardSurface.colors as? [CGColor], darkStops != stops else {
+            throw DeviceTools.failure("The card surface must update its tint in dark appearance")
+        }
         guard let shortcuts = tile.subviews.compactMap({ $0 as? DeviceShortcuts }).first else {
             throw DeviceTools.failure("Cannot find shortcut bar")
+        }
+        func shortcutButtons(in view: NSView) -> [WorkbenchButton] {
+            if let button = view as? WorkbenchButton { return button.isHidden ? [] : [button] }
+            return view.subviews.flatMap(shortcutButtons)
+        }
+        let buttons = shortcutButtons(in: shortcuts)
+        let headerIDs = ["deviceCardActions", "deviceCardMini", "deviceCardFocus"]
+        let headerButtons = shortcutButtons(in: tile).filter { button in
+            headerIDs.contains { $0 == button.accessibilityIdentifier() }
+        }
+        guard headerButtons.count == 3, Set(headerButtons.map(\.frame.size)) == [CGSize(width: 26, height: 26)],
+              headerButtons.allSatisfy({ $0.image?.size == WorkbenchChrome.iconBox }) else {
+            throw DeviceTools.failure("The device header must use three equal controls with the shared icons")
+        }
+        guard let actionGroup = headerButtons[0].superview?.superview,
+              actionGroup.identifier?.rawValue == "deviceCardActionGroup",
+              let glass = actionGroup.subviews.compactMap({ $0 as? WorkbenchGlass }).first,
+              actionGroup.bounds == glass.frame else {
+            throw DeviceTools.failure("The three header controls must share one glass background")
+        }
+        guard buttons.count == 8, Set(buttons.map(\.frame.size)).count == 1,
+              buttons.allSatisfy({ $0.imagePosition == .imageOnly && $0.title.isEmpty && $0.image?.size == WorkbenchChrome.iconBox }),
+              buttons.allSatisfy({ shortcuts.bounds.contains(shortcuts.convert($0.bounds, from: $0)) }) else {
+            throw DeviceTools.failure("The shortcut bar must align its icon buttons and keep them within the dock")
         }
         let portrait = shortcuts.frame
         let footprint = tile.cardAspect
@@ -45,6 +82,14 @@ import IOSurface
         }
         tile.frame.size.width = DeviceCanvasLayout.minimumWidth
         tile.layoutSubtreeIfNeeded()
+        let headerFrames = headerButtons.map { tile.convert($0.bounds, from: $0) }
+        guard cardSurface.frame == tile.bounds, headerFrames.allSatisfy(tile.bounds.contains),
+              zip(headerFrames, headerFrames.dropFirst()).allSatisfy({ !$0.intersects($1) }) else {
+            throw DeviceTools.failure("Device header buttons must remain distinct and inside a narrow card")
+        }
+        guard buttons.allSatisfy({ $0.imagePosition == .imageOnly && shortcuts.bounds.contains(shortcuts.convert($0.bounds, from: $0)) }) else {
+            throw DeviceTools.failure("The narrow dock must retain every shortcut as an icon")
+        }
         guard let power = shortcuts.subviews.compactMap({ $0 as? NSButton }).first(where: {
             $0.accessibilityIdentifier() == "deviceShutdown"
         }), !power.isHidden, shortcuts.bounds.contains(power.frame) else {
@@ -69,6 +114,6 @@ import IOSurface
         guard !tile.isPreviewHidden, blackout.isHidden, eye.title.isEmpty else {
             throw DeviceTools.failure("Resuming must reveal the screen and keep the button icon-only")
         }
-        print("Verified fit, fixed shortcuts after rotation, and black screen with unchanged card, bezel and button frames.")
+        print("Verified light and dark card surfaces, fit, fixed shortcuts after rotation, and black screen with unchanged card, bezel and button frames.")
     }
 }

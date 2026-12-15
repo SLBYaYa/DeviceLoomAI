@@ -59,7 +59,7 @@ final class NetworkCapture: NSView, WKNavigationDelegate, WKScriptMessageHandler
     private var networkProfiles: [String: String] = [:]
     private var decryptDomains = UserDefaults.standard.string(forKey: "networkCapture.decryptDomains") ?? ""
     private var automaticHTTPS = UserDefaults.standard.object(forKey: "networkCapture.automaticHTTPS") as? Bool ?? true
-    private var androidHTTPSDevices = UserDefaults.standard.dictionary(forKey: "networkCapture.androidHTTPS") as? [String: String] ?? [:]
+    private var androidHTTPSDisabled = UserDefaults.standard.dictionary(forKey: "networkCapture.androidHTTPSDisabled") as? [String: String] ?? [:]
     var onClose: (() -> Void)?
     var onActivity: ((Bool) -> Void)?
 
@@ -134,8 +134,8 @@ final class NetworkCapture: NSView, WKNavigationDelegate, WKScriptMessageHandler
         task.arguments = [service.path, "--parent", String(ProcessInfo.processInfo.processIdentifier),
                           "--decrypt", decryptDomains]
         if automaticHTTPS { task.arguments?.append("--auto-debug-https") }
-        if let selection = try? JSONSerialization.data(withJSONObject: androidHTTPSDevices) {
-            task.arguments?.append(contentsOf: ["--android-debug-https", String(decoding: selection, as: UTF8.self)])
+        if let selection = try? JSONSerialization.data(withJSONObject: androidHTTPSDisabled) {
+            task.arguments?.append(contentsOf: ["--android-disabled-https", String(decoding: selection, as: UTF8.self)])
         }
         if resume { task.arguments?.append("--resume") }
         let log = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -206,16 +206,17 @@ final class NetworkCapture: NSView, WKNavigationDelegate, WKScriptMessageHandler
         }
     }
 
-    private func setAutomaticHTTPS(_ enabled: Bool, androidDevices: [String: String]) throws {
+    private func setAutomaticHTTPS(_ enabled: Bool, androidDisabled: [String: String], retryAndroid: [String: String] = [:]) throws {
         if let process, process.isRunning, !stopping {
-            let request: [String: Any] = ["pid": process.processIdentifier, "enabled": enabled, "androidDevices": androidDevices]
+            let request: [String: Any] = ["pid": process.processIdentifier, "enabled": enabled,
+                                          "androidDisabled": androidDisabled, "retryAndroid": retryAndroid]
             let update = try JSONSerialization.data(withJSONObject: request)
             try update.write(to: root.appendingPathComponent("auto-https-settings.json"), options: .atomic)
         }
         automaticHTTPS = enabled
-        androidHTTPSDevices = androidDevices
+        androidHTTPSDisabled = androidDisabled
         UserDefaults.standard.set(enabled, forKey: "networkCapture.automaticHTTPS")
-        UserDefaults.standard.set(androidDevices, forKey: "networkCapture.androidHTTPS")
+        UserDefaults.standard.set(androidDisabled, forKey: "networkCapture.androidHTTPSDisabled")
     }
 
     private func androidCaptureRoute(_ request: [String: Any]) -> (id: String, serial: String, avd: String)? {
@@ -386,20 +387,21 @@ final class NetworkCapture: NSView, WKNavigationDelegate, WKScriptMessageHandler
                 replyHandler(nil, "自动解密设置无效"); return
             }
             do {
-                try setAutomaticHTTPS(enabled, androidDevices: androidHTTPSDevices)
+                try setAutomaticHTTPS(enabled, androidDisabled: androidHTTPSDisabled)
                 replyHandler(true, nil)
             } catch { replyHandler(nil, error.localizedDescription) }
-        case "prepareAndroidCertificate", "androidAutomaticHTTPS":
+        case "prepareAndroidCertificate", "androidAutomaticHTTPS", "retryAndroidHTTPS":
             guard process?.isRunning == true, !stopping, let route = androidCaptureRoute(request) else {
                 replyHandler(nil, "请选择已接入抓包的 Android 模拟器。"); return
             }
             if action == "prepareAndroidCertificate" {
                 prepareAndroidCertificate(route.serial, avd: route.avd, reply: replyHandler)
-            } else if let enabled = request["enabled"] as? Bool {
-                var devices = androidHTTPSDevices
-                devices[route.id] = enabled ? route.avd : nil
+            } else if let enabled = request["enabled"] as? Bool ?? (action == "retryAndroidHTTPS" ? true : nil) {
+                var disabled = androidHTTPSDisabled
+                disabled[route.id] = enabled ? nil : route.avd
                 do {
-                    try setAutomaticHTTPS(automaticHTTPS, androidDevices: devices)
+                    try setAutomaticHTTPS(automaticHTTPS, androidDisabled: disabled,
+                                          retryAndroid: enabled ? [route.id: route.avd] : [:])
                     replyHandler(true, nil)
                 } catch { replyHandler(nil, error.localizedDescription) }
             } else {
@@ -424,7 +426,7 @@ final class NetworkCapture: NSView, WKNavigationDelegate, WKScriptMessageHandler
         case "prepareSimulatorHTTPS":
             guard let id = request["device"] as? String, UUID(uuidString: id)?.uuidString == id,
                   let host = request["host"] as? String,
-                  host.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9.-]{0,251}$"#, options: .regularExpression) != nil else {
+                  host.range(of: #"^[a-zA-Z0-9:][a-zA-Z0-9.:-]{0,252}$"#, options: .regularExpression) != nil else {
                 replyHandler(nil, "请选择 iOS 模拟器上的有效域名。"); return
             }
             prepareSimulatorHTTPS(id, host: host, retry: request["retry"] as? Bool == true, reply: replyHandler)

@@ -92,8 +92,9 @@ final class AppAppearance: NSObject, NSMenuDelegate {
 
     func toolbarButton() -> NSPopUpButton {
         let button = NSPopUpButton(frame: .zero, pullsDown: true)
+        WorkbenchChrome.styleMenu(button)
         button.addItem(withTitle: "")
-        button.item(at: 0)?.image = NSImage(systemSymbolName: "circle.lefthalf.filled", accessibilityDescription: nil)
+        button.item(at: 0)?.image = WorkbenchChrome.icon("circle.lefthalf.filled")
         button.setAccessibilityLabel("DeviceLoomAI 外观")
         button.toolTip = "DeviceLoomAI 外观"
         if let menu = button.menu { addChoices(to: menu) }

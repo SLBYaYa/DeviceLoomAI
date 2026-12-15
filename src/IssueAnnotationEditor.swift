@@ -85,8 +85,7 @@ final class IssueAnnotationEditor: NSView, NSTextViewDelegate {
     override init(frame: NSRect) {
         super.init(frame: frame)
         title.font = .systemFont(ofSize: 13, weight: .semibold)
-        icon.image = NSImage(systemSymbolName: "bubble.left.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+        icon.image = WorkbenchChrome.icon("ellipsis.bubble")
         icon.contentTintColor = IssuePanelSurface.color(0x2150E0, 0xADC0FF)
         note.setAccessibilityLabel("问题说明")
         note.delegate = self
@@ -109,8 +108,7 @@ final class IssueAnnotationEditor: NSView, NSTextViewDelegate {
         field.layer?.cornerRadius = 7
         field.layer?.borderWidth = 1
 
-        confirm.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+        confirm.image = WorkbenchChrome.icon("checkmark")
         confirm.imagePosition = .imageLeft
         confirm.imageHugsTitle = true
         confirm.isBordered = false
@@ -169,7 +167,7 @@ final class IssueAnnotationEditor: NSView, NSTextViewDelegate {
         let x = min(horizontal.maxX - width, max(horizontal.minX, anchor.x - width / 2))
         surface.frame = CGRect(x: x, y: y, width: width, height: height).integral
         let w = surface.bounds.width, h = surface.bounds.height
-        icon.frame = CGRect(x: 12, y: h - 30, width: 15, height: 17)
+        icon.frame = CGRect(x: 11, y: h - 31, width: 20, height: 20)
         title.frame = CGRect(x: 34, y: h - 30, width: w - 46, height: 17)
         field.frame = CGRect(x: 11, y: 44, width: w - 22, height: max(18, h - 83))
         let confirmWidth: CGFloat = w < 190 ? 34 : 66

@@ -89,7 +89,8 @@ function connectionVersion(row) {
     const action = httpsAction(row);
     const result = action?.id ? snapshot?.state.httpsActions?.[action.id] : undefined;
     return JSON.stringify([nextHTTPSRequest(row)?.id, action, result, automaticHTTPSStatus(row), snapshot?.running, snapshot?.stopping,
-        snapshot?.state.devices?.find(device => device.udid === row.device)?.state, snapshot?.state.iosCertificate?.[row.device]]);
+        snapshot?.automaticHTTPS, snapshot?.state.devices?.find(device => device.udid === row.device)?.state,
+        snapshot?.state.iosCertificate?.[row.device], snapshot?.state.androidCertificate?.[row.device]]);
 }
 
 function openHTTPSRequest(row) {
@@ -105,19 +106,94 @@ function openHTTPSRequest(row) {
     revealRequest(row);
 }
 
-async function prepareSimulatorHTTPS(row, retry) {
+async function retrySimulatorCertificate(row) {
     const key = httpsKey(row);
     const session = snapshot?.state.session;
-    httpsActions.set(key, {session, pending: true});
+    const startedAt = Date.now() / 1000;
+    httpsActions.set(key, {session, startedAt, pending: true});
     if (selected === row.id) void renderDetail();
     try {
-        const id = await rpc('prepareSimulatorHTTPS', {device: row.device, host: row.host, retry});
-        httpsActions.set(key, {session, id});
+        const id = await rpc('prepareSimulatorHTTPS', {device: row.device, host: row.host, retry: true});
+        httpsActions.set(key, {session, startedAt, id});
         if (httpsActions.size > 32) httpsActions.delete(httpsActions.keys().next().value);
     } catch (error) {
-        httpsActions.set(key, {session, error: String(error)});
+        httpsActions.set(key, {session, startedAt, error: String(error)});
     }
     if (selected === row.id) void renderDetail();
+}
+
+function openHTTPSSettings() {
+    byId('tls-settings').open = true;
+    byId('auto-https').focus();
+}
+
+function showHTTPSDecrypted(controls) {
+    const state = add(controls, 'button', '已解密');
+    state.type = 'button';
+    state.disabled = true;
+}
+
+function renderConnection(content, row) {
+    facts(content, [['设备', row.deviceName], ['状态', row.statusText]]);
+    const help = message => add(content, 'p', message, 'connection-help muted');
+    const later = nextHTTPSRequest(row);
+    if (later) {
+        help('此设备随后已抓到该域名的 HTTPS 接口。');
+        showHTTPSDecrypted(content);
+        click(content, '查看最新请求', () => openHTTPSRequest(later));
+        return;
+    }
+    const state = snapshot?.state;
+    const device = state?.devices?.find(item => item.udid === row.device);
+    const live = snapshot?.running && !snapshot.stopping && device?.state === 'active';
+    const configured = hostMatches(row.host, [...(state?.decryptDomains ?? []), ...(state?.deviceDecryptDomains?.[row.device] ?? [])]);
+    const automatic = automaticHTTPSStatus(row);
+    const rejected = certificateFailure(row) || row.diagnostic === 'https_certificate_passthrough' ||
+        (automatic === 'passthrough' && items.some(item => item.device === row.device && item.host === row.host && certificateFailure(item)));
+    const installFailed = state?.iosCertificate?.[row.device] === 'failed' &&
+        (configured || (snapshot.automaticHTTPS && row.diagnostic !== 'tls_non_http'));
+    if (live && device.platform === 'ios' && (rejected || installFailed)) {
+        const action = httpsAction(row);
+        const result = action?.id ? state.httpsActions?.[action.id] : undefined;
+        if (action?.pending || (action?.id && !result)) {
+            help('正在重新安装模拟器调试证书…');
+        } else if (result?.applied && row.startedAt <= action.startedAt) {
+            help('证书已重新安装，正在等待 App 的新连接。');
+        } else {
+            help(action?.error || result?.error || (rejected ? 'App 未接受调试证书。' : '自动安装模拟器调试证书失败。'));
+            click(content, '重试模拟器证书', () => void retrySimulatorCertificate(row));
+        }
+        return;
+    }
+    if (live && device.avdName && rejected) {
+        const certificate = state.androidCertificate?.[row.device];
+        const staged = certificate?.avd === device.avdName && certificate.status === 'ready';
+        help(staged ? 'Android 未接受调试证书。证书已放到模拟器下载目录，可在系统设置中安装。'
+            : 'Android App 未接受调试证书。请检查模拟器证书和 App 的 Debug 信任设置。');
+        click(content, '设置 Android HTTPS', () => selectAndroidHTTPS(device.udid));
+        return;
+    }
+    if (!configured && automatic === 'passthrough') {
+        help('自动解密握手失败，后续连接保持加密透传。');
+    } else if (row.kind === 'tls_error') {
+        help('此连接未获得可读取的 HTTPS 请求。');
+    } else if (automatic === 'remembered') {
+        help('域名已自动记住，新连接会尝试解密。');
+    } else if (live && configured && !rejected) {
+        help('域名已配置解密，等待 App 建立新连接。');
+    } else {
+        const reasons = {
+            https_auto_disabled: '连接建立时自动解密已关闭，保持加密透传。',
+            https_ios_certificate: '连接建立时模拟器调试证书尚未就绪。',
+            https_certificate_passthrough: '客户端未接受调试证书，后续连接保持加密透传。',
+            auto_tls_passthrough: '自动解密握手失败，后续连接保持加密透传。',
+            tls_non_http: '连接协商的协议未识别为 HTTPS，保持加密透传。',
+        };
+        help(reasons[row.diagnostic] ?? (live && snapshot.automaticHTTPS
+            ? '此记录尚未解密。App 建立新的 HTTPS 连接时会自动尝试。'
+            : '此记录只有加密连接信息。'));
+    }
+    if (live && (row.kind === 'tls_error' || automatic === 'passthrough')) click(content, 'HTTPS 设置', openHTTPSSettings);
 }
 function ms(value) { return value == null ? '—' : value.toFixed(1) + ' ms'; }
 
@@ -387,6 +463,7 @@ async function renderDetail() {
         title.title = row.url;
         const controls = add(head, 'div', '', 'detail-actions');
         if (isRequest(row)) {
+            if (row.kind === 'http' && row.url.startsWith('https://')) showHTTPSDecrypted(controls);
             copyButton(controls, '复制 URL', row.url);
             if (typeof copyRequestFormat === 'function') {
                 click(controls, '复制 cURL', () => void copyRequestFormat(row, 'curl'));
@@ -396,67 +473,7 @@ async function renderDetail() {
         click(controls, '只看此域名', () => { focusedHost = row.host; applyFilters(); });
         badge(controls, row);
         if (!isRequest(row)) {
-            const content = add(view, 'div', '', 'content');
-            facts(content, [['设备', row.deviceName], ['状态', row.statusText]]);
-            const later = nextHTTPSRequest(row);
-            if (later) {
-                add(content, 'p', '此设备随后已抓到该域名的 HTTPS 接口。', 'connection-help muted');
-                click(content, '查看最新请求', () => openHTTPSRequest(later));
-                return;
-            }
-            const device = snapshot?.state.devices?.find(item => item.udid === row.device);
-            const scoped = snapshot?.state.deviceDecryptDomains?.[row.device] ?? [];
-            const alreadyEnabled = hostMatches(row.host, [...(snapshot?.state.decryptDomains ?? []), ...scoped]);
-            const trustFailed = snapshot?.state.iosCertificate?.[row.device] === 'failed';
-            const live = snapshot?.running && !snapshot?.stopping && device?.state === 'active';
-            if (live && device.avdName && (certificateFailure(row) || row.kind === 'tunnel')) {
-                click(content, '设置 Android HTTPS', () => selectAndroidHTTPS(device.udid));
-            }
-            const automatic = automaticHTTPSStatus(row);
-            if (!alreadyEnabled && automatic === 'passthrough') {
-                add(content, 'p', '自动解密握手失败，后续连接将保持加密透传。', 'connection-help muted');
-                return;
-            }
-            if (!alreadyEnabled && automatic === 'remembered') {
-                add(content, 'p', '此域名已自动记住，新的连接会尝试解密。', 'connection-help muted');
-                return;
-            }
-            if (live && device.platform === 'ios' && (certificateFailure(row) || (row.kind === 'tunnel' && (!alreadyEnabled || trustFailed)))) {
-                const action = httpsAction(row);
-                const result = action?.id ? snapshot?.state.httpsActions?.[action.id] : undefined;
-                const preparing = Boolean(action?.pending || (action?.id && !result));
-                const retry = certificateFailure(row) || trustFailed || Boolean(result?.applied);
-                const button = click(content, preparing ? '正在准备模拟器…' : retry ? '重试模拟器证书' : '记住域名并解密',
-                    () => void prepareSimulatorHTTPS(row, retry));
-                button.disabled = preparing;
-                if (action?.error || result?.error) {
-                    add(content, 'p', action?.error || result.error, 'connection-help muted');
-                } else if (result?.applied) {
-                    add(content, 'p', '证书已安装，正在等待 App 的新连接。', 'connection-help muted');
-                } else if (!preparing) {
-                    add(content, 'p', '此域名会保存到这台模拟器，下次抓包自动启用。', 'connection-help muted');
-                }
-                return;
-            }
-            if (row.kind === 'tls_error') {
-                const hint = device?.platform === 'android' && certificateFailure(row)
-                    ? 'Android App 拒绝了调试证书，HTTPS 正文未进入代理。可检查应用 Debug 构建的证书信任配置。'
-                    : '核对当前 App 的调试证书配置。';
-                add(content, 'p', hint, 'connection-help muted');
-            } else {
-                add(content, 'p', '代理看到了 HTTPS 连接。接口路径和正文仍在加密通道内。', 'connection-help muted');
-                if (live && !alreadyEnabled) {
-                    click(content, '解密此域名', async () => {
-                        byId('tls-settings').open = true;
-                        try {
-                            await rpc('decryptDomains', {device: row.device, domains: [...new Set([...scoped, row.host])].join(', ')});
-                            byId('trust-status').textContent = '已为 ' + row.deviceName + ' 设置域名，会重新建立相关连接。';
-                        } catch (error) {
-                            showError(String(error));
-                        }
-                    });
-                }
-            }
+            renderConnection(add(view, 'div', '', 'content'), row);
             return;
         }
         const tabRow = add(top, 'div', '', 'tabs');
@@ -645,11 +662,20 @@ function updateAndroidHTTPSControls() {
     const key = byId('android-https-device').value;
     const device = snapshot?.state.devices?.find(item => item.udid === key);
     const active = Boolean(device?.avdName && device.state === 'active' && snapshot.running && !snapshot.stopping);
-    const enabled = active && snapshot.state.automaticHTTPS?.androidDevices?.[key] === device.avdName;
+    const automatic = active && snapshot.automaticHTTPS;
+    const enabled = automatic && snapshot.state.automaticHTTPS?.androidDisabled?.[key] !== device.avdName;
     const button = byId('android-enable-https');
-    button.textContent = enabled ? '关闭此设备自动解密' : '证书已安装，启用';
-    button.disabled = !active;
+    button.textContent = enabled ? '暂停此设备自动解密' : '恢复此设备自动解密';
+    button.disabled = !automatic;
     byId('android-certificate').disabled = !active;
+    byId('android-retry-https').disabled = !automatic;
+    const help = byId('android-https-status');
+    if (help.dataset.device !== key || help.dataset.enabled !== String(enabled)) {
+        help.dataset.device = key;
+        help.dataset.enabled = String(enabled);
+        help.textContent = enabled ? '新 HTTPS 连接会自动尝试解密。安装或更新调试证书后，可重试先前失败的连接。' :
+            '此模拟器的自动解密已暂停。';
+    }
     return enabled;
 }
 
@@ -748,11 +774,12 @@ function update(state) {
         : '调试域名会保存，下次抓包自动启用。');
     const automatic = byId('auto-https');
     if (!automatic.disabled) automatic.checked = state.automaticHTTPS ?? true;
+    byId('manual-tls').hidden = automatic.checked;
     const automaticScopes = state.state.automaticHTTPS;
     const learned = Object.values(automaticScopes?.remembered ?? {}).reduce((count, hosts) => count + hosts.length, 0);
     byId('auto-https-status').textContent = automaticScopes?.error || (automatic.checked
-        ? `从已配置的调试域名识别同环境域名，已自动记住 ${learned} 项。`
-        : '已关闭自动识别，已配置的调试域名仍可解密。');
+        ? `发现 HTTPS 连接时自动尝试解密，已记住 ${learned} 项。`
+        : '自动发现已关闭，手动指定的域名仍可解密。');
     const routes = JSON.stringify(devices);
     if (routeSignature !== routes) {
         routeSignature = routes;
@@ -914,6 +941,7 @@ byId('auto-https').onchange = async event => {
         control.checked = snapshot?.automaticHTTPS ?? true;
         showError(String(error));
     } finally {
+        byId('manual-tls').hidden = control.checked;
         control.disabled = false;
     }
 };
@@ -925,13 +953,19 @@ byId('android-certificate').onclick = async () => {
         byId('android-https-status').textContent = '已将 DeviceLoomAI-Capture.crt 复制到下载目录。请在模拟器的安全设置中选择安装 CA 证书。';
     } catch (error) { showError(String(error)); }
 };
+byId('android-retry-https').onclick = async () => {
+    try {
+        await rpc('retryAndroidHTTPS', {device: byId('android-https-device').value});
+        byId('android-https-status').textContent = '等待 App 建立新的 HTTPS 连接。';
+    } catch (error) { showError(String(error)); }
+};
 byId('android-enable-https').onclick = async () => {
     const device = byId('android-https-device').value;
     const enabled = !updateAndroidHTTPSControls();
     try {
         await rpc('androidAutomaticHTTPS', {device, enabled});
         byId('android-https-status').textContent = enabled
-            ? '已启用。新连接会尝试解密同环境的调试域名。' : '已关闭此模拟器的自动解密。';
+            ? '已恢复。新的 HTTPS 连接会自动尝试解密。' : '已暂停此模拟器的自动解密。';
     } catch (error) { showError(String(error)); }
 };
 byId('trust-device').onchange = () => { byId('trust-ios').disabled = !byId('trust-device').value; };

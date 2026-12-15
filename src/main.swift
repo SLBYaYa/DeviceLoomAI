@@ -11,12 +11,16 @@ import ObjectiveC
 // MARK: - Tile (card with phone bezel + live IOSurface)
 
 final class SimTile: NSView {
+    private static let cardHighlight = IssuePanelSurface.color(0xFCFCFD, 0x313337)
+    private static let cardTint = IssuePanelSurface.color(0xF2F4F7, 0x222427)
     let displayView = NSView(frame: .zero)
     let bezel = BezelView()
+    private let cardSurface = CAGradientLayer()
     private let rotatedScreen = CALayer()
     private let previewBlackout = CALayer()
     private let contact = CALayer()
-    private let resources = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let resources = WorkbenchButton(symbol: "ellipsis.circle", label: "设备操作")
+    private let resourcesMenu = NSMenu()
     var device: AnyObject?
     var deviceName = "?"
     var curSurface: AnyObject?
@@ -137,11 +141,18 @@ final class SimTile: NSView {
         return android == nil ? udid : "android:" + udid
     }
 
-    private func refreshChromeColors() {
+    fileprivate func refreshChromeColors() {
+        let opaque = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+            cardSurface.colors = [
+                Self.cardHighlight.withAlphaComponent(opaque ? 1 : 0.78).cgColor,
+                Self.cardTint.withAlphaComponent(opaque ? 1 : 0.60).cgColor,
+            ]
             layer?.borderColor = NSColor.separatorColor.cgColor
         }
+        CATransaction.commit()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -164,15 +175,22 @@ final class SimTile: NSView {
         self.device = device
         super.init(frame: .zero)
         wantsLayer = true
-        refreshChromeColors()
         layer?.cornerRadius = 10
         layer?.borderWidth = 0.6
+        cardSurface.name = "deviceCardSurface"
+        cardSurface.cornerRadius = 10
+        cardSurface.masksToBounds = true
+        cardSurface.startPoint = CGPoint(x: 0.5, y: 1)
+        cardSurface.endPoint = CGPoint(x: 0.5, y: 0)
+        layer?.insertSublayer(cardSurface, at: 0)
+        refreshChromeColors()
 
         // header: index + name + icon
         let idx = indexLabel
         idx.stringValue = String(index)
-        idx.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        idx.textColor = .secondaryLabelColor
+        idx.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        idx.textColor = WorkbenchChrome.muted
+        idx.setContentCompressionResistancePriority(.required, for: .horizontal)
         let tl = deviceTitle
         tl.stringValue = name
         tl.setAccessibilityIdentifier("deviceCardTitle")
@@ -180,36 +198,41 @@ final class SimTile: NSView {
         tl.toolTip = name
         tl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tl.lineBreakMode = .byTruncatingTail
-        resources.isBordered = false
-        resources.addItem(withTitle: "")
-        resources.setAccessibilityLabel("设备操作")
+        resources.target = self
+        resources.action = #selector(openDeviceResources)
+        resources.setAccessibilityRole(.menuButton)
+        resources.setAccessibilityIdentifier("deviceCardActions")
         resources.toolTip = "设备操作 · " + name
-        if let menu = resources.menu { deviceMenu.populate(menu) }
+        deviceMenu.populate(resourcesMenu)
         let contextMenu = NSMenu()
         deviceMenu.populate(contextMenu)
         self.menu = contextMenu
         if wiredIPhone == nil {
             recordingChanged(DeviceRecording.isRecording(udid))
-        } else {
-            resources.item(at: 0)?.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "真机操作")
         }
-        let focus = NSButton(image: NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right",
-            accessibilityDescription: "切换单设备视图")!, target: self, action: #selector(focusDevice))
-        focus.isBordered = false
-        focus.toolTip = "切换单设备视图"
-        let mini = NSButton(image: NSImage(systemSymbolName: "pip.enter", accessibilityDescription: "缩为悬浮小窗")!,
-                            target: self, action: #selector(openMini))
-        mini.isBordered = false
-        mini.toolTip = "缩为悬浮小窗"
-        dragGrip.image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "拖动排序")
+        let focus = WorkbenchButton(symbol: "arrow.up.left.and.arrow.down.right", label: "切换单设备视图",
+                                    target: self, action: #selector(focusDevice))
+        focus.setAccessibilityIdentifier("deviceCardFocus")
+        let mini = WorkbenchButton(symbol: "pip.enter", label: "缩为悬浮小窗", target: self, action: #selector(openMini))
+        mini.setAccessibilityIdentifier("deviceCardMini")
+        for button in [resources, mini, focus] {
+            button.widthAnchor.constraint(equalToConstant: 26).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        }
+        let actions = WorkbenchChrome.group([resources, mini, focus], height: 32)
+        actions.identifier = NSUserInterfaceItemIdentifier("deviceCardActionGroup")
+        dragGrip.image = WorkbenchChrome.icon("grip")
+        dragGrip.imageScaling = .scaleNone
+        dragGrip.setAccessibilityLabel("拖动排序")
         dragGrip.setAccessibilityIdentifier("deviceReorderHandle")
-        dragGrip.contentTintColor = .secondaryLabelColor
+        dragGrip.contentTintColor = WorkbenchChrome.muted
         dragGrip.toolTip = "拖动卡片调整顺序"
         dragGrip.isHidden = true
-        dragGrip.widthAnchor.constraint(equalToConstant: 14).isActive = true
-        header = NSStackView(views: [dragGrip, idx, tl, NSView(), resources, mini, focus])
+        dragGrip.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        header = NSStackView(views: [dragGrip, idx, tl, NSView(), actions])
         header.orientation = .horizontal
-        header.spacing = 6
+        header.alignment = .centerY
+        header.spacing = 4
         header.translatesAutoresizingMaskIntoConstraints = false
 
         displayView.wantsLayer = true
@@ -234,10 +257,10 @@ final class SimTile: NSView {
         addSubview(bezel)
         addSubview(shortcuts)
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+            header.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            header.heightAnchor.constraint(equalToConstant: 22)
+            header.heightAnchor.constraint(equalToConstant: 32)
         ])
         displayView.layer?.masksToBounds = true
         displayView.layer?.addSublayer(rotatedScreen)
@@ -333,12 +356,20 @@ final class SimTile: NSView {
 
     func recordingChanged(_ active: Bool) {
         shortcuts.showRecording(active)
-        let symbol = active ? "record.circle.fill" : "ellipsis.circle"
-        resources.item(at: 0)?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: active ? "正在录屏" : "设备操作")
-        resources.contentTintColor = active ? .systemRed : nil
-        for menu in [resources.menu, self.menu] {
+        resources.image = WorkbenchChrome.icon(active ? "record.circle" : "ellipsis.circle")
+        resources.statusTintColor = active ? WorkbenchChrome.danger : nil
+        resources.setAccessibilityValue(active ? "正在录屏" : nil)
+        let menus: [NSMenu?] = [resourcesMenu, menu]
+        for menu in menus {
             menu?.items.first { $0.representedObject as? String == "record" }?.title = active ? "停止录屏" : "开始录屏…"
         }
+    }
+
+    @objc private func openDeviceResources() {
+        let y = resources.isFlipped ? resources.bounds.maxY + 2 : resources.bounds.minY - 2
+        resources.showsAccentBackground = true
+        defer { resources.showsAccentBackground = false }
+        resourcesMenu.popUp(positioning: nil, at: NSPoint(x: resources.bounds.minX, y: y), in: resources)
     }
 
     func measureMemory() { resourceAction(nil) }
@@ -356,7 +387,8 @@ final class SimTile: NSView {
             guard prompt.runModal() == .alertFirstButtonReturn else { return }
         }
         resources.isEnabled = false
-        resources.item(at: 0)?.image = NSImage(systemSymbolName: "hourglass", accessibilityDescription: "正在读取或更新设备资源")
+        resources.image = WorkbenchChrome.icon("hourglass")
+        resources.setAccessibilityValue("正在读取或更新设备资源")
         inputQueue.async {
             defer {
                 DispatchQueue.main.async {
@@ -874,6 +906,7 @@ final class SimTile: NSView {
 
     override func layout() {
         super.layout()
+        indexLabel.isHidden = bounds.width < 188
         let dockWidth = min(shortcuts.preferredWidth, max(1, bounds.width - 10))
         let bottomSpace: CGFloat = isMini ? 4 : 9
         shortcuts.frame = NSRect(x: (bounds.width - dockWidth) / 2, y: bottomSpace,
@@ -894,6 +927,7 @@ final class SimTile: NSView {
         displayView.layer?.cornerRadius = bezel.screenRadius(inset: edge)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if cardSurface.frame != bounds { cardSurface.frame = bounds }
         previewBlackout.frame = displayView.bounds
         if device != nil {
             rotatedScreen.position = CGPoint(x: displayView.bounds.midX, y: displayView.bounds.midY)
@@ -1245,6 +1279,7 @@ final class Workspace: NSView {
     private var hiddenPreviews: Set<String>
     private let document = DeviceGridView(frame: .zero)
     private let scroll = NSScrollView()
+    private let canvasBackdrop = NSVisualEffectView()
     private let chooser = NSPopUpButton()
     private let title = NSTextField(labelWithString: "设备工作台")
     private let summary = NSTextField(labelWithString: "")
@@ -1278,9 +1313,11 @@ final class Workspace: NSView {
     private var displayLink: CADisplayLink?
     private let displayTarget = DisplayTarget()
     private var toolbar: NSStackView!
+    private static let toolbarHeight: CGFloat = 62
     private let toolbarBackground = NSVisualEffectView()
     private let toolbarDivider = NSBox()
     private let zoomRail = NSView()
+    private let zoomGlass = WorkbenchGlass(radius: 14)
     private let zoomLabel = NSTextField(labelWithString: "")
     private lazy var zoomInButton = zoomButton("plus", "放大设备工作台", #selector(zoomIn))
     private lazy var zoomOutButton = zoomButton("minus", "缩小设备工作台", #selector(zoomOut))
@@ -1290,8 +1327,12 @@ final class Workspace: NSView {
     private lazy var agentPanel = AgentPanel()
     private let launch = NSPopUpButton(frame: .zero, pullsDown: true)
     private var capturePane: NetworkCapture?
-    private lazy var captureButton = NSButton(title: "抓包", image: NSImage(systemSymbolName: "network", accessibilityDescription: nil)!,
-                                               target: self, action: #selector(toggleCapture))
+    private lazy var captureButton = WorkbenchButton(symbol: "waveform", title: "抓包", label: "全局抓包",
+                                                     target: self, action: #selector(toggleCapture))
+    private lazy var dashboardButton = WorkbenchButton(symbol: "terminal", title: "运行台", label: "运行台",
+                                                       target: self, action: #selector(openDashboard))
+    private lazy var captureButtonWidth = captureButton.widthAnchor.constraint(equalToConstant: 72)
+    private lazy var dashboardButtonWidth = dashboardButton.widthAnchor.constraint(equalToConstant: 78)
 
     override var isFlipped: Bool { true }
 
@@ -1303,9 +1344,12 @@ final class Workspace: NSView {
     private func refreshWorkspaceColor() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = NSColor.underPageBackgroundColor.cgColor
-            zoomRail.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-            zoomRail.layer?.borderColor = NSColor.separatorColor.cgColor
         }
+    }
+
+    @objc private func updateTransparency() {
+        canvasBackdrop.isHidden = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        for tile in tiles { tile.refreshChromeColors() }
     }
 
     override convenience init(frame: NSRect) {
@@ -1323,40 +1367,48 @@ final class Workspace: NSView {
         wantsLayer = true
         title.font = .systemFont(ofSize: 18, weight: .semibold)
         summary.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        summary.textColor = .secondaryLabelColor
-        chooser.controlSize = .small
-        launch.controlSize = .small
+        summary.textColor = WorkbenchChrome.muted
+        WorkbenchChrome.styleMenu(chooser)
+        WorkbenchChrome.styleMenu(launch)
         chooser.target = self
         chooser.action = #selector(selectDevice)
         chooser.setAccessibilityLabel("选择设备视图")
         launch.addItem(withTitle: "启动设备")
+        launch.item(at: 0)?.image = WorkbenchChrome.icon("plus")
         launch.menu?.delegate = self
-        let reload = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "刷新设备")!,
-                              target: self, action: #selector(refreshDevices))
+        let reload = WorkbenchButton(symbol: "arrow.clockwise", label: "刷新设备", target: self, action: #selector(refreshDevices))
         reload.toolTip = "刷新运行中的设备"
-        let dashboard = NSButton(title: "运行台", target: self, action: #selector(openDashboard))
-        dashboard.toolTip = "打开本机运行历史和设备控制台"
-        let agent = NSButton(image: NSImage(systemSymbolName: "sparkles", accessibilityDescription: "开发 Agent")!,
-                             target: self, action: #selector(openAgentPanel))
-        agent.toolTip = "开发 Agent"
-        let issues = NSButton(image: NSImage(systemSymbolName: "bubble.left.and.bubble.right", accessibilityDescription: "问题清单")!,
-                              target: self, action: #selector(openIssueInbox))
+        dashboardButton.toolTip = "打开本机运行历史和设备控制台"
+        let agent = WorkbenchButton(symbol: "sparkles", label: "开发 Agent", target: self, action: #selector(openAgentPanel))
+        let issues = WorkbenchButton(symbol: "list.bullet.rectangle", label: "问题清单", target: self, action: #selector(openIssueInbox))
         issues.toolTip = "查看所有设备的问题标注"
-        captureButton.toolTip = "全局抓包"
-        captureButton.setAccessibilityLabel("全局抓包")
+        let appearance = AppAppearance.shared.toolbarButton()
         let identity = NSStackView(views: [title, summary])
         identity.orientation = .vertical
         identity.alignment = .leading
-        identity.spacing = 2
-        let devices = NSStackView(views: [chooser, launch])
-        devices.spacing = 8
-        let actions = NSStackView(views: [captureButton, dashboard, agent, issues, AppAppearance.shared.toolbarButton(), reload])
-        actions.spacing = 6
-        for control in actions.views.compactMap({ $0 as? NSControl }) { control.controlSize = .small }
-        toolbar = NSStackView(views: [identity, devices, NSView(), actions])
-        toolbar.spacing = 18
+        identity.spacing = 3
+        let devices = WorkbenchChrome.group([chooser, launch])
+        let captureTools = WorkbenchChrome.group([captureButton, dashboardButton])
+        let utilities = WorkbenchChrome.group([agent, issues, appearance, reload])
+        for control in [chooser, launch, captureButton, dashboardButton, agent, issues, appearance, reload] as [NSView] {
+            control.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        }
+        for control in [agent, issues, reload] { control.widthAnchor.constraint(equalToConstant: 34).isActive = true }
+        appearance.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        launch.widthAnchor.constraint(greaterThanOrEqualToConstant: 94).isActive = true
+        NSLayoutConstraint.activate([captureButtonWidth, dashboardButtonWidth])
+        toolbar = NSStackView(views: [identity, devices, captureTools, utilities, NSView()])
+        toolbar.spacing = 10
         toolbar.alignment = .centerY
-        toolbarBackground.material = .headerView
+        // One compositor backdrop for the canvas, underneath the scroll view and all live previews.
+        canvasBackdrop.material = .sidebar
+        canvasBackdrop.blendingMode = .behindWindow
+        canvasBackdrop.state = .active
+        addSubview(canvasBackdrop)
+        updateTransparency()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(updateTransparency),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        toolbarBackground.material = .titlebar
         toolbarBackground.blendingMode = .withinWindow
         toolbarDivider.boxType = .separator
         addSubview(toolbarBackground)
@@ -1364,16 +1416,15 @@ final class Workspace: NSView {
         addSubview(toolbar)
         restore.isHidden = true
         addSubview(restore)
-        chooser.widthAnchor.constraint(equalToConstant: 138).isActive = true
+        chooser.widthAnchor.constraint(equalToConstant: 132).isActive = true
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.documentView = document
         document.moveCard = { [weak self] source, target, after in self?.moveDevice(source, relativeTo: target, after: after) ?? false }
         addSubview(scroll)
-        zoomRail.wantsLayer = true
-        zoomRail.layer?.cornerRadius = 10
-        zoomRail.layer?.borderWidth = 1
+        zoomRail.addSubview(zoomGlass)
+        zoomGlass.autoresizingMask = [.width, .height]
         zoomLabel.font = .monospacedDigitSystemFont(ofSize: 9, weight: .medium)
         zoomLabel.textColor = .secondaryLabelColor
         zoomLabel.alignment = .center
@@ -1391,7 +1442,11 @@ final class Workspace: NSView {
         }
     }
     required init?(coder: NSCoder) { fatalError() }
-    deinit { displayLink?.invalidate(); inventoryTimer?.invalidate() }
+    deinit {
+        displayLink?.invalidate()
+        inventoryTimer?.invalidate()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if let window {
@@ -1460,7 +1515,8 @@ final class Workspace: NSView {
             self?.needsLayout = true
         }
         panel.onActivity = { [weak self] active in
-            self?.captureButton.contentTintColor = active ? .systemBlue : nil
+            self?.captureButton.isAccent = active
+            self?.captureButton.showsAccentBackground = active
             self?.captureButton.toolTip = active ? "全局抓包进行中" : "全局抓包"
         }
         capturePane = panel
@@ -1636,13 +1692,8 @@ final class Workspace: NSView {
     }
 
     @objc private func selectDevice() { focus(chooser.selectedItem?.representedObject as? String) }
-    private func zoomButton(_ symbol: String, _ name: String, _ action: Selector) -> NSButton {
-        let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!, target: self, action: action)
-        button.bezelStyle = .rounded
-        button.controlSize = .small
-        button.toolTip = name
-        button.setAccessibilityLabel(name)
-        return button
+    private func zoomButton(_ symbol: String, _ name: String, _ action: Selector) -> WorkbenchButton {
+        WorkbenchButton(symbol: symbol, label: name, target: self, action: action)
     }
 
     @objc private func zoomIn() { changeZoom(by: 0.15) }
@@ -1739,25 +1790,34 @@ final class Workspace: NSView {
             capturePane?.frame = .zero
             restore.frame = NSRect(x: 6, y: 2, width: bounds.width - 12, height: 24)
             scroll.frame = NSRect(x: 0, y: 28, width: bounds.width, height: max(1, bounds.height - 28))
+            canvasBackdrop.frame = scroll.frame
             document.frame = NSRect(origin: .zero, size: scroll.contentView.bounds.size)
             tiles.first(where: { !$0.isHidden })?.frame = document.bounds
             empty.isHidden = true
             return
         }
 
-        let narrow = bounds.width < 790
-        captureButton.imagePosition = narrow ? .imageOnly : .imageLeading
-        toolbar.spacing = narrow ? 12 : 20
-        toolbarBackground.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 58)
-        toolbarDivider.frame = NSRect(x: 0, y: 57, width: bounds.width, height: 1)
-        toolbar.frame = NSRect(x: 18, y: 8, width: max(1, bounds.width - 36), height: 42)
+        let header = Self.toolbarHeight
+        let narrow = bounds.width < 720
+        let captureWidth: CGFloat = narrow ? 34 : 72
+        if captureButtonWidth.constant != captureWidth {
+            captureButtonWidth.constant = captureWidth
+            dashboardButtonWidth.constant = narrow ? 34 : 78
+            for button in [captureButton, dashboardButton] {
+                button.imagePosition = narrow ? .imageOnly : .imageLeading
+            }
+        }
+        toolbarBackground.frame = NSRect(x: 0, y: 0, width: bounds.width, height: header)
+        toolbarDivider.frame = NSRect(x: 0, y: header - 1, width: bounds.width, height: 1)
+        toolbar.frame = NSRect(x: 16, y: 10, width: max(1, bounds.width - 32), height: 42)
         let paneWidth = capturePane?.isHidden == false ? min(720, max(330, floor(bounds.width * 0.54))) : 0
         let railWidth: CGFloat = 56
-        scroll.frame = NSRect(x: railWidth, y: 58, width: max(1, bounds.width - paneWidth - railWidth),
-                              height: max(1, bounds.height - 58))
-        capturePane?.frame = NSRect(x: scroll.frame.maxX, y: 58, width: paneWidth, height: scroll.frame.height)
+        scroll.frame = NSRect(x: railWidth, y: header, width: max(1, bounds.width - paneWidth - railWidth),
+                              height: max(1, bounds.height - header))
+        canvasBackdrop.frame = NSRect(x: 0, y: header, width: scroll.frame.maxX, height: scroll.frame.height)
+        capturePane?.frame = NSRect(x: scroll.frame.maxX, y: header, width: paneWidth, height: scroll.frame.height)
 
-        zoomRail.frame = NSRect(x: 10, y: 72, width: 38, height: 119)
+        zoomRail.frame = NSRect(x: 10, y: header + 14, width: 38, height: 119)
         zoomInButton.frame = NSRect(x: 4, y: 87, width: 30, height: 26)
         zoomLabel.frame = NSRect(x: 0, y: 70, width: 38, height: 13)
         zoomOutButton.frame = NSRect(x: 4, y: 40, width: 30, height: 26)
@@ -1776,7 +1836,7 @@ final class Workspace: NSView {
         zoomInButton.isEnabled = selected == nil && !visible.isEmpty &&
             layoutZoom * DeviceCanvasLayout.standardWidth < min(width, DeviceCanvasLayout.maximumWidth) - 1
         zoomOutButton.isEnabled = selected == nil && !visible.isEmpty && !canvas.usesHeightLimit && canvas.cardWidth > DeviceCanvasLayout.minimumWidth + 1
-        fitButton.contentTintColor = zoom == nil && selected == nil ? .controlAccentColor : nil
+        fitButton.isAccent = zoom == nil && selected == nil
         fitButton.isEnabled = !visible.isEmpty
         document.usesColumns = selected == nil && canvas.columns > 1
         if selected != nil, let tile = visible.first {

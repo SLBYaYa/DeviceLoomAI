@@ -21,7 +21,7 @@ from mitmproxy.proxy.mode_servers import ServerInstance
 from mitmproxy.tools.dump import DumpMaster
 
 from capture_rules import ACTION_DIRECTORY, RULE_FILE, public_rule, write_json
-from capture_tls import DebugHTTPSDiscovery
+from capture_tls import DebugHTTPSDiscovery, valid_https_host
 from device_backend import android_devices, simulators, tool_path
 from devices import canonical_device, target_id
 from network_capture import BODY_LIMIT, ROOT, body, clean_headers, clean_url, encoded, put_requests, put_state, websocket_payload, writer
@@ -103,6 +103,7 @@ class Recorder:
         self.automatic_https = automatic_https
         self.automatic_connections = {}
         self.certificate_passthrough = set()
+        self.android_certificate_requests = set()
         self.network_profiles = {}
         self.debug_rules = []
         self.breakpoints = {}
@@ -120,10 +121,30 @@ class Recorder:
     def discovers_https(self, device, host):
         key = device["udid"]
         host = host.lower().rstrip(".")
-        android = self.automatic_https.android_devices.get(key) == device.get("avdName")
-        return ((device["platform"] == "ios" or (android and device.get("avdName"))) and key not in self.untrusted_ios
+        avd = device.get("avdName")
+        enabled = device["kind"] in {"simulator", "emulator"} and not (
+            avd and self.automatic_https.android_disabled.get(key) == avd)
+        return (enabled and key not in self.untrusted_ios
                 and (key, host) not in self.certificate_passthrough
-                and self.automatic_https.eligible(key, host, self.decrypt, self.device_decrypt.get(key, ())))
+                and self.automatic_https.eligible(key, host))
+
+    def tunnel_diagnostic(self, device, host):
+        key = device["udid"]
+        scoped = self.device_decrypt.get(key, ())
+        discovery = self.automatic_https
+        if (key, host) in self.certificate_passthrough:
+            return "https_certificate_passthrough"
+        if not (matches(host, self.decrypt) or matches(host, scoped)):
+            if not discovery.enabled:
+                return "https_auto_disabled"
+            if host in discovery.passthrough.get(key, ()):
+                return "auto_tls_passthrough"
+            avd = device.get("avdName")
+            if avd and discovery.android_disabled.get(key) == avd:
+                return "https_auto_disabled"
+        if key in self.untrusted_ios:
+            return "https_ios_certificate"
+        return None
 
     def set_decryption(self, domains, device, proxy, retry_host=None):
         targets = [(conn, key, host) for conn, (key, events) in self.connections.items() for host, kind in events
@@ -138,9 +159,19 @@ class Recorder:
                                         if (device is not None and key != device) or (retry_host and host != retry_host)}
         # A TLS tunnel cannot be changed in place. Only reconnect tracked tunnels that have just become eligible.
         for conn, key, host in targets:
-            if self.decrypts(key, host) and (handler := proxy.connections.get(conn)):
+            if (self.decrypts(key, host) or (key == device and host == retry_host)) and (handler := proxy.connections.get(conn)):
                 with suppress(OSError, KeyError):
                     handler.close_connection(handler.client)
+
+    def retry_decryption(self, device, host, proxy):
+        scoped = self.device_decrypt.get(device, frozenset())
+        discovery = self.automatic_https
+        if not (matches(host, self.decrypt) or matches(host, scoped)
+                or (discovery.enabled and valid_https_host(host))):
+            raise ValueError("请开启 HTTPS 自动解密后重试。")
+        self.untrusted_ios.discard(device)
+        discovery.retry(device, host)
+        self.set_decryption(scoped, device, proxy, retry_host=host)
 
     def enqueue(self, capture, details):
         host = capture["host"]
@@ -158,6 +189,8 @@ class Recorder:
         if key in events or len(events) >= 64:
             return
         events.add(key)
+        if kind == "tunnel" and diagnostic is None:
+            diagnostic = self.tunnel_diagnostic(device, host)
         url = f"https://{host}/" if ":" not in host else f"https://[{host}]/"
         self.enqueue({"id": str(uuid4()), "device": device["udid"], "deviceName": device["name"],
                       "host": host, "method": "CONNECT", "path": "/", "url": url, "status": 0,
@@ -181,36 +214,46 @@ class Recorder:
     def tls_clienthello(self, data):
         client = data.context.client
         device = self.device(client)
-        destination = (data.context.server.address or ("", 0))[0].lower().rstrip(".")
+        destination, port = data.context.server.address or ("", 0)
+        destination = destination.lower().rstrip(".")
         sni = data.client_hello.sni
         host = sni.lower().rstrip(".") if sni else destination
+        protocols = data.client_hello.alpn_protocols
+        https = any(protocol in {b"h2", b"http/1.1", b"http/1.0"} for protocol in protocols) or (not protocols and port == 443)
         if device and host and (not self.allowed or matches(host, self.allowed)):
             if self.decrypts(device["udid"], host):
                 return
-            if sni and (host == destination or CAPTURE_DEVICE.get()) and self.discovers_https(device, host):
+            if https and (host == destination or CAPTURE_DEVICE.get()) and self.discovers_https(device, host):
                 self.automatic_connections[client.id] = (device["udid"], host)
                 return
         data.ignore_connection = True
-        self.connection(client, host)
+        self.connection(client, host, diagnostic=None if https else "tls_non_http")
 
-    def automatic_tls_failed(self, client):
+    def automatic_tls_failed(self, client, rejected_certificate=False):
         attempt = self.automatic_connections.pop(client.id, None)
         if not attempt:
             return False
         device, host = attempt
         self.automatic_https.update(device, host, passthrough=True)
-        self.connection(client, host, "tls_error", "自动解密握手失败，后续连接将透传", "auto_tls_passthrough")
+        if rejected_certificate:
+            self.connection(client, host, "tls_error", "客户端未接受调试证书，后续连接将透传", "client_certificate")
+        else:
+            self.connection(client, host, "tls_error", "自动解密握手失败，后续连接将透传", "auto_tls_passthrough")
         return True
 
     def tls_failed_client(self, data):
         client = data.context.client
-        if self.automatic_tls_failed(client):
-            return
         device = self.device(client)
+        error = (data.conn.error or "").lower()
+        rejected_certificate = "certificate" in error or "unknown ca" in error
+        automatic_failed = self.automatic_tls_failed(client, rejected_certificate)
         host = client.sni or (data.context.server.address or ("", 0))[0]
-        if device and host and self.decrypts(device["udid"], host):
-            error = (data.conn.error or "").lower()
-            rejected_certificate = "certificate" in error or "unknown ca" in error
+        explicit_failed = device and host and self.decrypts(device["udid"], host)
+        if rejected_certificate and (automatic_failed or explicit_failed) and device and device["kind"] == "emulator" and device.get("avdName"):
+            self.android_certificate_requests.add((device["udid"], device["avdName"]))
+        if automatic_failed:
+            return
+        if explicit_failed:
             description = "客户端未接受调试证书" if rejected_certificate else "客户端 TLS 握手失败"
             self.connection(client, host, "tls_error", description, "client_certificate" if rejected_certificate else None)
             if rejected_certificate:
@@ -696,7 +739,7 @@ async def monitor_ios(root, redirector, recorder, chosen, state, db):
                     state["devices"].append(dict(device, state="connecting"))
                 if key not in available:
                     recorder.untrusted_ios.add(key)
-            await prepare_configured_simulators(root, devices, recorder, state, recorder.decrypt)
+            await prepare_simulator_certificates(root, devices, recorder, state, recorder.decrypt)
             redirector.devices = devices
             available = current
             changed = True
@@ -809,6 +852,29 @@ async def monitor_android(master, proxy, android, ports, chosen, state, db):
                 put_state(db, state)
 
 
+async def stage_android_certificates(root, android, requests, state, db):
+    certificate = str(root / "ca/mitmproxy-ca-cert.pem")
+    attempted = set()
+    while True:
+        for device, avd in requests - attempted:
+            if not any(route["udid"] == device and route.get("avdName") == avd and route["state"] == "active"
+                       for route in state["devices"]):
+                continue
+            attempted.add((device, avd))
+            serial = target_id(device)
+            try:
+                name = (await android.command(serial, "emu", "avd", "name")).splitlines()
+                if not name or name[0] != avd:
+                    continue
+                await android.command(serial, "push", certificate, "/sdcard/Download/DeviceLoomAI-Capture.crt")
+                status = "ready"
+            except (OSError, ValueError, TimeoutError):
+                status = "failed"
+            state["androidCertificate"][device] = {"avd": avd, "status": status}
+            put_state(db, state)
+        await asyncio.sleep(.5)
+
+
 def saved_scopes(path, previous):
     try:
         if path.is_file():
@@ -836,9 +902,10 @@ def save_scopes(path, scopes):
     draft.replace(path)
 
 
-async def prepare_configured_simulators(root, devices, recorder, state, domains):
+async def prepare_simulator_certificates(root, devices, recorder, state, domains):
     targets = [device["udid"] for device in devices if device["platform"] == "ios"
-               and device["udid"] in recorder.untrusted_ios and (domains or recorder.device_decrypt.get(device["udid"]))]
+               and device["udid"] in recorder.untrusted_ios
+               and (recorder.automatic_https.enabled or domains or recorder.device_decrypt.get(device["udid"]))]
     if not targets:
         return
     certificate = root / "ca/mitmproxy-ca-cert.pem"
@@ -873,7 +940,7 @@ async def apply_decryption(config, updated, recorder, state, db, proxy, scopes_p
                         raise ValueError("设备尚未接入。")
                 domains = patterns(domains)
                 if device is None:
-                    await prepare_configured_simulators(config.parent, state["devices"], recorder, state, domains)
+                    await prepare_simulator_certificates(config.parent, state["devices"], recorder, state, domains)
                 else:
                     save_scopes(scopes_path, {**recorder.device_decrypt, device: domains})
                 recorder.set_decryption(domains, device, proxy)
@@ -887,7 +954,7 @@ async def apply_decryption(config, updated, recorder, state, db, proxy, scopes_p
         return updated
 
 
-def apply_automatic_https(config, updated, recorder):
+async def apply_automatic_https(config, updated, recorder, state):
     try:
         signature = config.stat().st_mtime_ns
         if signature == updated:
@@ -895,27 +962,30 @@ def apply_automatic_https(config, updated, recorder):
         request = json.loads(config.read_text())
         if request.get("pid") == os.getpid() and isinstance(request.get("enabled"), bool):
             discovery = recorder.automatic_https
+            turned_on = request["enabled"] and not discovery.enabled
             discovery.enabled = request["enabled"]
-            if "androidDevices" in request:
-                desired = android_tls_devices(request["androidDevices"])
-                reenrolled = {key for key, name in desired.items() if discovery.android_devices.get(key) != name}
-                recorder.certificate_passthrough = {(key, host) for key, host in recorder.certificate_passthrough
-                                                    if key not in reenrolled}
-                for device in reenrolled:
-                    if discovery.passthrough.pop(device, None):
-                        discovery.dirty = True
-                discovery.android_devices = desired
+            if "androidDisabled" in request:
+                discovery.android_disabled = android_tls_devices(request["androidDisabled"])
+            retried = android_tls_devices(request.get("retryAndroid"))
+            for route in state["devices"]:
+                key, avd = route["udid"], route.get("avdName")
+                if not avd or retried.get(key) != avd or route["state"] != "active":
+                    continue
+                recorder.certificate_passthrough = {(target, host) for target, host in recorder.certificate_passthrough if target != key}
+                discovery.retry_device(key)
+            if turned_on:
+                devices = [route for route in state["devices"] if route["state"] != "stopped"]
+                await prepare_simulator_certificates(config.parent, devices, recorder, state, recorder.decrypt)
         return signature
     except (OSError, ValueError, TypeError, AttributeError):
         return updated
 
 
 def publish_automatic_https(discovery, state):
-    android = discovery.android_devices
-    if (not discovery.dirty and discovery.enabled == state["automaticHTTPS"]["enabled"]
-            and android == state["automaticHTTPS"]["androidDevices"]):
+    status = discovery.status()
+    if not discovery.dirty and all(value == state["automaticHTTPS"].get(key) for key, value in status.items()):
         return False
-    snapshot = {"enabled": discovery.enabled, "androidDevices": dict(android), **discovery.snapshot()}
+    snapshot = {**status, **discovery.snapshot()}
     if discovery.dirty:
         try:
             discovery.flush()
@@ -927,7 +997,7 @@ def publish_automatic_https(discovery, state):
     return True
 
 
-def apply_https_actions(directory, recorder, state, db, proxy, scopes_path):
+def apply_https_actions(directory, recorder, state, db, proxy):
     requests = sorted(directory.glob("*.json"))
     if not requests:
         return
@@ -938,18 +1008,12 @@ def apply_https_actions(directory, recorder, state, db, proxy, scopes_path):
             if request.get("pid") != os.getpid():
                 continue
             device = canonical_device(request["device"])
-            [host] = patterns(request["host"])
-            if host.startswith("*.") or not any(route["udid"] == device and route["platform"] == "ios"
+            host = request["host"].lower().rstrip(".")
+            if not valid_https_host(host) or not any(route["udid"] == device and route["platform"] == "ios"
                                                 and route["state"] == "active" for route in state["devices"]):
                 raise ValueError("请选择已接入的 iOS 模拟器和具体域名。")
-            domains = recorder.device_decrypt.get(device, frozenset()) | {host}
-            if len(domains) > 40:
-                raise ValueError("每台设备最多解密 40 个域名。")
-            save_scopes(scopes_path, {**recorder.device_decrypt, device: domains})
-            recorder.untrusted_ios.discard(device)
+            recorder.retry_decryption(device, host, proxy)
             state["iosCertificate"][device] = "ready"
-            recorder.set_decryption(domains, device, proxy, retry_host=host)
-            state["deviceDecryptDomains"][device] = sorted(domains)
             actions[path.stem] = {"applied": True}
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             actions[path.stem] = {"error": str(exc)}
@@ -1020,16 +1084,15 @@ async def serve(args, root):
     scopes_path = root / "tls-scopes.json"
     scopes = saved_scopes(scopes_path, previous)
     discovery = DebugHTTPSDiscovery(root / "auto-tls-scopes.json", args.auto_debug_https,
-                                    android_tls_devices(json.loads(args.android_debug_https)))
+                                    android_tls_devices(json.loads(args.android_disabled_https)))
     if not scopes_path.exists():
         save_scopes(scopes_path, scopes)
     if not args.resume:
         db.executescript("BEGIN IMMEDIATE; DELETE FROM websocket_messages; DELETE FROM request_marks; DELETE FROM requests; COMMIT;")
     state = {"active": False, "devices": [], "ca": str(root / "ca/mitmproxy-ca-cert.pem"), "session": str(uuid4()),
              "decryptDomains": sorted(decrypt), "deviceDecryptDomains": serialize_scopes(scopes), "decryptError": "",
-             "iosCertificate": {}, "networkProfiles": {},
-             "automaticHTTPS": {"enabled": discovery.enabled, "androidDevices": dict(discovery.android_devices),
-                                **discovery.snapshot()}}
+             "iosCertificate": {}, "androidCertificate": {}, "networkProfiles": {},
+             "automaticHTTPS": {**discovery.status(), **discovery.snapshot()}}
     config = root / "decrypt-settings.json"
     auto_config = root / "auto-https-settings.json"
     network_config = root / "network-profile.json"
@@ -1064,7 +1127,7 @@ async def serve(args, root):
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     try:
-        await prepare_configured_simulators(root, ios, recorder, state, decrypt)
+        await prepare_simulator_certificates(root, ios, recorder, state, decrypt)
         if stop.is_set():
             return
         for _ in range(100):
@@ -1095,14 +1158,15 @@ async def serve(args, root):
             monitors.append(asyncio.create_task(monitor_ios(root, redirector, recorder, chosen, state, db)))
         if android.adb and (not chosen or any(key.startswith("android:") for key in chosen)):
             monitors.append(asyncio.create_task(monitor_android(master, proxy, android, ports, chosen, state, db)))
+            monitors.append(asyncio.create_task(stage_android_certificates(root, android, recorder.android_certificate_requests, state, db)))
         profile_updated = debug_updated = auto_updated = None
         while not stop.is_set() and not worker.done() and os.getppid() == args.parent:
             await process_android_shutdowns(root, android, state, db, ports)
             updated = await apply_decryption(config, updated, recorder, state, db, proxy, scopes_path)
-            auto_updated = apply_automatic_https(auto_config, auto_updated, recorder)
+            auto_updated = await apply_automatic_https(auto_config, auto_updated, recorder, state)
             profile_updated = apply_network_profiles(network_config, profile_updated, recorder, state, db)
             debug_updated = sync_debug_rules(root, debug_updated, recorder, state, db)
-            apply_https_actions(https_actions, recorder, state, db, proxy, scopes_path)
+            apply_https_actions(https_actions, recorder, state, db, proxy)
             if recorder.pending or recorder.pending_messages:
                 put_requests(db, list(recorder.pending), list(recorder.pending_messages))
                 recorder.pending.clear()
@@ -1151,7 +1215,7 @@ def main():
     parser.add_argument("--include", default="")
     parser.add_argument("--decrypt", default="")
     parser.add_argument("--auto-debug-https", action="store_true")
-    parser.add_argument("--android-debug-https", default="{}")
+    parser.add_argument("--android-disabled-https", default="{}")
     parser.add_argument("--explicit-ios", action="store_true")
     parser.add_argument("--prepare-ios", action="store_true")
     parser.add_argument("--prepare-ca", action="store_true")
