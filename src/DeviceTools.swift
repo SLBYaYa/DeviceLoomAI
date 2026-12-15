@@ -16,8 +16,8 @@ enum DeviceTools {
         let home = FileManager.default.homeDirectoryForCurrentUser
         directories += [home.appendingPathComponent(".local/bin").path, home.appendingPathComponent("go/bin").path]
         let sdk = env["ANDROID_HOME"] ?? env["ANDROID_SDK_ROOT"] ?? home.appendingPathComponent("Library/Android/sdk").path
-        directories += [sdk + "/platform-tools", "/opt/homebrew/share/android-commandlinetools/platform-tools",
-                        "/usr/local/share/android-commandlinetools/platform-tools"]
+        let sdkRoots = [sdk, "/opt/homebrew/share/android-commandlinetools", "/usr/local/share/android-commandlinetools"]
+        directories += sdkRoots.flatMap { [$0 + "/platform-tools", $0 + "/emulator"] }
         let override = tool == "adb" ? env["SIM_USE_ADB"] : nil
         let projectTool = tool == "avdslim"
             ? Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("tools/avdslim").path : nil
@@ -89,6 +89,21 @@ enum DeviceTools {
         try withExtendedLifetime(lease) {
             let args = mode == "on" ? ["on", device, "--no-reboot"] : ["off", device]
             _ = try run("simslim", args)
+        }
+    }
+
+    static func bootIOSSimulator(_ device: String, slim: Bool = true) throws {
+        let lease = try Lease(device.uppercased())
+        try withExtendedLifetime(lease) {
+            if slim {
+                guard (try? process("simslim", [])) != nil else {
+                    throw failure("缺少 SimSlim。请运行 ./scripts/setup.sh，或从「普通启动」选择设备。")
+                }
+                _ = try run("simslim", ["boot", device])
+                _ = try run("simslim", ["on", device, "--no-reboot"])
+            } else {
+                _ = try run("xcrun", ["simctl", "bootstatus", device, "-b"])
+            }
         }
     }
 

@@ -16,11 +16,16 @@ ensure_cli() {
 }
 
 python_bin=${PYTHON:-python3}
-"$python_bin" -c 'import sys;sys.exit(0 if sys.version_info >= (3,10) else "需要 Python 3.10 或更新版本，可通过 PYTHON 指定路径")'
 xcrun --sdk iphonesimulator --show-sdk-path >/dev/null
 ensure_cli sim-use lycorp-jp/tap/sim-use || exit 1
 ensure_cli simslim mobai-app/tap/simslim || echo "SimSlim 未就绪，可按 README 补装 iOS 精简工具。" >&2
 bash ./scripts/setup-avdslim.sh || echo "avdslim 未就绪，可按 README 补装 Android 精简工具。" >&2
+PYTHON="$python_bin" ./scripts/setup-network-capture.sh || echo "抓包组件暂未安装，可稍后运行 ./scripts/setup-network-capture.sh。"
+if ! "$python_bin" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null &&
+   [ -x build/capture-venv/bin/python ]; then
+    python_bin=build/capture-venv/bin/python
+fi
+"$python_bin" -c 'import sys;sys.exit(0 if sys.version_info >= (3,10) else "需要 Python 3.10 或更新版本，可通过 PYTHON 指定路径")'
 ./build.sh
 "$python_bin" -m venv build/agent-venv
 build/agent-venv/bin/python -m pip --disable-pip-version-check install -r agent/requirements.txt

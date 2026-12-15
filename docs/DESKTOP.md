@@ -2,6 +2,8 @@
 
 从项目的 `build/DeviceLoomAI.app` 打开工作台。工作台会扫描已启动的 iOS 模拟器、ADB 已授权的 Android 设备，以及已配对并通过 USB 连接的 iPhone、iPad。窗口可见时每六秒更新列表，也可以手动刷新。点击「运行台」进入本机 Web 运行台，首次使用该入口先执行 `./scripts/setup.sh`。
 
+设备区左侧的加号和减号会调整整组设备的大小。点击「适配全部设备」会退出单台视图，并按当前可用空间排列设备。打开或关闭右侧抓包面板时，适配模式会重新计算布局。
+
 USB 真机首次连接时，iPhone、iPad 需要解锁并信任 Mac，在 Xcode 中完成配对。工作台优先通过 Apple Core Media I/O 和 AVFoundation 接收 USB 实时画面，只显示最新一帧。卡片隐藏后会暂停视频。视频暂不可用时，工作台使用 Xcode 的设备截图继续预览。手动保存 PNG 仍通过 Xcode 截图，需要目标设备支持该命令。iOS 真机触控使用已有的 MCP 与 Appium 桥。Android 需要开启 USB 调试并授权 ADB，连接后可在工作台操作。 [Apple 信任电脑说明](https://support.apple.com/en-us/109054) · [Apple Core Media I/O](https://developer.apple.com/documentation/coremediaio/kcmiohardwarepropertyallowscreencapturedevices?language=objc) · [Android USB 调试](https://developer.android.com/studio/run/device#connect)
 
 模拟器和 Android 设备正下方有快捷按钮。左侧从主屏幕开始，接着是录屏和截图。iOS 模拟器在主屏幕与录屏之间还有「热刷新」闪电按钮。右侧提供旋转和眼睛按钮。USB iPhone、iPad 卡片下方提供截图和眼睛按钮。录屏期间按钮变红，再点一次即可结束。iOS 模拟器的旋转依赖当前 Xcode 支持设备方向命令，应用按自身规则响应方向变化。
@@ -30,7 +32,9 @@ Android 预览、点按和应用管理使用 `adb`。设备必须出现在 `adb 
 
 iOS 模拟器的资源测量、服务精简、恢复和磁盘清理由单独安装的 SimSlim CLI 执行。先用「分析可清理空间」核对内容，清理对话框会给出选中类别的影响。设备被其他会话领取时，工作台会阻止对该设备的触摸或配置更改。用户可以继续查看画面。[SimSlim 上游项目](https://github.com/MobAI-App/simslim)
 
-打开「启动设备 → SimSlim 精简启动」，在已关机的模拟器中选择目标。工作台先调用 `simslim boot`，再用 `simslim on --no-reboot` 应用默认配置。已经启动的模拟器可以从设备菜单执行精简。
+打开「启动设备 → iOS · SimSlim」，选择已关机的模拟器。工作台调用 `simslim boot`，再用 `simslim on --no-reboot` 应用精简配置。「创建 iOS 模拟器」也使用这条启动路径。
+
+「启动设备 → Android · avdslim」列出 Android SDK 里的 AVD。工作台先通过 `avdslim start` 使用低内存参数冷启动，待 Android 完成启动后，再对这台设备执行 `avdslim on`。冷启动跳过已有快照，设备的数据分区会继续使用。「普通启动」通过 Xcode 或 Android Emulator 沿用设备现有设置，可用于测试依赖 Android 相机、音频或 iOS 后台服务的功能。设备已精简过时，可先从卡片菜单恢复需要的服务。[avdslim 启动说明](https://github.com/kdbhalala/avdslim#12-start--launch-emulator-start-run-launch)
 
 运行中的 Android 模拟器也有「内存与服务」菜单。可以查看主机和模拟器内存、精简当前模拟器的后台组件，并恢复 avdslim 记录的设置。工作台保留动画、蓝牙、后台进程上限、同步、定位以及初始化设置。精简与恢复需要 avdslim 1.0.18 或更新版本。[avdslim](https://github.com/kdbhalala/avdslim) · [1.0.18 恢复行为修正](https://github.com/kdbhalala/avdslim/releases/tag/v1.0.18)
 
@@ -96,6 +100,18 @@ Android 预览优先使用屏幕的连续 H.264 视频流。解码后只保留�
 
 在本机同一台 Pixel 7 / Android 16 专用模拟器，同一动画、各 5 秒的 AppKit 预览更新统计中，旧路径提交 20 帧。修正视频流关闭后残留编码器的问题后，新路径连续两次提交 253 和 198 帧。P90 更新间隔从 304 ms 降到 31–32 ms。两次结束后都确认测试设备上已无本次录屏进程。这是工作台接收并提交新画面的测量，显示器刷新率和设备负载会影响视觉表现。[Android screenrecord](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/cmds/screenrecord/screenrecord.cpp) · [Apple VideoToolbox](https://developer.apple.com/documentation/videotoolbox)
 
+## 网络抓包
+
+从顶部「抓包」开始，工作台会自动接入在线模拟器。右侧可筛选设备、展开域名，并按同域名、方法和路径对比两台设备。抓包时可以隐藏面板并继续记录。停止会恢复本次修改的 Android 模拟器代理设置，保留请求供查看和导出，点击「关闭」即可收起面板。抓包组件使用 Python 3.12 或更新版本，可通过 `./scripts/setup-network-capture.sh` 单独安装。
+
+- **Android 模拟器**会通过各自的 ADB 转发接入本机代理。使用系统代理的 HTTP 客户端可以直接抓取。
+- **iOS 模拟器**首次启动抓包时会自动准备分流组件。如果 macOS 要求你批准 Mitmproxy Redirector，批准后正在运行的抓包会话会自动接入这些模拟器。
+- **HTTPS**连接和 HTTP 接口分开计数。安装脚本会准备本机抓包证书。在 iOS 模拟器的连接详情点「在此模拟器解密」，工作台会在对应模拟器安装证书并开启该域名的解密。证书失败的记录可点「安装证书并重试」，后续抓到接口时可直接跳到最新请求。「HTTPS 解密」中的全局域名适用于已经信任证书的设备。Android App 需要已有的 Debug 证书信任配置。
+- **应用日志**。选中 iOS 模拟器或其请求，点击「应用日志」查看该模拟器上运行中的 App 的近期和实时日志。停止后可以继续同一会话，保留已抓到的请求。
+- **数据和导出**。本机保留当前或最近一次会话的最近 1,000 条请求，面板显示最近 250 条，HAR 包含保留的全部记录。授权头、Cookie 和识别出的敏感字段会脱敏。支持查看 JSON、表单、纯文本、头信息和代理侧耗时。大型正文、其他正文类型和部分压缩格式显示其采集状态。
+
+AI 领取需要比较的设备后，可以调用 `list_network_requests` 查请求 ID，使用 `get_network_request` 读取详情，再调用 `compare_network_requests` 对比同一接口。每个工具只读取当前 MCP 会话已领取设备的记录。
+
 ## 问题标注
 
 在设备底部点击 **Agent**，选「标注问题」，再点设备画面上的问题位置。工作台定格这一帧并显示气泡，输入说明后点击 **✓** 保存。取消会放弃草稿。工作台顶部的「问题清单」按钮和每台设备的 Agent 菜单都可以打开同一张表，支持按设备和状态筛选。点击表格里的截图缩略图可以查看带气泡的大图。
@@ -110,4 +126,4 @@ Android 预览优先使用屏幕的连续 H.264 视频流。解码后只保留�
 | `complete_issue_annotations` | 修复并验证后提交已完成的 ID。整批完成后，自动删除该批次的临时文档及截图副本。 |
 | `release_issue_annotations` | 放回未完成的问题并清理本批次的临时文件。 |
 
-问题表会保留已完成的问题和原始标注截图。领取有效期为两小时。到期后未完成的问题重新可领，下次有 Agent 尝试领取时会清理过期批次的副本。
+问题表会保留已完成的问题和原始标注截图。选中一条后点击「删除…」，可将该问题及其截图移到废纸篓。已生成的 Agent 临时文档和截图副本会随批次清理。领取有效期为两小时。到期后未完成的问题重新可领，下次有 Agent 尝试领取时会清理过期批次的副本。

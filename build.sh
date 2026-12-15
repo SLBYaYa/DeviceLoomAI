@@ -4,6 +4,8 @@ cd "$(dirname "$0")"
 bundle="build/DeviceLoomAI.app"
 contents="$bundle/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
+mkdir -p "$contents/Resources/NetworkCapture"
+cp agent/web/capture/* "$contents/Resources/NetworkCapture/"
 
 icon_work=$(mktemp -d)
 trap 'rm -rf "$icon_work"' EXIT

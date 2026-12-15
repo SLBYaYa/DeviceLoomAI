@@ -51,6 +51,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }()
     private let note = NSTextField(wrappingLabelWithString: "")
     private let openImage = NSButton()
+    private let deleteButton = NSButton()
     private let count = NSTextField(labelWithString: "0 条问题")
     private let thumbnails = NSCache<NSString, NSImage>()
     private let loader = DispatchQueue(label: "DeviceLoom.IssueInbox", qos: .utility)
@@ -58,12 +59,14 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     private var visible: [Issue] = []
     private var timer: Timer?
     private var loading = false
+    private var deleting = false
+    private var previewedIssueID: String?
 
     override init() {
         super.init()
         window.title = "DeviceLoomAI · 问题清单"
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 700, height: 380)
+        window.contentMinSize = NSSize(width: 700, height: 380)
         window.delegate = self
         window.center()
         thumbnails.countLimit = 100
@@ -85,9 +88,13 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         controls.spacing = 8
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .lineBorder
         scroll.documentView = table
+        table.autoresizingMask = [.width]
+        table.style = .plain
+        table.intercellSpacing = NSSize(width: 3, height: 2)
         table.rowHeight = 56
         table.usesAlternatingRowBackgroundColors = true
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
@@ -98,12 +105,15 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             column.title = title
             column.width = width
             if id == "image" { column.minWidth = 50 }
+            if id == "note" { column.minWidth = 76 }
             table.addTableColumn(column)
         }
         table.dataSource = self
         table.delegate = self
         detail.imageScaling = .scaleProportionallyDown
         detail.setAccessibilityLabel("带气泡的截图")
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         note.maximumNumberOfLines = 6
         note.setContentCompressionResistancePriority(.required, for: .vertical)
         openImage.title = "打开原图"
@@ -111,29 +121,52 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         openImage.target = self
         openImage.action = #selector(showOriginal)
         openImage.isEnabled = false
-        let inspector = NSStackView(views: [note, detail, openImage])
-        inspector.orientation = .vertical
-        inspector.alignment = .leading
-        inspector.spacing = 8
-        let body = NSStackView(views: [scroll, inspector])
-        body.spacing = 14
-        body.alignment = .height
-        let layout = NSStackView(views: [controls, body])
-        layout.orientation = .vertical
-        layout.spacing = 12
-        layout.translatesAutoresizingMaskIntoConstraints = false
+        deleteButton.title = "删除…"
+        deleteButton.bezelStyle = .rounded
+        deleteButton.hasDestructiveAction = true
+        deleteButton.target = self
+        deleteButton.action = #selector(confirmDeletion)
+        deleteButton.toolTip = "将选中的问题和标注截图移到废纸篓"
+        let inspector = NSView()
+        let body = NSView()
         let content = NSView()
         window.contentView = content
-        content.addSubview(layout)
+        for (parent, children) in [(content, [controls, body]), (body, [scroll, inspector]),
+                                    (inspector, [note, detail, openImage, deleteButton])] {
+            for child in children {
+                child.translatesAutoresizingMaskIntoConstraints = false
+                parent.addSubview(child)
+            }
+        }
         NSLayoutConstraint.activate([
-            layout.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            layout.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
-            layout.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
-            layout.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
-            detail.widthAnchor.constraint(equalTo: inspector.widthAnchor),
-            note.widthAnchor.constraint(equalTo: inspector.widthAnchor),
+            controls.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            controls.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            controls.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+            controls.heightAnchor.constraint(equalToConstant: 24),
+            body.leadingAnchor.constraint(equalTo: controls.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: controls.trailingAnchor),
+            body.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 12),
+            body.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
+            scroll.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: inspector.leadingAnchor, constant: -14),
+            scroll.topAnchor.constraint(equalTo: body.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            inspector.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            inspector.topAnchor.constraint(equalTo: body.topAnchor),
+            inspector.bottomAnchor.constraint(equalTo: body.bottomAnchor),
             inspector.widthAnchor.constraint(equalTo: body.widthAnchor, multiplier: 0.32),
-            scroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 430)
+            note.leadingAnchor.constraint(equalTo: inspector.leadingAnchor),
+            note.trailingAnchor.constraint(equalTo: inspector.trailingAnchor),
+            note.topAnchor.constraint(equalTo: inspector.topAnchor),
+            detail.leadingAnchor.constraint(equalTo: inspector.leadingAnchor),
+            detail.trailingAnchor.constraint(equalTo: inspector.trailingAnchor),
+            detail.topAnchor.constraint(equalTo: note.bottomAnchor, constant: 8),
+            detail.bottomAnchor.constraint(equalTo: openImage.topAnchor, constant: -8),
+            openImage.leadingAnchor.constraint(equalTo: inspector.leadingAnchor),
+            openImage.bottomAnchor.constraint(equalTo: inspector.bottomAnchor),
+            deleteButton.leadingAnchor.constraint(greaterThanOrEqualTo: openImage.trailingAnchor, constant: 8),
+            deleteButton.trailingAnchor.constraint(equalTo: inspector.trailingAnchor),
+            deleteButton.centerYAnchor.constraint(equalTo: openImage.centerYAnchor)
         ])
         updateDetail()
     }
@@ -282,10 +315,55 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         note.stringValue = issue?.note ?? (rows.isEmpty ? "暂无问题标注" : "选择一条问题查看截图")
         detail.image = issue.flatMap { NSImage(contentsOf: $0.screenshot) }
         openImage.isEnabled = detail.image != nil
+        deleteButton.isEnabled = issue != nil && !deleting
     }
 
     @objc private func showOriginal() {
         if let selectedIssue { NSWorkspace.shared.open(selectedIssue.screenshot) }
+    }
+
+    @objc private func confirmDeletion() {
+        guard let issue = selectedIssue, !deleting, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "删除这条问题？"
+        alert.informativeText = "\(issue.name)\n\(issue.note)\n\n问题和截图将移到废纸篓。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "移到废纸篓").hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertSecondButtonReturn else { return }
+            self?.delete(issue)
+        }
+    }
+
+    private func delete(_ issue: Issue) {
+        deleting = true
+        deleteButton.isEnabled = false
+        loader.async { [weak self] in
+            let result = Result { try IssueAnnotation.moveToTrash(issue.id) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.deleting = false
+                switch result {
+                case .success:
+                    self.rows.removeAll { $0.id == issue.id }
+                    self.thumbnails.removeObject(forKey: issue.id as NSString)
+                    if self.previewedIssueID == issue.id {
+                        self.previewWindow.orderOut(nil)
+                        self.largeImage.image = nil
+                        self.previewedIssueID = nil
+                    }
+                    self.updateDevices()
+                    self.applyFilters()
+                case .failure(let error):
+                    self.updateDetail()
+                    self.refreshIfVisible()
+                    let alert = NSAlert(error: error)
+                    alert.messageText = "无法删除问题"
+                    alert.informativeText = error.localizedDescription
+                    alert.beginSheetModal(for: self.window)
+                }
+            }
+        }
     }
 
     @objc private func previewScreenshot(_ sender: NSButton) {
@@ -293,6 +371,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         guard visible.indices.contains(row) else { return }
         table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         guard let image = detail.image else { return }
+        previewedIssueID = visible[row].id
         largeImage.image = image
         if !previewWindow.isVisible {
             let screen = window.screen?.visibleFrame ?? window.frame

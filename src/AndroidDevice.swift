@@ -10,12 +10,24 @@ struct AndroidDevice {
         case measure, slim = "on", restore = "off"
     }
 
+    private static let preservedSettings = "--skip=animations,bluetooth,bglimit,sync,location,setup"
+
     func resources(_ action: ResourceAction) throws -> Data {
         guard supportsResourceTuning else { throw DeviceTools.failure("avdslim 仅支持 Android 模拟器。") }
+        try Self.requireAVDSlim(writes: action != .measure)
+        return try runResourceAction(action)
+    }
+
+    private func runResourceAction(_ action: ResourceAction) throws -> Data {
+        let args = [action.rawValue, serial] + (action == .slim ? [Self.preservedSettings] : [])
+        return try DeviceTools.run("avdslim", args)
+    }
+
+    private static func requireAVDSlim(writes: Bool) throws {
         guard (try? DeviceTools.process("avdslim", [])) != nil else {
-            throw DeviceTools.failure("缺少 avdslim。请在 DeviceLoomAI 项目目录运行 ./scripts/setup.sh。")
+            throw DeviceTools.failure("缺少 avdslim。请在 DeviceLoomAI 项目目录运行 ./scripts/setup.sh，或选择「普通启动」。")
         }
-        if action != .measure {
+        if writes {
             let output = String(decoding: try DeviceTools.run("avdslim", ["version"]), as: UTF8.self)
             let version = output.split { !$0.isASCII || (!$0.isNumber && $0 != ".") }
                 .compactMap { token -> [Int]? in
@@ -27,11 +39,74 @@ struct AndroidDevice {
                 throw DeviceTools.failure("精简和恢复需要 avdslim 1.0.18 或更新版本，以恢复精简前的设置。")
             }
         }
-        var args = [action.rawValue, serial]
-        if action == .slim {
-            args.append("--skip=animations,bluetooth,bglimit,sync,location,setup")
+    }
+
+    static func installedAVDs() throws -> [String] {
+        let data = try DeviceTools.run("emulator", ["-list-avds"])
+        return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
+            .map(String.init).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    static func bootAVD(_ name: String, slim: Bool = true) throws {
+        let launchLease = try DeviceTools.Lease("android-avd:" + name)
+        try withExtendedLifetime(launchLease) {
+            _ = try DeviceTools.process("adb", [])
+            guard try runningAVD(named: name) == nil else {
+                throw DeviceTools.failure("\(name) 已经启动。可从设备卡片管理内存与服务。")
+            }
+            if slim {
+                // avdslim interprets numeric targets as AVD indices.
+                guard !name.hasPrefix("-"), Int(name) == nil else {
+                    throw DeviceTools.failure("avdslim 会将此 AVD 名称解析为参数或序号。请从「普通启动」选择该设备。")
+                }
+                try requireAVDSlim(writes: true)
+                _ = try DeviceTools.run("avdslim", ["start", name, "--headless", "--cold", "--no-slim",
+                                                    "--", "-no-snapshot-save"])
+                // Apply guest changes after acquiring the lease for the new ADB serial.
+                let device = try waitForAVD(named: name)
+                let lease = try DeviceTools.Lease("android:" + device.serial)
+                _ = try withExtendedLifetime(lease) { try device.runResourceAction(.slim) }
+            } else {
+                try bootStockAVD(name)
+            }
         }
-        return try DeviceTools.run("avdslim", args)
+    }
+
+    private static func runningAVD(named name: String) throws -> AndroidDevice? {
+        try connected().first { $0.supportsResourceTuning && $0.name == name }
+    }
+
+    private static func waitForAVD(named name: String, startupError: () -> Error? = { nil }) throws -> AndroidDevice {
+        let deadline = ProcessInfo.processInfo.systemUptime + 180
+        repeat {
+            if let error = startupError() { throw error }
+            if let device = try? runningAVD(named: name),
+               let booted = try? DeviceTools.run("adb", ["-s", device.serial, "shell", "getprop", "sys.boot_completed"]),
+               String(decoding: booted, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "1" {
+                return device
+            }
+            Thread.sleep(forTimeInterval: 1)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        throw DeviceTools.failure("\(name) 未在 3 分钟内完成启动。")
+    }
+
+    private static func bootStockAVD(_ name: String) throws {
+        let task = try DeviceTools.process("emulator", ["-avd", name, "-no-window"])
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: log, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: log) }
+        let output = try FileHandle(forWritingTo: log)
+        defer { try? output.close() }
+        task.standardInput = FileHandle.nullDevice
+        task.standardOutput = output
+        task.standardError = output
+        try task.run()
+        _ = try waitForAVD(named: name) {
+            guard !task.isRunning else { return nil }
+            let contents = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+            let tail = contents.split(whereSeparator: \.isNewline).suffix(12).joined(separator: "\n")
+            return DeviceTools.failure(tail.isEmpty ? "\(name) 启动时退出了。" : tail)
+        }
     }
 
     static func connected() throws -> [AndroidDevice] {
@@ -44,7 +119,7 @@ struct AndroidDevice {
             guard serial.utf8.count <= 181, serial.range(of: #"^[A-Za-z0-9][A-Za-z0-9_.:\[\]%-]*$"#,
                 options: .regularExpression) != nil else { return nil }
             let model = fields.first { $0.hasPrefix("model:") }.map { $0.dropFirst(6).replacingOccurrences(of: "_", with: " ") }
-            if serial.hasPrefix("emulator-"), model?.hasPrefix("sdk gphone") != false {
+            if serial.hasPrefix("emulator-") {
                 let reply = try? DeviceTools.run("adb", ["-s", serial, "emu", "avd", "name"])
                 if let reply, let first = String(decoding: reply, as: UTF8.self).split(whereSeparator: \.isNewline).first,
                    !first.isEmpty, first != "OK", !first.hasPrefix("KO:") {

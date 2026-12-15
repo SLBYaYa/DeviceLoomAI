@@ -80,18 +80,21 @@ final class DeviceShortcuts: NSView {
             return
         }
         let labelled = bounds.width >= (supportsHotRefresh ? 268 : 236)
-        let agentWidth: CGFloat = labelled ? 64 : Self.height
-        let accessoryWidth = (screenshotOnly ? 1 : 2) * (Self.height + Self.gap) + agentWidth + Self.gap
+        let compact = bounds.width < 205
+        let buttonWidth: CGFloat = compact ? 23 : Self.height
+        let gap: CGFloat = compact ? 3 : Self.gap
+        let agentWidth: CGFloat = labelled ? 64 : buttonWidth
+        let accessoryWidth = (screenshotOnly ? 1 : 2) * (buttonWidth + gap) + agentWidth + gap
         let width: CGFloat = screenshotOnly ? 40 : max(1, bounds.width - accessoryWidth)
         let start = screenshotOnly ? max(0, (bounds.width - width - accessoryWidth) / 2) : 0
         group.frame = NSRect(x: start, y: 0, width: width, height: Self.height)
         row.frame = group.bounds.insetBy(dx: 3, dy: 2)
-        rotate.frame = NSRect(x: group.frame.maxX + 7, y: 0, width: Self.height, height: Self.height)
-        preview.frame = NSRect(x: (screenshotOnly ? group.frame.maxX : rotate.frame.maxX) + Self.gap,
-                               y: 0, width: Self.height, height: Self.height)
+        rotate.frame = NSRect(x: group.frame.maxX + gap, y: 0, width: buttonWidth, height: Self.height)
+        preview.frame = NSRect(x: (screenshotOnly ? group.frame.maxX : rotate.frame.maxX) + gap,
+                               y: 0, width: buttonWidth, height: Self.height)
         previewBackground.frame = preview.frame.insetBy(dx: 3, dy: 3)
         previewBackground.layer?.cornerRadius = previewBackground.frame.height / 2
-        agent.frame = NSRect(x: preview.frame.maxX + Self.gap,
+        agent.frame = NSRect(x: preview.frame.maxX + gap,
                              y: 0, width: agentWidth, height: Self.height)
         agent.title = labelled ? "Agent" : ""
         agent.font = .systemFont(ofSize: 11, weight: .semibold)

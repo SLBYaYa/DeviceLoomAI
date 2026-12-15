@@ -10,6 +10,7 @@ from mcp.server.fastmcp import FastMCP, Image
 
 import android_ui
 import issue_annotations
+import network_capture
 from devices import Leases, canonical_device, device_kind, target_id
 from device_backend import adb, app_action, app_id, capture, inventory, local_duo, physical_devices, tool_path
 from iphone import AppiumSessions
@@ -495,6 +496,29 @@ async def complete_issue_annotations(batch_id: str, issue_ids: list[str] | None 
 async def release_issue_annotations(batch_id: str) -> dict:
     """Return unfinished issues to the pending queue and delete the temporary bundle. Completed issues stay done."""
     return await asyncio.to_thread(issue_annotations.release, batch_id)
+
+
+@mcp.tool()
+async def list_network_requests(device: str, host: str | None = None, after: int = 0,
+                                limit: int = 50, include_connections: bool = False) -> list[dict]:
+    """List captured HTTP requests for a claimed device, including decrypted HTTPS. Opt in to raw connection diagnostics."""
+    return await asyncio.to_thread(network_capture.list_requests, leases.require(device), host, after, limit,
+                                   include_connections=include_connections)
+
+
+@mcp.tool()
+async def get_network_request(device: str, request_id: str) -> dict:
+    """Read query parameters, headers, redacted payloads and timings for a request on a claimed device."""
+    return await asyncio.to_thread(network_capture.get_request, leases.require(device), request_id)
+
+
+@mcp.tool()
+async def compare_network_requests(left_device: str, left_request: str, right_device: str, right_request: str) -> dict:
+    """Compare the same endpoint on two claimed devices and return structured query and body differences."""
+    left_id, right_id = leases.require(left_device), leases.require(right_device)
+    left, right = await asyncio.gather(asyncio.to_thread(network_capture.get_request, left_id, left_request),
+                                       asyncio.to_thread(network_capture.get_request, right_id, right_request))
+    return network_capture.compare_requests(left, right)
 
 
 register_device_tools(mcp, leases, queues, run, iphone, recordings)

@@ -15,6 +15,16 @@ struct IssueAnnotation {
     let frame: CGImage
     let point: CGPoint  // Normalized with a top-left origin.
 
+    static func moveToTrash(_ id: String) throws {
+        guard UUID(uuidString: id)?.uuidString.lowercased() == id else { throw CocoaError(.fileWriteInvalidFileName) }
+        // Share the Agent's lock so a claim can finish copying its evidence before the issue moves.
+        let lock = open(root.appendingPathComponent(".state.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard lock >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(lock) }
+        guard flock(lock, LOCK_EX) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        try FileManager.default.trashItem(at: root.appendingPathComponent(id, isDirectory: true), resultingItemURL: nil)
+    }
+
     func save(note: String, device: String, name: String, root: URL = Self.root) throws -> String {
         let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= Self.maximumLength else {

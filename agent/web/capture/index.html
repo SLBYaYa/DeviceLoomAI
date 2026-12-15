@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src deviceloom-capture:; style-src deviceloom-capture:; base-uri 'none'; form-action 'none'">
+<title>网络抓包</title>
+<link rel="stylesheet" href="capture.css">
+<script defer src="capture.js"></script>
+</head>
+<body>
+<header>
+  <div><h1>网络抓包</h1><p id="summary" role="status">正在读取抓包状态</p></div>
+  <div class="actions">
+    <button id="record">开始</button>
+    <button id="export">导出 HAR</button>
+    <button id="close" aria-label="关闭抓包面板">关闭</button>
+  </div>
+</header>
+<div id="alert" role="status" hidden></div>
+<div id="connection-status" hidden><span id="connection-note" role="status"></span><button id="authorization" hidden>打开系统授权</button></div>
+<details class="setup" id="tls-settings">
+  <summary>HTTPS 解密</summary>
+  <label for="domains">调试域名</label>
+  <div class="setup-row"><input id="domains" placeholder="api.example.com, *.example.test"><button id="apply-tls">应用</button></div>
+  <p id="tls-status" role="status">新建的 HTTPS 连接会使用所选调试域名。</p>
+  <div class="setup-row"><select id="trust-device" aria-label="安装调试证书的 iOS 模拟器"></select><button id="trust-ios">安装到模拟器</button><button id="ca">查找证书</button></div>
+  <p id="trust-status" role="status">iOS 可在请求详情直接安装证书并解密。这里也可单独准备证书。</p>
+</details>
+<section class="list-section" aria-label="请求列表">
+  <div class="filters">
+    <input id="search" type="search" placeholder="搜索域名或接口" aria-label="搜索域名或接口">
+    <select id="device" aria-label="筛选设备"><option value="">全部设备</option></select>
+    <select id="kind" aria-label="筛选记录类型"><option value="">全部</option><option value="api">接口</option><option value="connection">连接</option></select>
+    <button id="errors" aria-pressed="false">仅失败</button>
+  </div>
+  <div class="list-toolbar"><button id="expand">展开全部</button><button id="app-logs">应用日志</button></div>
+  <div class="requests">
+    <table id="requests" aria-label="按域名分组的请求">
+      <thead><tr><th>状态</th><th>方法</th><th>接口</th><th>设备</th><th>耗时</th></tr></thead>
+    </table>
+  </div>
+</section>
+<section id="detail" aria-label="请求详情"></section>
+</body>
+</html>

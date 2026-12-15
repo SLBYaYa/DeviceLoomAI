@@ -73,6 +73,10 @@ final class SimTile: NSView {
     }
     var onDisplayResize: (() -> Void)?
     var attachedAspect: CGFloat? { (android != nil || wiredIPhone != nil) && surfH > 0 ? surfW / surfH : nil }
+    var previewAspect: CGFloat {
+        guard surfH > 0, surfW > 0 else { return rotateScreen ? 1 / 0.46 : 0.46 }
+        return rotateScreen ? surfH / surfW : surfW / surfH
+    }
     var onFocus: (() -> Void)?
     var onMini: (() -> Void)?
     var onRefresh: (() -> Void)?
@@ -863,7 +867,7 @@ final class SimTile: NSView {
             shortcuts.frame = NSRect(x: (bounds.width - width) / 2, y: y, width: width, height: DeviceShortcuts.height)
             return
         }
-        let ratio = surfH > 0 ? (rotateScreen ? surfH / surfW : surfW / surfH) : 0.46
+        let ratio = previewAspect
         let available = bounds.insetBy(dx: isMini ? 0 : 12, dy: 0)
         let topSpace: CGFloat = isMini ? 4 : 37
         let bottomSpace: CGFloat = isMini ? 4 : 9
@@ -1228,16 +1232,16 @@ final class Workspace: NSView {
 
     private static let orderPreference = "workspace.deviceOrder"
     private static let hiddenPreference = "workspace.hiddenDevicePreviews"
+    private static let zoomPreference = "workspace.zoom"
     private let preferences: UserDefaults
     private var deviceOrder: [String]
     private var hiddenPreviews: Set<String>
     private let document = DeviceGridView(frame: .zero)
     private let scroll = NSScrollView()
     private let chooser = NSPopUpButton()
-    private let density = NSSegmentedControl(labels: ["紧凑", "标准", "宽松"], trackingMode: .selectOne, target: nil, action: nil)
     private let title = NSTextField(labelWithString: "设备工作台")
     private let summary = NSTextField(labelWithString: "")
-    private let empty = NSTextField(wrappingLabelWithString: "启动一台 iOS 模拟器，或连接 Android 设备后刷新。")
+    private let empty = NSTextField(wrappingLabelWithString: "启动一台模拟器，或连接设备后刷新。")
     private lazy var restore = NSButton(title: "返回工作台", target: self, action: #selector(exitMini))
     private var savedWorkspace: (frame: NSRect, selection: String?)?
     private var tiles: [SimTile] = []
@@ -1257,6 +1261,8 @@ final class Workspace: NSView {
     }
     private var catalog: Catalog?
     private var catalogError: String?
+    private var androidAVDs: [String] = []
+    private var androidCatalogStatus = "正在读取 Android 设备…"
     private var inventoryTimer: Timer?
     private var inventoryPending = false
     private var lastInventory: [(String, String, Bool)]?
@@ -1265,8 +1271,20 @@ final class Workspace: NSView {
     private var displayLink: CADisplayLink?
     private let displayTarget = DisplayTarget()
     private var toolbar: NSStackView!
+    private let toolbarBackground = NSVisualEffectView()
+    private let toolbarDivider = NSBox()
+    private let zoomRail = NSView()
+    private let zoomLabel = NSTextField(labelWithString: "")
+    private lazy var zoomInButton = zoomButton("plus", "放大设备工作台", #selector(zoomIn))
+    private lazy var zoomOutButton = zoomButton("minus", "缩小设备工作台", #selector(zoomOut))
+    private lazy var fitButton = zoomButton("rectangle.grid.2x2", "适配全部设备", #selector(fitAll))
+    private var zoom: CGFloat?
+    private var layoutZoom: CGFloat = 1
     private lazy var agentPanel = AgentPanel()
     private let launch = NSPopUpButton(frame: .zero, pullsDown: true)
+    private var capturePane: NetworkCapture?
+    private lazy var captureButton = NSButton(title: "抓包", image: NSImage(systemSymbolName: "network", accessibilityDescription: nil)!,
+                                               target: self, action: #selector(toggleCapture))
 
     override var isFlipped: Bool { true }
 
@@ -1277,7 +1295,9 @@ final class Workspace: NSView {
 
     private func refreshWorkspaceColor() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+            layer?.backgroundColor = NSColor.underPageBackgroundColor.cgColor
+            zoomRail.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+            zoomRail.layer?.borderColor = NSColor.separatorColor.cgColor
         }
     }
 
@@ -1289,19 +1309,19 @@ final class Workspace: NSView {
         self.preferences = preferences
         deviceOrder = preferences.stringArray(forKey: Self.orderPreference) ?? []
         hiddenPreviews = Set(preferences.stringArray(forKey: Self.hiddenPreference) ?? [])
+        if let value = preferences.object(forKey: Self.zoomPreference) as? NSNumber {
+            zoom = CGFloat(value.doubleValue)
+        }
         super.init(frame: frame)
         wantsLayer = true
-        refreshWorkspaceColor()
-        title.font = .systemFont(ofSize: 22, weight: .semibold)
-        summary.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        title.font = .systemFont(ofSize: 18, weight: .semibold)
+        summary.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         summary.textColor = .secondaryLabelColor
+        chooser.controlSize = .small
+        launch.controlSize = .small
         chooser.target = self
         chooser.action = #selector(selectDevice)
         chooser.setAccessibilityLabel("选择设备视图")
-        density.selectedSegment = 1
-        density.target = self
-        density.action = #selector(changeDensity)
-        density.toolTip = "调整网格密度"
         launch.addItem(withTitle: "启动设备")
         launch.menu?.delegate = self
         let reload = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "刷新设备")!,
@@ -1315,19 +1335,44 @@ final class Workspace: NSView {
         let issues = NSButton(image: NSImage(systemSymbolName: "bubble.left.and.bubble.right", accessibilityDescription: "问题清单")!,
                               target: self, action: #selector(openIssueInbox))
         issues.toolTip = "查看所有设备的问题标注"
-        toolbar = NSStackView(views: [title, summary, NSView(), chooser, density, launch, dashboard, agent, issues, AppAppearance.shared.toolbarButton(), reload])
-        toolbar.spacing = 10
+        captureButton.toolTip = "全局抓包"
+        captureButton.setAccessibilityLabel("全局抓包")
+        let identity = NSStackView(views: [title, summary])
+        identity.orientation = .vertical
+        identity.alignment = .leading
+        identity.spacing = 2
+        let devices = NSStackView(views: [chooser, launch])
+        devices.spacing = 8
+        let actions = NSStackView(views: [captureButton, dashboard, agent, issues, AppAppearance.shared.toolbarButton(), reload])
+        actions.spacing = 6
+        for control in actions.views.compactMap({ $0 as? NSControl }) { control.controlSize = .small }
+        toolbar = NSStackView(views: [identity, devices, NSView(), actions])
+        toolbar.spacing = 18
         toolbar.alignment = .centerY
+        toolbarBackground.material = .headerView
+        toolbarBackground.blendingMode = .withinWindow
+        toolbarDivider.boxType = .separator
+        addSubview(toolbarBackground)
+        addSubview(toolbarDivider)
         addSubview(toolbar)
         restore.isHidden = true
         addSubview(restore)
-        chooser.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
+        chooser.widthAnchor.constraint(equalToConstant: 138).isActive = true
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.documentView = document
         document.moveCard = { [weak self] source, target, after in self?.moveDevice(source, relativeTo: target, after: after) ?? false }
         addSubview(scroll)
+        zoomRail.wantsLayer = true
+        zoomRail.layer?.cornerRadius = 10
+        zoomRail.layer?.borderWidth = 1
+        zoomLabel.font = .monospacedDigitSystemFont(ofSize: 9, weight: .medium)
+        zoomLabel.textColor = .secondaryLabelColor
+        zoomLabel.alignment = .center
+        for view in [zoomInButton, zoomLabel, zoomOutButton, fitButton] as [NSView] { zoomRail.addSubview(view) }
+        addSubview(zoomRail)
+        refreshWorkspaceColor()
         empty.alignment = .center
         empty.textColor = .secondaryLabelColor
         document.addSubview(empty)
@@ -1335,7 +1380,7 @@ final class Workspace: NSView {
         displayTarget.workspace = self
         inventoryTimer = Timer.scheduledTimer(withTimeInterval: 6, repeats: true) { [weak self] _ in
             guard let self, !self.inventoryPending, self.window?.occlusionState.contains(.visible) == true else { return }
-            self.refreshDevices()
+            self.refreshInventory()
         }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -1360,6 +1405,9 @@ final class Workspace: NSView {
         NotificationCenter.default.addObserver(self, selector: #selector(updatePreviewVisibility),
             name: NSWindow.didChangeOcclusionStateNotification, object: window)
         updatePreviewVisibility()
+        if capturePane == nil && CommandLine.arguments.contains("--resume-network-capture") {
+            showCapture(resume: true)
+        }
     }
 
     @objc private func updatePreviewVisibility() {
@@ -1389,6 +1437,36 @@ final class Workspace: NSView {
     @objc private func openAgentPanel() { agentPanel.show(from: window) }
     @objc private func openIssueInbox() { IssueInbox.shared.show() }
 
+    @objc private func toggleCapture() {
+        if let panel = capturePane {
+            panel.setPanelVisible(panel.isHidden)
+            needsLayout = true
+            return
+        }
+        showCapture()
+    }
+
+    private func showCapture(resume: Bool = false) {
+        let panel = NetworkCapture(frame: .zero)
+        panel.onClose = { [weak self, weak panel] in
+            panel?.setPanelVisible(false)
+            self?.needsLayout = true
+        }
+        panel.onActivity = { [weak self] active in
+            self?.captureButton.contentTintColor = active ? .systemBlue : nil
+            self?.captureButton.toolTip = active ? "全局抓包进行中" : "全局抓包"
+        }
+        capturePane = panel
+        addSubview(panel)
+        panel.start(resume: resume)
+        needsLayout = true
+    }
+
+    func stopNetworkCapture(_ completion: @escaping () -> Void) {
+        if let capturePane { capturePane.stop(completion) }
+        else { completion() }
+    }
+
     @objc private func openDashboard() {
         let root = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
         let script = root.appendingPathComponent("scripts/dashboard.sh")
@@ -1409,6 +1487,10 @@ final class Workspace: NSView {
     }
 
     @objc func refreshDevices() {
+        refreshInventory(reloadAndroidAVDs: true)
+    }
+
+    private func refreshInventory(reloadAndroidAVDs: Bool = false) {
         inventoryPending = true
         inventoryRequest += 1
         let request = inventoryRequest
@@ -1419,12 +1501,23 @@ final class Workspace: NSView {
                 let data = try DeviceTools.run("xcrun", ["simctl", "list", "--json"])
                 return try JSONDecoder().decode(Catalog.self, from: data)
             }
+            let androidCatalog = reloadAndroidAVDs ? Result { try AndroidDevice.installedAVDs() } : nil
             DispatchQueue.main.async {
                 guard request == self.inventoryRequest else { return }
                 self.inventoryPending = false
                 switch bootable {
                 case .success(let catalog): self.catalog = catalog; self.catalogError = nil
                 case .failure(let error): self.catalogError = error.localizedDescription
+                }
+                if let androidCatalog {
+                    switch androidCatalog {
+                    case .success(let names):
+                        self.androidAVDs = names
+                        self.androidCatalogStatus = "没有可启动的 Android 模拟器"
+                    case .failure(let error):
+                        self.androidAVDs = []
+                        self.androidCatalogStatus = error.localizedDescription
+                    }
                 }
                 let android = (try? result.get()) ?? self.tiles.compactMap(\.android)
                 let wiredIPhones = (try? wired.get()) ?? self.tiles.compactMap(\.wiredIPhone)
@@ -1499,7 +1592,7 @@ final class Workspace: NSView {
         }
         for tile in old.values where !tiles.contains(where: { $0 === tile }) { tile.removeFromSuperview() }
         rebuildChooser()
-        summary.stringValue = "\(tiles.count) 台在线"
+        if launch.isEnabled { summary.stringValue = "\(tiles.count) 台在线" }
         if savedWorkspace != nil && !tiles.contains(where: { $0.inventoryKey == selected }) { exitMini() }
         focus(tiles.contains(where: { $0.inventoryKey == selected }) ? selected : nil)
     }
@@ -1538,8 +1631,33 @@ final class Workspace: NSView {
     }
 
     @objc private func selectDevice() { focus(chooser.selectedItem?.representedObject as? String) }
-    @objc private func changeDensity() {
+    private func zoomButton(_ symbol: String, _ name: String, _ action: Selector) -> NSButton {
+        let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!, target: self, action: action)
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.toolTip = name
+        button.setAccessibilityLabel(name)
+        return button
+    }
+
+    @objc private func zoomIn() { changeZoom(by: 0.15) }
+    @objc private func zoomOut() { changeZoom(by: -0.15) }
+
+    private func changeZoom(by step: CGFloat) {
+        let minimum = DeviceCanvasLayout.minimumWidth / DeviceCanvasLayout.standardWidth
+        let maximum = min(DeviceCanvasLayout.maximumWidth, scroll.contentSize.width - 2 * DeviceCanvasLayout.gap)
+            / DeviceCanvasLayout.standardWidth
+        let value = min(maximum, max(minimum, layoutZoom + step))
+        zoom = value
+        preferences.set(Double(value), forKey: Self.zoomPreference)
         needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    @objc private func fitAll() {
+        zoom = nil
+        preferences.removeObject(forKey: Self.zoomPreference)
+        focus(nil)
         layoutSubtreeIfNeeded()
     }
 
@@ -1603,7 +1721,6 @@ final class Workspace: NSView {
     private func focus(_ id: String?) {
         selected = id
         chooser.selectItem(at: id.flatMap { target in tiles.firstIndex(where: { $0.inventoryKey == target }).map { $0 + 1 } } ?? 0)
-        density.isEnabled = id == nil
         for tile in tiles {
             tile.isHidden = id != nil && tile.inventoryKey != id
             tile.allowsReordering = id == nil && tiles.count > 1
@@ -1615,7 +1732,12 @@ final class Workspace: NSView {
 
     override func layout() {
         super.layout()
-        if savedWorkspace != nil {
+        let mini = savedWorkspace != nil
+        toolbarBackground.isHidden = mini
+        toolbarDivider.isHidden = mini
+        zoomRail.isHidden = mini
+        if mini {
+            capturePane?.frame = .zero
             restore.frame = NSRect(x: 6, y: 2, width: bounds.width - 12, height: 24)
             scroll.frame = NSRect(x: 0, y: 28, width: bounds.width, height: max(1, bounds.height - 28))
             document.frame = NSRect(origin: .zero, size: scroll.contentView.bounds.size)
@@ -1623,85 +1745,114 @@ final class Workspace: NSView {
             empty.isHidden = true
             return
         }
-        let narrow = bounds.width < 800
-        summary.isHidden = narrow
-        title.isHidden = bounds.width < 760
-        title.font = .systemFont(ofSize: narrow ? 17 : 22, weight: .semibold)
-        toolbar.spacing = narrow ? 5 : 10
+
+        let narrow = bounds.width < 790
+        captureButton.imagePosition = narrow ? .imageOnly : .imageLeading
+        toolbar.spacing = narrow ? 12 : 20
+        toolbarBackground.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 58)
+        toolbarDivider.frame = NSRect(x: 0, y: 57, width: bounds.width, height: 1)
         toolbar.frame = NSRect(x: 18, y: 8, width: max(1, bounds.width - 36), height: 42)
-        scroll.frame = NSRect(x: 0, y: 58, width: bounds.width, height: max(1, bounds.height - 58))
+        let paneWidth = capturePane?.isHidden == false ? min(720, max(330, floor(bounds.width * 0.54))) : 0
+        let railWidth: CGFloat = 56
+        scroll.frame = NSRect(x: railWidth, y: 58, width: max(1, bounds.width - paneWidth - railWidth),
+                              height: max(1, bounds.height - 58))
+        capturePane?.frame = NSRect(x: scroll.frame.maxX, y: 58, width: paneWidth, height: scroll.frame.height)
+
+        zoomRail.frame = NSRect(x: 10, y: 72, width: 38, height: 119)
+        zoomInButton.frame = NSRect(x: 4, y: 87, width: 30, height: 26)
+        zoomLabel.frame = NSRect(x: 0, y: 70, width: 38, height: 13)
+        zoomOutButton.frame = NSRect(x: 4, y: 40, width: 30, height: 26)
+        fitButton.frame = NSRect(x: 4, y: 6, width: 30, height: 26)
+
         let viewport = scroll.contentView.bounds.size
-        let gap: CGFloat = 12
+        let gap = DeviceCanvasLayout.gap
         let width = max(1, viewport.width - 2 * gap)
         let visible = tiles.filter { !$0.isHidden }
-        let preferredWidths: [CGFloat] = [224, 302, 420]
-        let preferred = preferredWidths[max(0, density.selectedSegment)]
-        let capacity = max(1, Int((width + gap) / (preferred + gap)))
-        let columns = selected == nil ? max(1, min(visible.count, capacity)) : 1
-        document.usesColumns = columns > 1
-        let columnWidth = selected == nil ? min(preferred, width) : width
-        let gridWidth = CGFloat(columns) * columnWidth + CGFloat(columns - 1) * gap
-        let leading = floor((viewport.width - gridWidth) / 2)
-        var rowY = gap
-        for rowStart in stride(from: 0, to: visible.count, by: columns) {
-            let row = visible[rowStart..<min(rowStart + columns, visible.count)]
-            let height = ceil(row.map { tile in
-                if tile.isPreviewHidden { return SimTile.collapsedHeight }
-                if selected != nil { return max(180, viewport.height - 2 * gap) }
-                if let aspect = tile.attachedAspect { return max(150, (columnWidth - 26) / aspect + 55 + DeviceShortcuts.reservedHeight) }
-                return max(280, (columnWidth - 32) / 0.46 + 55 + DeviceShortcuts.reservedHeight)
-            }.max() ?? 280)
-            for (column, tile) in row.enumerated() {
-                let frame = NSRect(x: leading + CGFloat(column) * (columnWidth + gap), y: rowY,
-                                   width: columnWidth, height: tile.isPreviewHidden ? SimTile.collapsedHeight : height)
-                if frame != tile.frame { tile.frame = frame; tile.needsLayout = true }
+        let canvas = DeviceCanvasLayout.arrange(in: viewport, aspects: visible.map { $0.isPreviewHidden ? nil : $0.previewAspect }, zoom: zoom)
+        layoutZoom = (canvas.usesHeightLimit ? DeviceCanvasLayout.minimumWidth : canvas.cardWidth) / DeviceCanvasLayout.standardWidth
+        if selected != nil { zoomLabel.stringValue = "单台" }
+        else if visible.isEmpty { zoomLabel.stringValue = "—" }
+        else if zoom == nil { zoomLabel.stringValue = "适配" }
+        else { zoomLabel.stringValue = "\(Int((layoutZoom * 100).rounded()))%" }
+        zoomInButton.isEnabled = selected == nil && !visible.isEmpty &&
+            layoutZoom * DeviceCanvasLayout.standardWidth < min(width, DeviceCanvasLayout.maximumWidth) - 1
+        zoomOutButton.isEnabled = selected == nil && !visible.isEmpty && !canvas.usesHeightLimit && canvas.cardWidth > DeviceCanvasLayout.minimumWidth + 1
+        fitButton.contentTintColor = zoom == nil && selected == nil ? .controlAccentColor : nil
+        fitButton.isEnabled = !visible.isEmpty
+        document.usesColumns = selected == nil && canvas.columns > 1
+        if selected != nil, let tile = visible.first {
+            let frame = NSRect(x: gap, y: gap, width: width,
+                               height: tile.isPreviewHidden ? SimTile.collapsedHeight : max(180, viewport.height - 2 * gap))
+            if tile.frame != frame { tile.frame = frame; tile.needsLayout = true }
+        } else {
+            for (tile, frame) in zip(visible, canvas.frames) where tile.frame != frame {
+                tile.frame = frame
+                tile.needsLayout = true
             }
-            rowY += height + gap
         }
-        document.frame = NSRect(x: 0, y: 0, width: viewport.width, height: max(viewport.height, rowY))
+        let height = selected != nil ? (visible.first?.frame.maxY ?? 0) + gap : canvas.height
+        document.frame = NSRect(x: 0, y: 0, width: viewport.width, height: max(viewport.height, height))
         empty.isHidden = !visible.isEmpty
         empty.frame = NSRect(x: gap, y: viewport.height * 0.4, width: width, height: 50)
     }
+
 }
 
 extension Workspace: NSMenuDelegate {
+    private enum LaunchTarget {
+        case iOS(String)
+        case android(String)
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         while menu.numberOfItems > 1 { menu.removeItem(at: 1) }
-        guard let catalog else {
-            menu.addItem(withTitle: catalogError ?? "正在读取设备…", action: nil, keyEquivalent: "")
-            return
-        }
-        let create = menu.addItem(withTitle: "创建模拟器…", action: nil, keyEquivalent: "")
-        let versions = NSMenu()
-        create.submenu = versions
-        for runtime in catalog.iOS {
-            let entry = versions.addItem(withTitle: runtime.name, action: nil, keyEquivalent: "")
-            let models = NSMenu()
-            entry.submenu = models
-            for model in runtime.supportedDeviceTypes ?? [] {
-                let action = models.addItem(withTitle: model.name, action: #selector(createDevice(_:)), keyEquivalent: "")
-                action.target = self
-                action.representedObject = [runtime.identifier, model.identifier]
-            }
-        }
-        menu.addItem(.separator())
-        let slimDevices = NSMenu()
-        for runtime in catalog.iOS {
-            for device in catalog.devices[runtime.identifier, default: []] where device.isAvailable && device.state == "Shutdown" {
-                let title = device.name + " · " + runtime.name
-                for (list, action) in [(menu, #selector(boot(_:))), (slimDevices, #selector(bootSlim(_:)))] {
-                    let item = list.addItem(withTitle: title, action: action, keyEquivalent: "")
-                    item.target = self
-                    item.representedObject = device.udid
+        var iOS: [(String, LaunchTarget)] = []
+        if let catalog {
+            let create = menu.addItem(withTitle: "创建 iOS 模拟器…", action: nil, keyEquivalent: "")
+            let versions = NSMenu()
+            create.submenu = versions
+            for runtime in catalog.iOS {
+                let entry = versions.addItem(withTitle: runtime.name, action: nil, keyEquivalent: "")
+                let models = NSMenu()
+                entry.submenu = models
+                for model in runtime.supportedDeviceTypes ?? [] {
+                    let action = models.addItem(withTitle: model.name, action: #selector(createDevice(_:)), keyEquivalent: "")
+                    action.target = self
+                    action.representedObject = [runtime.identifier, model.identifier]
+                }
+                for device in catalog.devices[runtime.identifier, default: []] where device.isAvailable && device.state == "Shutdown" {
+                    iOS.append((device.name + " · " + runtime.name, .iOS(device.udid)))
                 }
             }
+            menu.addItem(.separator())
         }
-        if slimDevices.numberOfItems > 0 {
-            let slim = menu.insertItem(withTitle: "SimSlim 精简启动", action: nil, keyEquivalent: "", at: 2)
-            slim.submenu = slimDevices
-        } else {
-            menu.addItem(withTitle: "没有可启动的 iOS 设备", action: nil, keyEquivalent: "")
+        let activeAVDs = Set(tiles.compactMap { tile in
+            tile.android?.supportsResourceTuning == true ? tile.android?.name : nil
+        })
+        let android = androidAVDs.filter { !activeAVDs.contains($0) }.map { ($0, LaunchTarget.android($0)) }
+        let iOSStatus = catalogError ?? (catalog == nil ? "正在读取 iOS 设备…" : "没有可启动的 iOS 模拟器")
+
+        func addPlatform(_ title: String, to root: NSMenu, choices: [(String, LaunchTarget)], empty: String,
+                         slim: Bool) {
+            let list = NSMenu()
+            root.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = list
+            if choices.isEmpty {
+                list.addItem(withTitle: empty, action: nil, keyEquivalent: "")
+            }
+            for (name, target) in choices {
+                let item = list.addItem(withTitle: name, action: #selector(launchSelection(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = (target, slim)
+            }
         }
+        addPlatform("iOS · SimSlim", to: menu, choices: iOS, empty: iOSStatus, slim: true)
+        addPlatform("Android · avdslim", to: menu, choices: android, empty: androidCatalogStatus, slim: true)
+        guard !iOS.isEmpty || !android.isEmpty else { return }
+        menu.addItem(.separator())
+        let stock = NSMenu()
+        menu.addItem(withTitle: "普通启动", action: nil, keyEquivalent: "").submenu = stock
+        if !iOS.isEmpty { addPlatform("iOS", to: stock, choices: iOS, empty: iOSStatus, slim: false) }
+        if !android.isEmpty { addPlatform("Android", to: stock, choices: android, empty: androidCatalogStatus, slim: false) }
     }
 
     @objc private func createDevice(_ sender: NSMenuItem) {
@@ -1718,42 +1869,43 @@ extension Workspace: NSMenuDelegate {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let chosenName = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !chosenName.isEmpty else { return }
-        startDevice {
+        startDevice("SimSlim 正在创建并启动…") {
+            guard (try? DeviceTools.process("simslim", [])) != nil else {
+                throw DeviceTools.failure("缺少 SimSlim。请运行 ./scripts/setup.sh 后再创建。")
+            }
             let data = try DeviceTools.run("xcrun", ["simctl", "create", chosenName, identifiers[1], identifiers[0]])
             guard let id = UUID(uuidString: String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) else {
                 throw DeviceTools.failure("无法读取新建模拟器的 ID")
             }
-            return id.uuidString
+            try DeviceTools.bootIOSSimulator(id.uuidString)
         }
     }
 
-    @objc private func boot(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        startDevice { id }
+    @objc private func launchSelection(_ sender: NSMenuItem) {
+        guard let (target, slim) = sender.representedObject as? (LaunchTarget, Bool) else { return }
+        switch target {
+        case .iOS(let id):
+            startDevice(slim ? "SimSlim 正在启动并精简…" : "正在启动 iOS…") {
+                try DeviceTools.bootIOSSimulator(id, slim: slim)
+            }
+        case .android(let name):
+            startDevice(slim ? "avdslim 正在启动并精简…" : "正在启动 Android…") {
+                try AndroidDevice.bootAVD(name, slim: slim)
+            }
+        }
     }
 
-    @objc private func bootSlim(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        startDevice(slim: true) { id }
-    }
-
-    private func startDevice(slim: Bool = false, _ target: @escaping () throws -> String) {
+    private func startDevice(_ status: String, _ boot: @escaping () throws -> Void) {
         launch.isEnabled = false
-        summary.stringValue = slim ? "SimSlim 正在启动并精简…" : "正在启动…"
+        summary.stringValue = status
         DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let id = try target()
-                let lease = try DeviceTools.Lease(id.uppercased())
-                try withExtendedLifetime(lease) {
-                    if slim {
-                        _ = try DeviceTools.run("simslim", ["boot", id])
-                        _ = try DeviceTools.run("simslim", ["on", id, "--no-reboot"])
-                    } else {
-                        _ = try DeviceTools.run("xcrun", ["simctl", "bootstatus", id, "-b"])
-                    }
-                }
-                DispatchQueue.main.async { self.launch.isEnabled = true; self.refreshDevices() }
-            } catch { DispatchQueue.main.async { self.launch.isEnabled = true; self.refreshDevices(); self.presentError(error) } }
+            let result = Result { try boot() }
+            DispatchQueue.main.async {
+                self.launch.isEnabled = true
+                self.summary.stringValue = "\(self.tiles.count) 台在线"
+                self.refreshDevices()
+                if case .failure(let error) = result { self.presentError(error) }
+            }
         }
     }
 }
@@ -1792,6 +1944,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
         DeviceReport.finishBeforeQuit { group.leave() }
         group.enter()
         DeviceRecording.finishBeforeQuit { group.leave() }
+        if let workspace = window?.contentView as? Workspace {
+            group.enter()
+            workspace.stopNetworkCapture { group.leave() }
+        }
         group.notify(queue: .main) { sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
     }
