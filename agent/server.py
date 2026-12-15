@@ -9,6 +9,7 @@ import struct
 from mcp.server.fastmcp import FastMCP, Image
 
 import android_ui
+import capture_workspace
 import issue_annotations
 import network_capture
 from devices import Leases, canonical_device, device_kind, target_id
@@ -510,6 +511,43 @@ async def list_network_requests(device: str, host: str | None = None, after: int
 async def get_network_request(device: str, request_id: str) -> dict:
     """Read query parameters, headers, redacted payloads and timings for a request on a claimed device."""
     return await asyncio.to_thread(network_capture.get_request, leases.require(device), request_id)
+
+
+@mcp.tool()
+async def export_network_request_code(device: str, request_id: str) -> dict:
+    """Return redacted cURL, Fetch, Python and Swift snippets for a captured request on a claimed device."""
+    request = await asyncio.to_thread(network_capture.get_request, leases.require(device), request_id)
+    return capture_workspace.snippets(request)
+
+
+@mcp.tool()
+async def list_saved_network_sessions(device: str) -> list[dict]:
+    """Find saved capture sessions containing traffic from a claimed device."""
+    target = leases.require(device)
+    sessions = await asyncio.to_thread(capture_workspace.archives, network_capture.ROOT)
+    return [{"id": info["id"], "name": info["name"], "createdAt": info["createdAt"]}
+            for info in sessions if any(item["id"] == target for item in info["devices"])]
+
+
+@mcp.tool()
+async def compare_network_sessions(left_session: str, left_device: str, right_session: str, right_device: str,
+                                   ignore_fields: list[str] | None = None) -> dict:
+    """Compare two saved desktop capture sessions, limited to the respective claimed devices."""
+    return await asyncio.to_thread(capture_workspace.compare_sessions, network_capture.ROOT, left_session, right_session,
+                                   leases.require(left_device), leases.require(right_device), ignore_fields or [])
+
+
+@mcp.tool()
+async def list_websocket_messages(device: str, request_id: str, after: int = 0, limit: int = 50) -> list[dict]:
+    """Read bounded and redacted WebSocket messages for a captured handshake on a claimed device."""
+    return await asyncio.to_thread(network_capture.list_websocket_messages, leases.require(device), request_id, after, limit)
+
+
+@mcp.tool()
+async def list_sse_events(device: str, request_id: str, after: int = 0, limit: int = 50) -> list[dict]:
+    """Read bounded and redacted server-sent events for a captured connection on a claimed device."""
+    return await asyncio.to_thread(network_capture.list_stream_messages, leases.require(device), request_id, after, limit,
+                                   protocol="eventStream")
 
 
 @mcp.tool()

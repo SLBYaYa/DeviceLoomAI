@@ -110,6 +110,34 @@ def get(issue_id):
     return item, data
 
 
+def link_network_request(issue_id, row):
+    if not _valid_id(issue_id):
+        raise ValueError("Issue annotation was not found")
+    with _locked():
+        folder = ROOT / issue_id
+        issue, _ = _read(folder)
+        if issue.get("device") != row["device"]:
+            raise ValueError("请选择同一台设备的问题标注。")
+        evidence = folder / "network.json"
+        if evidence.is_symlink():
+            raise ValueError("Invalid network evidence path")
+        requests = json.loads(evidence.read_text(encoding="utf-8")) if evidence.is_file() else []
+        rows = [value for value in requests if value["id"] != row["id"]] + [row]
+        data = json.dumps(rows, ensure_ascii=False)
+        if len(rows) > 10 or len(data.encode()) > 512 * 1024:
+            raise ValueError("每个问题最多附 10 条请求，合计不超过 512 KiB。")
+        # Use a temporary file under the issue lock so a claim sees a complete attachment.
+        fd, name = tempfile.mkstemp(dir=folder)
+        draft = Path(name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(data)
+            draft.replace(evidence)
+        finally:
+            draft.unlink(missing_ok=True)
+        return {"id": issue_id, "requests": len(rows)}
+
+
 def _release(state, batch_id, batch):
     released = [item for item in batch["issue_ids"]
                 if state["issues"].get(item, {}).get("batch_id") == batch_id
@@ -186,6 +214,11 @@ def claim(issue_ids=None, limit=10):
                               "> " + str(row["name"]).replace("\n", "\n> "), "",
                               *("> " + line for line in str(row["note"]).splitlines()), "",
                               f"![标注截图]({item}.png)", ""])
+                network = ROOT / item / "network.json"
+                if network.is_file() and not network.is_symlink():
+                    name = item + "-network.json"
+                    shutil.copyfile(network, folder / name)
+                    lines.extend([f"[关联的网络请求]({name})", ""])
                 state["issues"][item] = {"status": "in_progress", "batch_id": batch_id, "expires_at": expiry}
             markdown = "\n".join(lines)
             document.write_text(markdown, encoding="utf-8")

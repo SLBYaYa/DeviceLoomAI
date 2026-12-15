@@ -1,5 +1,6 @@
 import Cocoa
 import SQLite3
+import UniformTypeIdentifiers
 import WebKit
 
 final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
@@ -16,7 +17,7 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
             switch url.path {
             case "/index.html": type = "text/html"
             case "/capture.css": type = "text/css"
-            case "/capture.js": type = "text/javascript"
+            case "/capture.js", "/workspace.js": type = "text/javascript"
             default: task.didFailWithError(URLError(.resourceUnavailable)); return
             }
             let file = url.deletingPathExtension().lastPathComponent
@@ -45,6 +46,8 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
 
     private let browser: WKWebView
     private let work = DispatchQueue(label: "DeviceLoom.NetworkCapture", qos: .utility)
+    private let operations = DispatchQueue(label: "DeviceLoom.CaptureWorkspace", qos: .userInitiated)
+    private let composer = DispatchQueue(label: "DeviceLoom.CaptureComposer", qos: .userInitiated)
     private let root = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/SimGrid/network-capture", isDirectory: true)
     private var project: URL { Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent() }
@@ -53,6 +56,7 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
     private var finishing: [() -> Void] = []
     private var stopping = false
     private var installedSimulatorCertificates: [String: Data] = [:]
+    private var networkProfiles: [String: String] = [:]
     private var decryptDomains = UserDefaults.standard.string(forKey: "networkCapture.decryptDomains") ?? ""
     var onClose: (() -> Void)?
     var onActivity: ((Bool) -> Void)?
@@ -87,6 +91,7 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
     func start(resume: Bool = false) {
         guard process == nil else { return }
         processError = ""
+        networkProfiles = [:]
         let python = project.appendingPathComponent("build/capture-venv/bin/python")
         let service = project.appendingPathComponent("agent/capture_service.py")
         guard FileManager.default.isExecutableFile(atPath: python.path),
@@ -230,7 +235,11 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
                     let token = [raw, sequence, String(running), String(isStopping), serviceError, configuredDomains].joined(separator: "|")
                     if token == version { return ["version": token] }
                     let state = Self.object(raw) ?? [:]
-                    let items = Self.rows(db, "SELECT meta FROM requests ORDER BY seq DESC LIMIT 250").compactMap(Self.object)
+                    let pinned = Self.rows(db, """
+                        SELECT meta FROM requests WHERE id IN (SELECT request_id FROM request_marks WHERE pinned=1)
+                        AND seq NOT IN (SELECT seq FROM requests ORDER BY seq DESC LIMIT 250) ORDER BY seq DESC
+                        """)
+                    let items = (Self.rows(db, "SELECT meta FROM requests ORDER BY seq DESC LIMIT 250") + pinned).compactMap(Self.object)
                     return ["version": token, "state": state, "items": items, "running": running,
                             "stopping": isStopping, "error": serviceError, "configuredDomains": configuredDomains,
                             "showResponse": showResponse]
@@ -249,6 +258,42 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
                 } ?? nil
                 DispatchQueue.main.async { replyHandler(result, result == nil ? "请求已不在当前会话" : nil) }
             }
+        case "webSocketMessages":
+            guard let id = request["id"] as? String, UUID(uuidString: id) != nil else {
+                replyHandler(nil, "请求 ID 无效"); return
+            }
+            let database = root.appendingPathComponent("requests.sqlite")
+            work.async {
+                let messages = Self.read(database) { db in
+                    Self.rows(db, """
+                        SELECT json_set(data, '$.sequence', seq) FROM websocket_messages
+                        WHERE request_id = ? ORDER BY seq DESC LIMIT 100
+                        """, argument: id).compactMap(Self.object)
+                } ?? []
+                DispatchQueue.main.async { replyHandler(messages, nil) }
+            }
+        case "networkProfile":
+            guard let process, process.isRunning, !stopping,
+                  let profile = request["profile"] as? String, ["normal", "mobile", "slow", "latency"].contains(profile),
+                  let device = request["device"] as? String, (1...100).contains(device.utf8.count) else {
+                replyHandler(nil, "开始抓包并选择有效的弱网配置。"); return
+            }
+            var desired = device == "*" ? [:] : networkProfiles
+            desired[device] = profile
+            do {
+                let data = try JSONSerialization.data(withJSONObject: ["pid": process.processIdentifier, "profiles": desired])
+                try data.write(to: root.appendingPathComponent("network-profile.json"), options: .atomic)
+                networkProfiles = desired
+                replyHandler(true, nil)
+            } catch { replyHandler(nil, error.localizedDescription) }
+        case "copyText":
+            guard let text = request["text"] as? String, !text.isEmpty, text.utf8.count <= 1_048_576 else {
+                replyHandler(nil, "没有可复制的内容，或内容超过 1 MB。"); return
+            }
+            let clipboard = NSPasteboard.general
+            clipboard.clearContents()
+            if clipboard.setString(text, forType: .string) { replyHandler(true, nil) }
+            else { replyHandler(nil, "无法写入剪贴板。") }
         case "start":
             do {
                 if let domains = request["domains"] as? String { try setDomains(domains) }
@@ -301,8 +346,27 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
                 replyHandler(nil, "启动抓包后会生成调试证书。")
             }
         case "export":
-            export()
-            replyHandler(true, nil)
+            var exportRequest = request
+            exportRequest["command"] = request["session"] == nil ? "exportHAR" : "archiveHAR"
+            export(exportRequest, reply: replyHandler)
+        case "importHAR":
+            importHAR(replyHandler)
+        case "workspace":
+            let allowed = ["snippets", "marks", "mark", "sessions", "saveSession", "sessionRows", "sessionDetail",
+                           "compareSessions", "importCurl", "send", "presets", "savePreset", "performance",
+                           "linkIssue", "nearbyIssues"]
+            guard let command = request["command"] as? String, allowed.contains(command) else {
+                replyHandler(nil, "未知抓包工作台操作。"); return
+            }
+            runWorkspace(request, reply: replyHandler)
+        case "captureRule", "resolveBreakpoint":
+            guard let process, process.isRunning, !stopping else { replyHandler(nil, "请先开始抓包。"); return }
+            var operation = request
+            operation["command"] = action == "captureRule" ? "updateRules" : "breakpoint"
+            operation["pid"] = process.processIdentifier
+            runWorkspace(operation, reply: replyHandler)
+        case "openFixture":
+            openFixture(replyHandler)
         case "appLogs":
             guard let id = request["device"] as? String, UUID(uuidString: id)?.uuidString == id else {
                 replyHandler(nil, "请选择 iOS 模拟器查看应用日志。"); return
@@ -380,21 +444,64 @@ final class NetworkCapture: NSView, WKScriptMessageHandlerWithReply {
         }
     }
 
-    private func export() {
-        guard let window else { return }
+    private func workspaceOutput(_ request: [String: Any]) throws -> Data {
+        let script = project.appendingPathComponent("agent/capture_workspace.py")
+        let python = project.appendingPathComponent("build/capture-venv/bin/python")
+        let data = try JSONSerialization.data(withJSONObject: request)
+        return try DeviceTools.run(python.path, [script.path, "--root", root.path], input: data)
+    }
+
+    private func runWorkspace(_ request: [String: Any], reply: @escaping (Any?, String?) -> Void) {
+        let queue = request["command"] as? String == "send" ? composer : operations
+        queue.async {
+            do {
+                let result = try JSONSerialization.jsonObject(with: self.workspaceOutput(request))
+                DispatchQueue.main.async { reply(result, nil) }
+            } catch { DispatchQueue.main.async { reply(nil, error.localizedDescription) } }
+        }
+    }
+
+    private func importHAR(_ reply: @escaping (Any?, String?) -> Void) {
+        guard let window else { reply(nil, "抓包窗口已关闭。"); return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.init(filenameExtension: "har") ?? .json, .json]
+        panel.canChooseDirectories = false
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let file = panel.url, let self else { reply(NSNull(), nil); return }
+            self.runWorkspace(["command": "importHAR", "path": file.path], reply: reply)
+        }
+    }
+
+    private func openFixture(_ reply: @escaping (Any?, String?) -> Void) {
+        guard let window else { reply(nil, "抓包窗口已关闭。"); return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.plainText, .json]
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let url = panel.url else { reply(NSNull(), nil); return }
+            do {
+                let file = try FileHandle(forReadingFrom: url)
+                defer { try? file.close() }
+                let bytes = try file.read(upToCount: 65_537) ?? Data()
+                guard bytes.count <= 65_536, let text = String(data: bytes, encoding: .utf8) else {
+                    reply(nil, "请选择不超过 64 KiB 的 UTF-8 文本。"); return
+                }
+                reply(text, nil)
+            } catch { reply(nil, error.localizedDescription) }
+        }
+    }
+
+    private func export(_ request: [String: Any], reply: @escaping (Any?, String?) -> Void) {
+        guard let window else { reply(nil, "抓包窗口已关闭。"); return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "DeviceLoomAI.har"
-        let script = project.appendingPathComponent("agent/network_capture.py")
-        let python = project.appendingPathComponent("build/capture-venv/bin/python")
         panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let destination = panel.url, let self else { return }
-            self.work.async {
+            guard response == .OK, let destination = panel.url, let self else { reply(false, nil); return }
+            self.operations.async {
                 do {
-                    let data = try DeviceTools.run(python.path, [script.path])
+                    let data = try self.workspaceOutput(request)
                     try data.write(to: destination, options: .atomic)
-                } catch {
-                    DispatchQueue.main.async { NSAlert(error: error).beginSheetModal(for: window) }
-                }
+                    DispatchQueue.main.async { reply(true, nil) }
+                } catch { DispatchQueue.main.async { reply(nil, error.localizedDescription) } }
             }
         }
     }

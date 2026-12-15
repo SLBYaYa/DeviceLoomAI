@@ -1,6 +1,8 @@
 """Share bounded, redacted network captures between the desktop and MCP."""
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from email import policy
+from email.parser import BytesParser
 import json
 from pathlib import Path
 import re
@@ -13,6 +15,8 @@ from devices import canonical_device
 ROOT = Path.home() / "Library/Application Support/SimGrid/network-capture"
 MAX_ROWS = 1000
 BODY_LIMIT = 128 * 1024
+MAX_WEBSOCKET_MESSAGES = 1200
+WEBSOCKET_PREVIEW = 16 * 1024
 REDACTED = "[redacted]"
 SECRET_HEADERS = {"authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "x-auth-token"}
 
@@ -57,9 +61,61 @@ def clean_url(url):
     return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path[:4096], joined, "")), query
 
 
+def clean_text(text):
+    text = re.sub(r"(?im)^(\s*([a-z][a-z0-9_-]*)[ \t]*[:=][ \t]*)([^\r\n]+)",
+                  lambda match: match[1] + (REDACTED if secret(match[2]) else match[3]), text)
+    return re.sub(r"(?i)\b(bearer|basic)\s+[^\s,;]+", r"\1 [redacted]", text)
+
+
+def websocket_payload(data, is_text):
+    if not is_text or len(data) > WEBSOCKET_PREVIEW:
+        return {"format": "omitted", "text": ""}
+    text = data.decode("utf-8", errors="replace")
+    try:
+        parsed = mask_json(json.loads(text))
+        return {"format": "json", "text": encoded(parsed)}
+    except (ValueError, RecursionError):
+        return {"format": "text", "text": clean_text(text)}
+
+
+def protocol_metadata(data, media, content_type):
+    if media == "multipart/form-data":
+        if any(char in content_type for char in "\r\n"):
+            return []
+        message = BytesParser(policy=policy.default).parsebytes(b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + data)
+        result = []
+        for part in message.iter_parts():
+            name = part.get_param("name", header="content-disposition") or "字段"
+            payload = part.get_payload(decode=True) or b""
+            filename = part.get_filename()
+            if secret(name):
+                value = REDACTED
+            elif filename or part.get_content_maintype() != "text":
+                value = f"{part.get_content_type()} · {len(payload)} B"
+            else:
+                value = clean_text(payload[:1024].decode("utf-8", errors="replace"))
+            result.append({"name": name, "value": value})
+            if len(result) >= 50:
+                break
+        return result
+    if media.startswith("application/grpc") and "text" not in media:
+        result = []
+        position = 0
+        while position + 5 <= len(data) and len(result) < 50:
+            flag, size = data[position], int.from_bytes(data[position + 1:position + 5], "big")
+            if position + 5 + size > len(data):
+                break
+            label = "尾部元数据" if flag & 0x80 else "压缩消息" if flag & 1 else "消息"
+            result.append({"name": f"{label} {len(result) + 1}", "value": f"{size} B"})
+            position += 5 + size
+        return result
+    return []
+
+
 def body(message):
     data = message.raw_content
-    media = message.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    content_type = message.headers.get("content-type", "")
+    media = content_type.split(";", 1)[0].strip().lower()
     size = len(data) if data is not None else message.headers.get("content-length", "")
     result = {"bytes": size if isinstance(size, int) else int(size) if size.isdecimal() and len(size) < 18 else None,
               "format": "empty", "text": ""}
@@ -96,13 +152,13 @@ def body(message):
                   parse_qsl(data.decode("utf-8", errors="replace"), keep_blank_values=True)]
         result.update(format="text", text=urlencode(fields))
     elif data and media == "text/plain":
-        text = data.decode("utf-8", errors="replace")
-        text = re.sub(r"(?im)^(\s*([a-z][a-z0-9_-]*)[ \t]*[:=][ \t]*)([^\r\n]+)",
-                      lambda match: match[1] + (REDACTED if secret(match[2]) else match[3]), text)
-        text = re.sub(r"(?i)\b(bearer|basic)\s+[^\s,;]+", r"\1 [redacted]", text)
-        result.update(format="text", text=text)
+        result.update(format="text", text=clean_text(data.decode("utf-8", errors="replace")))
     elif data:
         result.update(format="omitted", reason=f"正文类型 {media or '未知'} 暂无文本预览。")
+        if media == "multipart/form-data" or media.startswith("application/grpc"):
+            result["protocolDetails"] = protocol_metadata(data, media, content_type)
+            if result["protocolDetails"]:
+                result["reason"] = "已提取协议元数据。"
     return result
 
 
@@ -129,6 +185,13 @@ def writer(root):
             host TEXT NOT NULL, meta TEXT NOT NULL, detail TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS requests_device ON requests(device, seq);
+        CREATE TABLE IF NOT EXISTS websocket_messages (
+            seq INTEGER PRIMARY KEY, request_id TEXT NOT NULL, data TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS websocket_request ON websocket_messages(request_id, seq);
+        CREATE TABLE IF NOT EXISTS request_marks (
+            request_id TEXT PRIMARY KEY, pinned INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT ''
+        );
     """)
     return db
 
@@ -141,11 +204,21 @@ def put_state(db, state):
     db.execute("INSERT OR REPLACE INTO capture_state (id, data) VALUES (1, ?)", (encoded(state),))
 
 
-def put_requests(db, rows):
+def put_requests(db, rows, messages=()):
     with db:
         db.execute("BEGIN IMMEDIATE")
         db.executemany("INSERT OR IGNORE INTO requests (id, device, host, meta, detail) VALUES (?,?,?,?,?)", rows)
-        db.execute("DELETE FROM requests WHERE seq <= (SELECT max(seq) FROM requests) - ?", (MAX_ROWS,))
+        if rows:
+            removed = db.execute("""DELETE FROM requests WHERE seq <= (SELECT max(seq) FROM requests) - ?
+                                  AND id NOT IN (SELECT request_id FROM request_marks WHERE pinned = 1)""", (MAX_ROWS,)).rowcount
+            if removed:
+                db.execute("DELETE FROM websocket_messages WHERE request_id NOT IN (SELECT id FROM requests)")
+                db.execute("DELETE FROM request_marks WHERE request_id NOT IN (SELECT id FROM requests)")
+        if messages:
+            db.executemany("INSERT INTO websocket_messages (request_id, data) SELECT id, ? FROM requests WHERE id = ?",
+                           [(data, request_id) for request_id, data in messages])
+            db.execute("DELETE FROM websocket_messages WHERE seq <= (SELECT max(seq) FROM websocket_messages) - ?",
+                       (MAX_WEBSOCKET_MESSAGES,))
 
 
 def list_requests(device, host=None, after=0, limit=50, root=None, include_connections=False):
@@ -169,6 +242,24 @@ def get_request(device, request_id, root=None):
     if not row:
         raise ValueError("Request is absent or outside the selected device.")
     return json.loads(row[0]) | json.loads(row[1])
+
+
+def list_stream_messages(device, request_id, after=0, limit=50, root=None, *, protocol="websocket"):
+    if not 1 <= limit <= 100 or after < 0:
+        raise ValueError("limit must be 1–100 and after must be nonnegative")
+    with reader(root) as db:
+        row = db.execute("SELECT meta FROM requests WHERE id = ? AND device = ?",
+                         (request_id, canonical_device(device))).fetchone()
+        if not row or not json.loads(row[0]).get(protocol):
+            raise ValueError("Stream request is absent or outside the selected device.")
+        direction = "ASC" if after else "DESC"
+        messages = db.execute(f"SELECT seq, data FROM websocket_messages WHERE request_id = ? AND seq > ? ORDER BY seq {direction} LIMIT ?",
+                              (request_id, after, limit)).fetchall()
+    return [dict(json.loads(data), sequence=seq) for seq, data in messages]
+
+
+def list_websocket_messages(device, request_id, after=0, limit=50, root=None):
+    return list_stream_messages(device, request_id, after, limit, root)
 
 
 def differences(left, right, path=""):
@@ -206,30 +297,37 @@ def compare_requests(left, right):
     return result
 
 
-def har(root=None):
+def captured_rows(root=None, ids=None):
     with reader(root) as db:
-        entries = []
-        for meta, detail in db.execute("SELECT meta, detail FROM requests ORDER BY seq"):
-            row = json.loads(meta) | json.loads(detail)
-            request_body, response_body = row["requestBody"], row["responseBody"]
-            timings = row["timings"]
-            request = {"method": row["method"], "url": row["url"], "httpVersion": row["httpVersion"],
-                       "cookies": [], "headers": row["requestHeaders"], "queryString": row["query"],
-                       "headersSize": -1, "bodySize": request_body["bytes"] if request_body["bytes"] is not None else -1}
-            if request_body["text"]:
-                request["postData"] = {"mimeType": row["requestMediaType"], "text": request_body["text"]}
-            content = {"size": response_body["bytes"] or 0, "mimeType": row["responseMediaType"]}
-            if response_body["text"]:
-                content["text"] = response_body["text"]
-            response = {"status": row["status"], "statusText": row["statusText"], "httpVersion": row["responseVersion"],
-                        "cookies": [], "headers": row["responseHeaders"], "content": content,
-                        "redirectURL": next((h["value"] for h in row["responseHeaders"] if h["name"] == "location"), ""),
-                        "headersSize": -1, "bodySize": response_body["bytes"] if response_body["bytes"] is not None else -1}
-            entries.append({"startedDateTime": datetime.fromtimestamp(row["startedAt"], timezone.utc).isoformat(),
-                            "time": row["durationMs"], "request": request, "response": response, "cache": {},
-                            "timings": {"send": timings["receiveRequestMs"], "wait": timings["awaitResponseMs"],
-                                        "receive": timings["receiveResponseMs"]},
-                            "_device": row["device"], "_kind": row["kind"]})
+        if ids is None:
+            cursor = db.execute("SELECT meta, detail FROM requests ORDER BY seq")
+        else:
+            cursor = db.execute("SELECT meta, detail FROM requests WHERE id IN (SELECT value FROM json_each(?)) ORDER BY seq", (encoded(ids),))
+        return [json.loads(meta) | json.loads(detail) for meta, detail in cursor]
+
+
+def har(root=None, *, rows=None):
+    entries = []
+    for row in captured_rows(root) if rows is None else rows:
+        request_body, response_body = row["requestBody"], row["responseBody"]
+        timings = row["timings"]
+        request = {"method": row["method"], "url": row["url"], "httpVersion": row["httpVersion"],
+                   "cookies": [], "headers": row["requestHeaders"], "queryString": row["query"],
+                   "headersSize": -1, "bodySize": request_body["bytes"] if request_body["bytes"] is not None else -1}
+        if request_body["text"]:
+            request["postData"] = {"mimeType": row["requestMediaType"], "text": request_body["text"]}
+        content = {"size": response_body["bytes"] or 0, "mimeType": row["responseMediaType"]}
+        if response_body["text"]:
+            content["text"] = response_body["text"]
+        response = {"status": row["status"], "statusText": row["statusText"], "httpVersion": row["responseVersion"],
+                    "cookies": [], "headers": row["responseHeaders"], "content": content,
+                    "redirectURL": next((h["value"] for h in row["responseHeaders"] if h["name"] == "location"), ""),
+                    "headersSize": -1, "bodySize": response_body["bytes"] if response_body["bytes"] is not None else -1}
+        entries.append({"startedDateTime": datetime.fromtimestamp(row["startedAt"], timezone.utc).isoformat(),
+                        "time": row["durationMs"], "request": request, "response": response, "cache": {},
+                        "timings": {"send": timings["receiveRequestMs"], "wait": timings["awaitResponseMs"],
+                                    "receive": timings["receiveResponseMs"]},
+                        "_device": row["device"], "_deviceName": row["deviceName"], "_kind": row["kind"]})
     return {"log": {"version": "1.2", "creator": {"name": "DeviceLoomAI", "version": "1"}, "entries": entries}}
 
 

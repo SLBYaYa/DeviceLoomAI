@@ -20,12 +20,14 @@ from mitmproxy import certs, http, options
 from mitmproxy.proxy.mode_servers import ServerInstance
 from mitmproxy.tools.dump import DumpMaster
 
+from capture_rules import ACTION_DIRECTORY, RULE_FILE, public_rule
 from device_backend import android_devices, simulators, tool_path
 from devices import canonical_device, target_id
-from network_capture import BODY_LIMIT, ROOT, body, clean_headers, clean_url, encoded, put_requests, put_state, writer
+from network_capture import BODY_LIMIT, ROOT, body, clean_headers, clean_url, encoded, put_requests, put_state, websocket_payload, writer
 
 CAPTURE_DEVICE = ContextVar("capture_device", default=None)
 PROXY_SETTING = "http_proxy"
+NETWORK_PROFILES = {"mobile": (.12, 768_000, 256_000), "slow": (.35, 256_000, 96_000), "latency": (.7, 0, 0)}
 
 
 async def run(*args, timeout=8):
@@ -69,14 +71,19 @@ class Recorder:
         self.allowed = allowed
         self.decrypt = decrypt
         self.device_decrypt = {}
+        self.untrusted_ios = set()
+        self.network_profiles = {}
+        self.debug_rules = []
+        self.breakpoints = {}
         self.pending = deque(maxlen=256)
+        self.pending_messages = deque(maxlen=256)
         self.connections = {}
 
     def device(self, conn):
         return CAPTURE_DEVICE.get() or (self.ports.get(conn.sockname[1]) if conn.sockname else None)
 
     def decrypts(self, device, host):
-        return matches(host, self.decrypt) or matches(host, self.device_decrypt.get(device, ()))
+        return device not in self.untrusted_ios and (matches(host, self.decrypt) or matches(host, self.device_decrypt.get(device, ())))
 
     def set_decryption(self, domains, device, proxy, retry_host=None):
         targets = [(conn, key, host) for conn, (key, events) in self.connections.items() for host, kind in events
@@ -153,11 +160,169 @@ class Recorder:
         if device and host and self.decrypts(device["udid"], host):
             self.connection(client, host, "tls_error", "上游 TLS 握手失败")
 
-    def response(self, flow: http.HTTPFlow):
+    def condition(self, flow):
+        device = self.device(flow.client_conn)
+        if device and flow.request.method != "CONNECT" and (not self.allowed or matches(flow.request.pretty_host, self.allowed)):
+            return NETWORK_PROFILES.get(self.network_profiles.get(device["udid"], self.network_profiles.get("*")))
+        return None
+
+    def rules_for(self, flow):
+        device = self.device(flow.client_conn)
+        if not device or not self.debug_rules:
+            return ()
+        req = flow.request
+        key = (device["udid"], req.pretty_host.lower().rstrip("."), req.method, urlsplit(req.path).path)
+        return [rule for rule in self.debug_rules if
+                (rule["device"], rule["host"], rule["method"], rule["path"]) == key]
+
+    @staticmethod
+    def apply_fixture(flow, spec):
+        flow.metadata["captureRule"] = "mock"
+        payload = b"" if flow.request.method == "HEAD" else spec["body"].encode()
+        flow.response = http.Response.make(spec["status"], payload, {"Content-Type": spec["media"]})
+
+    async def pause(self, flow, stage):
+        if len(self.breakpoints) >= 8:
+            return
+        token = str(uuid4())
+        decision = asyncio.get_running_loop().create_future()
+        device = self.device(flow.client_conn)
+        message = flow.request if stage == "request" else flow.response
+        preview = body(message) if message.raw_content is not None and len(message.raw_content) <= 8192 else {}
+        self.breakpoints[token] = (decision, {"id": token, "stage": stage, "method": flow.request.method,
+                                              "url": clean_url(flow.request.pretty_url)[0], "device": device["name"],
+                                              "preview": preview.get("text", ""), "media": message.headers.get("content-type", "")[:120]})
+        try:
+            result = await asyncio.wait_for(decision, 30)
+            if result["decision"] == "mock":
+                self.apply_fixture(flow, result["response"])
+            elif result["decision"] == "reject":
+                self.apply_fixture(flow, {"status": 503, "body": "Paused request rejected", "media": "text/plain"})
+            elif result["decision"] == "editRequest" and stage == "request":
+                flow.request.headers["content-type"] = result["media"]
+                flow.request.content = result["body"].encode()
+        except TimeoutError:
+            pass
+        finally:
+            self.breakpoints.pop(token, None)
+
+    async def requestheaders(self, flow: http.HTTPFlow):
+        rules = self.rules_for(flow)
+        for rule in rules:
+            if rule["kind"] == "delay":
+                delay = rule["delayMs"] / 1000
+                flow.metadata["captureNetworkDelay"] = delay
+                await asyncio.sleep(delay)
+            elif rule["kind"] == "mock" and flow.response is None:
+                self.apply_fixture(flow, rule["response"])
+
+    async def request(self, flow: http.HTTPFlow):
+        if flow.response is None and flow.request.raw_content is not None and any(
+            rule["kind"] == "requestPause" for rule in self.rules_for(flow)
+        ):
+            await self.pause(flow, "request")
+        condition = self.condition(flow)
+        if condition:
+            latency, _, upload = condition
+            data = flow.request.raw_content
+            delay = latency + (8 * len(data) / upload if upload and data else 0)
+            flow.metadata["captureNetworkDelay"] = flow.metadata.get("captureNetworkDelay", 0) + delay
+            await asyncio.sleep(delay)
+
+    async def response(self, flow: http.HTTPFlow):
+        if flow.metadata.get("captureSSE"):
+            return
+        if flow.response.raw_content is not None and flow.websocket is None and any(
+            rule["kind"] == "responsePause" for rule in self.rules_for(flow)
+        ):
+            await self.pause(flow, "response")
+        condition = self.condition(flow)
+        if condition and condition[1] and flow.response.raw_content:
+            delay = 8 * len(flow.response.raw_content) / condition[1]
+            flow.metadata["captureNetworkDelay"] = flow.metadata.get("captureNetworkDelay", 0) + delay
+            flow.metadata["captureResponseDelay"] = True
+            await asyncio.sleep(delay)
         self.record(flow)
+
+    def responseheaders(self, flow: http.HTTPFlow):
+        response = flow.response
+        req = flow.request
+        if not self.device(flow.client_conn) or (self.allowed and not matches(req.pretty_host, self.allowed)):
+            return
+        if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "text/event-stream" \
+                or response.headers.get("content-encoding", "identity").lower() != "identity":
+            return
+        pending = bytearray()
+        overflow = False
+        event_data = bytearray()
+        event_omitted = False
+        has_data = False
+        flow.metadata["captureSSE"] = True
+        self.record(flow)
+
+        def stream(data):
+            nonlocal overflow, event_omitted, has_data
+            # Chunks may split a UTF-8 sequence or the CRLF ending an event line.
+            start = 0
+            while start < len(data):
+                end = data.find(b"\n", start)
+                part = data[start:] if end < 0 else data[start:end]
+                if not overflow and len(pending) + len(part) <= BODY_LIMIT:
+                    pending.extend(part)
+                else:
+                    overflow = True
+                if end < 0:
+                    break
+                line = bytes(pending).removesuffix(b"\r")
+                if not overflow and not line:
+                    if has_data and not event_omitted:
+                        message = bytes(event_data)
+                        self.pending_messages.append((flow.id, encoded({"timestamp": time.time(), "fromClient": False,
+                            "type": "event", "bytes": len(message), **websocket_payload(message, True)})))
+                    event_data.clear()
+                    event_omitted = has_data = False
+                elif not overflow and line.startswith(b"data:") and not event_omitted:
+                    value = line[5:].removeprefix(b" ")
+                    if len(event_data) + has_data + len(value) <= BODY_LIMIT:
+                        if has_data:
+                            event_data.extend(b"\n")
+                        event_data.extend(value)
+                        has_data = True
+                    else:
+                        event_omitted = True
+                elif overflow:
+                    event_omitted = True
+                pending.clear()
+                overflow = False
+                start = end + 1
+            return data
+
+        response.stream = stream
 
     def error(self, flow: http.HTTPFlow):
         self.record(flow)
+
+    def websocket_end(self, flow: http.HTTPFlow):
+        self.pending_messages.append((flow.id, encoded({"timestamp": flow.websocket.timestamp_end or time.time(),
+            "fromClient": bool(flow.websocket.closed_by_client), "type": "close", "bytes": 0, "format": "text",
+            "text": f"关闭码 {flow.websocket.close_code or '—'}"})))
+
+    async def websocket_message(self, flow: http.HTTPFlow):
+        device = self.device(flow.client_conn)
+        if not device or (self.allowed and not matches(flow.request.pretty_host, self.allowed)):
+            return
+        message = flow.websocket.messages[-1]
+        data = message.content
+        self.pending_messages.append((flow.id, encoded({"timestamp": message.timestamp, "fromClient": message.from_client,
+                                                        "type": "text" if message.is_text else "binary", "bytes": len(data),
+                                                        **websocket_payload(data, message.is_text)})))
+        # Captured messages live in the bounded store. The proxy only needs the current message for forwarding.
+        del flow.websocket.messages[:-1]
+        condition = self.condition(flow)
+        if condition:
+            latency, download, upload = condition
+            rate = upload if message.from_client else download
+            await asyncio.sleep(latency / 2 + (8 * min(len(data), BODY_LIMIT) / rate if rate else 0))
 
     def record(self, flow):
         req, res = flow.request, flow.response
@@ -166,17 +331,19 @@ class Recorder:
             return
         try:
             url, query = clean_url(req.pretty_url)
-            stopped = res.timestamp_end if res else time.time()
+            stopped = (res.timestamp_end if res and not flow.metadata.get("captureResponseDelay") else None) or time.time()
             capture = {"id": flow.id, "device": device["udid"], "deviceName": device["name"],
                        "host": req.pretty_host.lower(), "method": req.method, "path": urlsplit(url).path,
                        "url": url, "status": res.status_code if res else 0, "statusText": res.reason if res else "连接失败",
                        "durationMs": elapsed(req.timestamp_start, stopped), "startedAt": req.timestamp_start,
-                       "kind": "http" if res else "error"}
+                       "kind": "http" if res else "error", "websocket": flow.websocket is not None,
+                       "eventStream": bool(flow.metadata.get("captureSSE")), "mocked": flow.metadata.get("captureRule") == "mock"}
             detail = {"httpVersion": req.http_version, "responseVersion": res.http_version if res else "",
                       "query": query, "requestHeaders": clean_headers(req.headers), "requestBody": body(req),
                       "requestMediaType": req.headers.get("content-type", ""),
                       "responseHeaders": clean_headers(res.headers) if res else [], "responseBody": body(res) if res else empty_body(),
                       "responseMediaType": res.headers.get("content-type", "") if res else "",
+                      "simulatedDelayMs": round(flow.metadata.get("captureNetworkDelay", 0) * 1000, 1),
                       "timings": {"receiveRequestMs": elapsed(req.timestamp_start, req.timestamp_end),
                                   "awaitResponseMs": elapsed(req.timestamp_end, res.timestamp_start if res else stopped),
                                   "receiveResponseMs": elapsed(res.timestamp_start, res.timestamp_end) if res else 0}}
@@ -394,7 +561,53 @@ def allocate(devices):
         return ports
 
 
-def apply_decryption(config, updated, recorder, state, db, proxy):
+def saved_scopes(path, previous):
+    try:
+        if path.is_file():
+            raw = json.loads(path.read_text())
+        else:
+            raw = json.loads(previous[0]).get("deviceDecryptDomains", {}) if previous else {}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+    scopes = {}
+    if isinstance(raw, dict):
+        for device, domains in raw.items():
+            if isinstance(domains, list):
+                with suppress(ValueError, TypeError):
+                    scopes[canonical_device(device)] = patterns(",".join(domains))
+    return scopes
+
+
+def serialize_scopes(scopes):
+    return {key: sorted(hosts) for key, hosts in scopes.items() if hosts}
+
+
+def save_scopes(path, scopes):
+    draft = path.with_suffix('.tmp')
+    draft.write_text(encoded(serialize_scopes(scopes)))
+    draft.replace(path)
+
+
+async def prepare_configured_simulators(root, devices, recorder, state, domains):
+    targets = [device["udid"] for device in devices if device["platform"] == "ios"
+               and device["udid"] in recorder.untrusted_ios and (domains or recorder.device_decrypt.get(device["udid"]))]
+    if not targets:
+        return
+    certificate = root / "ca/mitmproxy-ca-cert.pem"
+
+    async def trust(device):
+        try:
+            await run("xcrun", "simctl", "keychain", device, "add-root-cert", str(certificate), timeout=12)
+        except (OSError, TimeoutError, ValueError):
+            state["iosCertificate"][device] = "failed"
+        else:
+            recorder.untrusted_ios.discard(device)
+            state["iosCertificate"][device] = "ready"
+
+    await asyncio.gather(*(trust(device) for device in targets))
+
+
+async def apply_decryption(config, updated, recorder, state, db, proxy, scopes_path):
     try:
         signature = config.stat().st_mtime_ns
         if signature == updated:
@@ -410,10 +623,15 @@ def apply_decryption(config, updated, recorder, state, db, proxy):
                     device = canonical_device(device)
                     if not any(route["udid"] == device and route["state"] == "active" for route in state["devices"]):
                         raise ValueError("设备尚未接入。")
-                recorder.set_decryption(patterns(domains), device, proxy)
+                domains = patterns(domains)
+                if device is None:
+                    await prepare_configured_simulators(config.parent, state["devices"], recorder, state, domains)
+                else:
+                    save_scopes(scopes_path, {**recorder.device_decrypt, device: domains})
+                recorder.set_decryption(domains, device, proxy)
                 state.update(decryptDomains=sorted(recorder.decrypt), decryptError="",
-                             deviceDecryptDomains={key: sorted(value) for key, value in recorder.device_decrypt.items()})
-            except ValueError as exc:
+                             deviceDecryptDomains=serialize_scopes(recorder.device_decrypt))
+            except (OSError, ValueError) as exc:
                 state["decryptError"] = str(exc)
             put_state(db, state)
         return signature
@@ -421,7 +639,7 @@ def apply_decryption(config, updated, recorder, state, db, proxy):
         return updated
 
 
-def apply_https_actions(directory, recorder, state, db, proxy):
+def apply_https_actions(directory, recorder, state, db, proxy, scopes_path):
     requests = sorted(directory.glob("*.json"))
     if not requests:
         return
@@ -439,6 +657,9 @@ def apply_https_actions(directory, recorder, state, db, proxy):
             domains = recorder.device_decrypt.get(device, frozenset()) | {host}
             if len(domains) > 40:
                 raise ValueError("每台设备最多解密 40 个域名。")
+            save_scopes(scopes_path, {**recorder.device_decrypt, device: domains})
+            recorder.untrusted_ios.discard(device)
+            state["iosCertificate"][device] = "ready"
             recorder.set_decryption(domains, device, proxy, retry_host=host)
             state["deviceDecryptDomains"][device] = sorted(domains)
             actions[path.stem] = {"applied": True}
@@ -452,16 +673,73 @@ def apply_https_actions(directory, recorder, state, db, proxy):
     put_state(db, state)
 
 
+def apply_network_profiles(config, updated, recorder, state, db):
+    try:
+        signature = config.stat().st_mtime_ns
+        if signature == updated:
+            return updated
+        request = json.loads(config.read_text())
+        if request.get("pid") == os.getpid():
+            devices = {device["udid"] for device in state["devices"]}
+            recorder.network_profiles = {key: value for key, value in request["profiles"].items()
+                                         if (key == "*" or key in devices) and (value == "normal" or value in NETWORK_PROFILES)}
+            state["networkProfiles"] = recorder.network_profiles
+            put_state(db, state)
+        return signature
+    except (OSError, ValueError, AttributeError, TypeError, KeyError):
+        return updated
+
+
+def sync_debug_rules(root, previous, recorder, state, db):
+    config = root / RULE_FILE
+    changed = False
+    try:
+        revision = config.stat().st_mtime_ns
+        if revision != previous:
+            value = json.loads(config.read_text())
+            if value.get("pid") == os.getpid():
+                active_devices = {device["udid"] for device in state["devices"] if device["state"] == "active"}
+                recorder.debug_rules = [rule for rule in value["rules"] if rule["device"] in active_devices]
+                state["debugRules"] = [public_rule(rule) for rule in recorder.debug_rules]
+                changed = True
+            previous = revision
+    except (OSError, TypeError, ValueError, KeyError):
+        pass
+    for path in (root / ACTION_DIRECTORY).glob("*.json"):
+        try:
+            result = json.loads(path.read_text())
+            target = recorder.breakpoints.get(result["id"])
+            if result.get("pid") == os.getpid() and target and not target[0].done():
+                target[0].set_result(result)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        finally:
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+    paused = [entry for _, entry in recorder.breakpoints.values()]
+    if paused != state.get("breakpoints", []):
+        state["breakpoints"] = paused
+        changed = True
+    if changed:
+        put_state(db, state)
+    return previous
+
+
 async def serve(args, root):
     allowed, decrypt = patterns(args.include), patterns(args.decrypt)
     db = writer(root)
     previous = db.execute("SELECT data FROM capture_state WHERE id = 1").fetchone()
-    scopes = json.loads(previous[0]).get("deviceDecryptDomains", {}) if args.resume and previous else {}
+    scopes_path = root / "tls-scopes.json"
+    scopes = saved_scopes(scopes_path, previous)
+    if not scopes_path.exists():
+        save_scopes(scopes_path, scopes)
     if not args.resume:
-        db.execute("DELETE FROM requests")
+        db.executescript("BEGIN IMMEDIATE; DELETE FROM websocket_messages; DELETE FROM request_marks; DELETE FROM requests; COMMIT;")
     state = {"active": False, "devices": [], "ca": str(root / "ca/mitmproxy-ca-cert.pem"), "session": str(uuid4()),
-             "decryptDomains": sorted(decrypt), "deviceDecryptDomains": scopes, "decryptError": ""}
+             "decryptDomains": sorted(decrypt), "deviceDecryptDomains": serialize_scopes(scopes), "decryptError": "",
+             "iosCertificate": {}, "networkProfiles": {}}
     config = root / "decrypt-settings.json"
+    network_config = root / "network-profile.json"
     https_actions = root / "https-actions"
     updated = None
     put_state(db, state)
@@ -476,11 +754,14 @@ async def serve(args, root):
     if not ios and not avds:
         db.close()
         raise ValueError("请先启动模拟器。")
+    if not (root / "ca/mitmproxy-ca-cert.pem").is_file():
+        certs.CertStore.from_store(root / "ca", "mitmproxy", 2048)
     master = DumpMaster(options.Options(confdir=str(root / "ca"), mode=[f"regular@127.0.0.1:{port}" for port in ports]),
                         with_termlog=False, with_dumper=False)
     master.options.update(connection_strategy="lazy", stream_large_bodies=str(BODY_LIMIT), upstream_cert=False)
     recorder = Recorder(ports, allowed, decrypt)
-    recorder.device_decrypt = {key: frozenset(values) for key, values in scopes.items()}
+    recorder.device_decrypt = scopes
+    recorder.untrusted_ios = {device["udid"] for device in ios}
     master.addons.add(recorder)
     redirector = SimulatorRedirector(master.addons.get("proxyserver"), ios)
     worker = asyncio.create_task(master.run())
@@ -490,6 +771,9 @@ async def serve(args, root):
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     try:
+        await prepare_configured_simulators(root, ios, recorder, state, decrypt)
+        if stop.is_set():
+            return
         for _ in range(100):
             if worker.done():
                 await worker
@@ -514,12 +798,16 @@ async def serve(args, root):
         put_state(db, state)
         if ios_routes:
             ios_monitor = asyncio.create_task(monitor_ios(redirector, ios_routes, state, db))
+        profile_updated = debug_updated = None
         while not stop.is_set() and not worker.done() and os.getppid() == args.parent:
-            updated = apply_decryption(config, updated, recorder, state, db, proxy)
-            apply_https_actions(https_actions, recorder, state, db, proxy)
-            if recorder.pending:
-                put_requests(db, list(recorder.pending))
+            updated = await apply_decryption(config, updated, recorder, state, db, proxy, scopes_path)
+            profile_updated = apply_network_profiles(network_config, profile_updated, recorder, state, db)
+            debug_updated = sync_debug_rules(root, debug_updated, recorder, state, db)
+            apply_https_actions(https_actions, recorder, state, db, proxy, scopes_path)
+            if recorder.pending or recorder.pending_messages:
+                put_requests(db, list(recorder.pending), list(recorder.pending_messages))
                 recorder.pending.clear()
+                recorder.pending_messages.clear()
             await asyncio.sleep(.18)
     finally:
         try:
@@ -530,14 +818,22 @@ async def serve(args, root):
             with suppress(RuntimeError, OSError):
                 redirector.close()
             await android.restore_all()
-            if recorder.pending:
-                put_requests(db, list(recorder.pending))
+            if recorder.pending or recorder.pending_messages:
+                put_requests(db, list(recorder.pending), list(recorder.pending_messages))
             state["active"] = False
+            state["networkProfiles"] = {}
+            state["debugRules"] = []
+            state["breakpoints"] = []
             state["unrestored"] = list(android.entries)
             put_state(db, state)
         finally:
             with suppress(OSError):
                 config.unlink(missing_ok=True)
+                network_config.unlink(missing_ok=True)
+                (root / RULE_FILE).unlink(missing_ok=True)
+            for future, _ in recorder.breakpoints.values():
+                if not future.done():
+                    future.set_result({"decision": "continue"})
             master.shutdown()
             with suppress(Exception):
                 await worker

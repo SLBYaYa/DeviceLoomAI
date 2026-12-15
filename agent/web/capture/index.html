@@ -8,6 +8,7 @@
 <title>网络抓包</title>
 <link rel="stylesheet" href="capture.css">
 <script defer src="capture.js"></script>
+<script defer src="workspace.js"></script>
 </head>
 <body>
 <header>
@@ -15,6 +16,8 @@
   <div class="actions">
     <button id="record">开始</button>
     <button id="export">导出 HAR</button>
+    <button id="workspace" aria-label="会话与调试工具">工具</button>
+    <button id="paused" hidden>断点</button>
     <button id="close" aria-label="关闭抓包面板">关闭</button>
   </div>
 </header>
@@ -23,25 +26,55 @@
 <details class="setup" id="tls-settings">
   <summary>HTTPS 解密</summary>
   <label for="domains">调试域名</label>
-  <div class="setup-row"><input id="domains" placeholder="api.example.com, *.example.test"><button id="apply-tls">应用</button></div>
-  <p id="tls-status" role="status">新建的 HTTPS 连接会使用所选调试域名。</p>
+  <div class="setup-row"><input id="domains" placeholder="api.example.com, *.example.test"><button id="apply-tls">保存域名</button></div>
+  <p id="tls-status" role="status">调试域名会保存，下次抓包自动启用。</p>
   <div class="setup-row"><select id="trust-device" aria-label="安装调试证书的 iOS 模拟器"></select><button id="trust-ios">安装到模拟器</button><button id="ca">查找证书</button></div>
-  <p id="trust-status" role="status">iOS 可在请求详情直接安装证书并解密。这里也可单独准备证书。</p>
+  <p id="trust-status" role="status">开始抓包会自动为已配置域名的 iOS 模拟器准备证书。</p>
 </details>
-<section class="list-section" aria-label="请求列表">
+<details class="setup" id="network-settings">
+  <summary>弱网模拟 <span id="network-badge"></span></summary>
+  <div class="setup-row">
+    <select id="network-device" aria-label="弱网模拟设备"><option value="*">全部模拟器</option></select>
+    <select id="network-profile" aria-label="弱网配置">
+      <option value="normal">正常网络</option><option value="mobile">受限网络 · 120 ms</option>
+      <option value="slow">慢速网络 · 350 ms</option><option value="latency">高延迟 · 700 ms</option>
+    </select>
+    <button id="apply-network" disabled>应用</button>
+  </div>
+  <p id="network-status" role="status">对代理可读取的请求生效，停止抓包后恢复。</p>
+</details>
+<section class="list-section" aria-label="请求筛选">
   <div class="filters">
-    <input id="search" type="search" placeholder="搜索域名或接口" aria-label="搜索域名或接口">
+    <input id="search" type="search" placeholder="搜索域名、路径或查询参数" aria-label="搜索域名、路径或查询参数">
     <select id="device" aria-label="筛选设备"><option value="">全部设备</option></select>
     <select id="kind" aria-label="筛选记录类型"><option value="">全部</option><option value="api">接口</option><option value="connection">连接</option></select>
     <button id="errors" aria-pressed="false">仅失败</button>
   </div>
-  <div class="list-toolbar"><button id="expand">展开全部</button><button id="app-logs">应用日志</button></div>
-  <div class="requests">
-    <table id="requests" aria-label="按域名分组的请求">
-      <thead><tr><th>状态</th><th>方法</th><th>接口</th><th>设备</th><th>耗时</th></tr></thead>
-    </table>
+  <div class="list-toolbar">
+    <div class="view-controls" role="group" aria-label="请求视图">
+      <button id="by-domain" aria-pressed="true">域名</button><button id="timeline" aria-pressed="false">时间线</button>
+    </div>
+    <select id="method" aria-label="筛选 HTTP 方法"><option value="">方法</option></select>
+    <select id="status" aria-label="筛选 HTTP 状态">
+      <option value="">状态</option><option>2xx</option><option>3xx</option><option>4xx</option><option>5xx</option>
+    </select>
+    <div class="list-actions"><button id="expand">展开全部</button><button id="latest">最新接口</button><button id="app-logs">应用日志</button></div>
   </div>
+  <div id="active-filters" hidden><button id="host-filter" hidden></button><span id="filter-count"></span><button id="reset-filters">清除筛选</button></div>
+  <div id="batch-bar" hidden><span id="batch-count" role="status"></span><button id="batch-export">导出选中</button><button id="batch-clear">取消多选</button></div>
 </section>
-<section id="detail" aria-label="请求详情"></section>
+<main class="inspection">
+  <section id="request-list" class="requests" aria-label="请求列表">
+    <table id="requests" aria-label="按域名分组的请求">
+      <thead><tr><th>状态</th><th>方法</th><th>接口</th><th>设备</th><th>耗时</th><th id="time-heading" hidden>时间</th></tr></thead>
+    </table>
+  </section>
+  <div id="splitter" role="separator" aria-label="调整请求列表和详情高度" aria-controls="request-list" aria-orientation="horizontal" aria-valuemin="25" aria-valuemax="78" aria-valuenow="52" tabindex="0"></div>
+  <section id="detail" aria-label="请求详情"></section>
+</main>
+<dialog id="workspace-dialog" aria-labelledby="workspace-title">
+  <div class="dialog-head"><h2 id="workspace-title"></h2><button id="workspace-close" aria-label="关闭">关闭</button></div>
+  <div id="workspace-body" class="dialog-body"></div>
+</dialog>
 </body>
 </html>

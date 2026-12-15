@@ -1,7 +1,8 @@
 'use strict';
 
 const byId = id => document.getElementById(id);
-const rpc = (action, fields = {}) => window.webkit.messageHandlers.networkCapture.postMessage({action, ...fields});
+const rpc = (action, fields = {}) => window.webkit.messageHandlers.networkCapture.postMessage(
+    {action, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined))});
 const tabs = ['概览', '请求', '响应', '对比'];
 let items = [];
 let selected;
@@ -14,9 +15,21 @@ let routeSignature = '';
 let domainsInitialized = false;
 let decryptSignature = '';
 let preferredDevice = '';
+let focusedHost = '';
+let timeline = false;
+let listSignature;
+let messageView;
+let requestMarks = {};
+let batchSelection = new Set();
+let networkTarget = '*';
+let networkDirty = false;
 const expanded = new Set();
+const hostActivity = new Map();
 const details = new Map();
 const httpsActions = new Map();
+const clock = new Intl.DateTimeFormat('zh-CN', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const pulseLength = 1500;
 
 function add(parent, tag, text = '', className = '') {
     const element = document.createElement(tag);
@@ -65,19 +78,20 @@ function connectionVersion(row) {
     const action = httpsAction(row);
     const result = action?.id ? snapshot?.state.httpsActions?.[action.id] : undefined;
     return JSON.stringify([nextHTTPSRequest(row)?.id, action, result, snapshot?.running, snapshot?.stopping,
-        snapshot?.state.devices?.find(device => device.udid === row.device)?.state]);
+        snapshot?.state.devices?.find(device => device.udid === row.device)?.state, snapshot?.state.iosCertificate?.[row.device]]);
 }
 
 function openHTTPSRequest(row) {
     byId('device').value = row.device;
     preferredDevice = row.device;
     byId('kind').value = 'api';
+    byId('method').value = '';
+    byId('status').value = '';
     byId('errors').setAttribute('aria-pressed', 'false');
-    byId('search').value = row.host;
-    expanded.add(row.host);
-    selected = row.id;
+    byId('search').value = '';
+    focusedHost = row.host;
     activeTab = '响应';
-    renderList();
+    revealRequest(row);
 }
 
 async function prepareSimulatorHTTPS(row, retry) {
@@ -104,15 +118,149 @@ function showError(error) {
 function accepts(row) {
     const search = byId('search').value.trim().toLowerCase();
     const kind = byId('kind').value;
+    const method = byId('method').value;
+    const status = byId('status').value;
     return (!byId('device').value || row.device === byId('device').value)
         && (byId('errors').getAttribute('aria-pressed') !== 'true' || failed(row))
         && (!kind || isRequest(row) === (kind === 'api'))
+        && (!focusedHost || row.host === focusedHost)
+        && (!method || (isRequest(row) && row.method === method))
+        && (!status || (isRequest(row) && Math.floor(row.status / 100) === Number(status[0])))
         && row.url.toLowerCase().includes(search);
 }
 
-function revealMatches() {
-    for (const row of items.filter(accepts)) expanded.add(row.host);
+function applyFilters() {
+    if (byId('search').value.trim() || focusedHost) {
+        for (const row of items.filter(accepts)) expanded.add(row.host);
+    }
+    byId('request-list').scrollTop = 0;
     renderList();
+}
+
+function chooseRequest(row) {
+    selected = row.id;
+    for (const entry of byId('requests').querySelectorAll('[data-request]')) {
+        entry.setAttribute('aria-selected', String(entry.dataset.request === selected));
+    }
+    updateLogButton(row);
+    void renderDetail();
+}
+
+function revealRequest(row) {
+    expanded.add(row.host);
+    chooseRequest(row);
+    renderList();
+    byId('requests').querySelector(`[data-request="${CSS.escape(row.id)}"]`)?.scrollIntoView({block: 'nearest'});
+}
+
+function updateLogButton(row) {
+    const device = byId('device').value || row?.device;
+    byId('app-logs').disabled = !snapshot?.state.devices?.some(item => item.udid === device && item.platform === 'ios');
+}
+
+function animateActivity(button, started, now) {
+    const elapsed = now - started;
+    if (!Number.isFinite(elapsed) || elapsed >= pulseLength) return;
+    const still = reducedMotion.matches;
+    const keyframes = still ? [{backgroundColor: 'var(--activity)'}, {backgroundColor: 'var(--activity)'}]
+        : [{backgroundColor: 'transparent'}, {backgroundColor: 'var(--activity)', offset: .24}, {backgroundColor: 'transparent'}];
+    const animation = button.animate(keyframes, {duration: still ? pulseLength : pulseLength / 3, iterations: still ? 1 : 3});
+    animation.currentTime = elapsed;
+}
+
+function renderRequest(body, row) {
+    const tr = add(body, 'tr');
+    tr.dataset.request = row.id;
+    tr.dataset.anchor = row.id;
+    tr.tabIndex = 0;
+    tr.setAttribute('aria-selected', String(row.id === selected));
+    tr.dataset.batch = String(batchSelection.has(row.id));
+    tr.onclick = event => {
+        if ((event.metaKey || event.ctrlKey || event.shiftKey) && typeof selectCaptureRow === 'function') selectCaptureRow(row, event.shiftKey);
+        else chooseRequest(row);
+    };
+    tr.oncontextmenu = event => {
+        if (typeof showRequestActions !== 'function') return;
+        event.preventDefault();
+        showRequestActions(row);
+    };
+    tr.onkeydown = event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            chooseRequest(row);
+        } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+            const visible = [...byId('requests').querySelectorAll('tbody:not([hidden]) [data-request]')];
+            const next = visible[visible.indexOf(tr) + (event.key === 'ArrowDown' ? 1 : -1)];
+            if (next) { event.preventDefault(); next.focus(); chooseRequest(items.find(item => item.id === next.dataset.request)); }
+        }
+    };
+    badge(add(tr, 'td'), row);
+    add(tr, 'td', row.method, 'code');
+    const endpoint = add(tr, 'td', isRequest(row) ? row.path : (row.kind === 'tls_error' ? row.statusText : '加密连接'), 'code');
+    endpoint.title = row.url;
+    if (requestMarks[row.id]?.pinned) add(endpoint, 'span', '已固定', 'badge neutral protocol-badge');
+    if (requestMarks[row.id]?.note) endpoint.title += '\n' + requestMarks[row.id].note;
+    if (row.websocket) add(endpoint, 'span', 'WS', 'badge neutral protocol-badge');
+    if (row.eventStream) add(endpoint, 'span', 'SSE', 'badge neutral protocol-badge');
+    if (row.mocked) add(endpoint, 'span', '本地响应', 'badge neutral protocol-badge');
+    if (timeline) add(endpoint, 'span', row.host, 'request-host');
+    add(tr, 'td', row.deviceName);
+    add(tr, 'td', isRequest(row) ? ms(row.durationMs) : '—', 'code');
+    if (timeline) add(tr, 'td', clock.format(row.startedAt * 1000), 'code time');
+}
+
+function renderTable(filter, groups) {
+    const table = byId('requests');
+    const list = byId('request-list');
+    const scroll = list.scrollTop;
+    const header = byId('time-heading');
+    const top = list.getBoundingClientRect().top + table.tHead.offsetHeight;
+    const previous = [...table.querySelectorAll('tbody:not([hidden]) [data-anchor]')];
+    const anchor = scroll > 0 ? previous.find(row => row.getBoundingClientRect().bottom > top) : null;
+    const offset = anchor?.getBoundingClientRect().top;
+    const focus = document.activeElement.closest('[data-anchor]');
+    header.hidden = !timeline;
+    table.setAttribute('aria-label', timeline ? '按开始时间排列的请求' : '按域名分组的请求');
+    for (const body of [...table.tBodies]) body.remove();
+    if (!filter.length) {
+        add(add(add(table, 'tbody'), 'tr'), 'td', items.length ? '没有匹配的请求' : snapshot?.running ? '等待设备请求…' : '尚未抓到请求', 'empty').colSpan = timeline ? 6 : 5;
+    } else if (timeline) {
+        const body = add(table, 'tbody');
+        for (const row of [...filter].sort((a, b) => b.startedAt - a.startedAt)) renderRequest(body, row);
+    } else {
+        const now = performance.now();
+        for (const [index, [host, requests]] of [...groups].sort(([a], [b]) => a.localeCompare(b)).entries()) {
+            const heading = add(add(table, 'tbody', '', 'domain'), 'tr');
+            heading.dataset.anchor = 'host:' + host;
+            const cell = add(heading, 'th');
+            cell.colSpan = 5;
+            const body = add(table, 'tbody');
+            body.id = 'domain-' + index;
+            const toggle = click(cell, '', () => {
+                if (expanded.has(host)) expanded.delete(host);
+                else expanded.add(host);
+                renderList();
+            });
+            toggle.setAttribute('aria-controls', body.id);
+            toggle.setAttribute('aria-expanded', String(expanded.has(host)));
+            const chevron = add(toggle, 'span', expanded.has(host) ? '⌄' : '›');
+            chevron.setAttribute('aria-hidden', 'true');
+            add(toggle, 'span', host, 'host code');
+            const api = requests.filter(isRequest).length;
+            add(toggle, 'span', api + ' 接口 · ' + (requests.length - api) + ' 连接', 'count');
+            const errors = requests.filter(failed).length;
+            if (errors) add(toggle, 'span', errors + ' 失败', 'badge failure');
+            body.hidden = !expanded.has(host);
+            if (!body.hidden) for (const row of requests) renderRequest(body, row);
+            animateActivity(toggle, hostActivity.get(host), now);
+        }
+    }
+    const locate = key => key && table.querySelector(`tbody:not([hidden]) [data-anchor="${CSS.escape(key)}"]`);
+    const nextAnchor = locate(anchor?.dataset.anchor);
+    list.scrollTop = scroll;
+    if (nextAnchor) list.scrollTop += nextAnchor.getBoundingClientRect().top - offset;
+    const nextFocus = locate(focus?.dataset.anchor);
+    (nextFocus?.querySelector('button') ?? nextFocus)?.focus({preventScroll: true});
 }
 
 function renderList() {
@@ -122,77 +270,33 @@ function renderList() {
         if (!groups.has(item.host)) groups.set(item.host, []);
         groups.get(item.host).push(item);
     }
-    if (!filter.some(item => item.id === selected)) {
-        selected = filter[0]?.id;
-        if (filter[0]) expanded.add(filter[0].host);
+    if (!items.some(item => item.id === selected)) {
+        selected = (filter.find(isRequest) ?? filter[0])?.id;
+        const initial = filter.find(item => item.id === selected);
+        if (initial) expanded.add(initial.host);
     }
-    const device = byId('device').value || filter.find(row => row.id === selected)?.device;
-    byId('app-logs').disabled = !snapshot?.state.devices?.some(item => item.udid === device && item.platform === 'ios');
-    const table = byId('requests');
-    for (const body of [...table.tBodies]) body.remove();
-    if (!filter.length) {
-        add(add(add(table, 'tbody'), 'tr'), 'td', snapshot?.running ? '等待设备请求…' : '没有匹配的请求', 'empty').colSpan = 5;
+    const row = items.find(item => item.id === selected);
+    const open = [...groups.keys()].filter(host => expanded.has(host));
+    const key = JSON.stringify([timeline, filter.map(item => item.id), open, filter.length ? null : [items.length, snapshot?.running]]);
+    if (key !== listSignature) {
+        listSignature = key;
+        renderTable(filter, groups);
     }
-    function expansionLabel() {
-        byId('expand').disabled = !groups.size;
-        byId('expand').textContent = groups.size && [...groups.keys()].every(host => expanded.has(host)) ? '折叠全部' : '展开全部';
-    }
-    for (const [index, [host, requests]] of [...groups].sort(([a], [b]) => a.localeCompare(b)).entries()) {
-        const header = add(add(add(table, 'tbody', '', 'domain'), 'tr'), 'th');
-        header.colSpan = 5;
-        const body = document.createElement('tbody');
-        body.id = 'domain-' + index;
-        const toggle = click(header, '', () => {
-            if (expanded.has(host)) expanded.delete(host);
-            else expanded.add(host);
-            sync();
-            expansionLabel();
-        });
-        toggle.setAttribute('aria-controls', body.id);
-        const chevron = add(toggle, 'span');
-        chevron.setAttribute('aria-hidden', 'true');
-        add(toggle, 'span', host, 'host code');
-        const apiCount = requests.filter(isRequest).length;
-        add(toggle, 'span', apiCount + ' 接口 · ' + (requests.length - apiCount) + ' 连接', 'count');
-        const errors = requests.filter(failed).length;
-        if (errors) add(toggle, 'span', errors + ' 失败', 'badge failure');
-        function sync() {
-            const open = expanded.has(host);
-            body.hidden = !open;
-            toggle.setAttribute('aria-expanded', String(open));
-            chevron.textContent = open ? '⌄' : '›';
-        }
-        table.append(body);
-        sync();
-        for (const row of requests) {
-            const tr = add(body, 'tr');
-            tr.dataset.request = row.id;
-            tr.tabIndex = 0;
-            tr.setAttribute('aria-selected', String(row.id === selected));
-            function choose() {
-                selected = row.id;
-                for (const other of table.querySelectorAll('[data-request]')) {
-                    other.setAttribute('aria-selected', String(other.dataset.request === selected));
-                }
-                const device = byId('device').value || row.device;
-                byId('app-logs').disabled = !snapshot?.state.devices?.some(item => item.udid === device && item.platform === 'ios');
-                void renderDetail();
-            }
-            tr.onclick = choose;
-            tr.onkeydown = event => {
-                if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); choose(); }
-            };
-            badge(add(tr, 'td'), row);
-            add(tr, 'td', row.method, 'code');
-            add(tr, 'td', isRequest(row) ? row.path : (row.kind === 'tls_error' ? row.statusText : '加密连接'), 'code').title = row.url;
-            add(tr, 'td', row.deviceName);
-            add(tr, 'td', isRequest(row) ? ms(row.durationMs) : '—', 'code');
-        }
-    }
-    expansionLabel();
+    const filtering = focusedHost || byId('search').value.trim() || ['device', 'kind', 'method', 'status'].some(id => byId(id).value)
+        || byId('errors').getAttribute('aria-pressed') === 'true';
+    byId('active-filters').hidden = !filtering;
+    byId('filter-count').textContent = `显示 ${filter.length} / ${items.length} 条记录`;
+    byId('host-filter').hidden = !focusedHost;
+    byId('host-filter').textContent = focusedHost + ' ×';
+    byId('host-filter').setAttribute('aria-label', '取消域名筛选 ' + focusedHost);
+    byId('expand').hidden = timeline;
+    byId('expand').disabled = !groups.size;
+    byId('expand').textContent = groups.size && open.length === groups.size ? '折叠全部' : '展开全部';
+    byId('latest').disabled = !filter.some(isRequest);
+    updateLogButton(row);
     const detail = byId('detail');
-    if (detail.dataset.selection !== (selected ?? '') || activeTab === '对比' ||
-        detail.dataset.connectionVersion !== connectionVersion(items.find(row => row.id === selected))) void renderDetail();
+    if (detail.dataset.selection !== (selected ?? '') || detail.dataset.connectionVersion !== connectionVersion(row) ||
+        (activeTab === '对比' && detail.dataset.comparisonVersion !== comparisonVersion(row))) void renderDetail();
 }
 
 function facts(parent, pairs) {
@@ -210,13 +314,27 @@ function fields(parent, title, entries) {
 }
 
 function payload(parent, data, media) {
-    add(parent, 'h3', '正文');
+    const heading = add(parent, 'div', '', 'payload-heading');
+    add(heading, 'h3', '正文');
     add(parent, 'p', [media, data.bytes == null ? null : data.bytes + ' B'].filter(Boolean).join(' · '), 'muted');
     if (data.format === 'omitted') {
         add(parent, 'p', data.reason || '正文未采集', 'muted');
+        if (data.protocolDetails?.length) facts(parent, data.protocolDetails.map(item => [item.name, item.value]));
     } else {
-        add(parent, 'pre', data.format === 'json' ? JSON.stringify(data.json, null, 2) : data.text || '无正文');
+        const value = data.format === 'json' ? JSON.stringify(data.json, null, 2) : data.text;
+        if (value) copyButton(heading, '复制正文', value);
+        add(parent, 'pre', value || '无正文');
     }
+}
+
+function copyButton(parent, label, text) {
+    const button = click(parent, label, async () => {
+        try {
+            await rpc('copyText', {text});
+            button.textContent = '已复制';
+            setTimeout(() => { button.textContent = label; }, 1100);
+        } catch (error) { showError(String(error)); }
+    });
 }
 
 async function readDetail(row) {
@@ -232,17 +350,33 @@ async function renderDetail() {
     const serial = ++paint;
     const meta = items.find(row => row.id === selected);
     const view = byId('detail');
+    if (activeTab === '消息' && !meta?.websocket && !meta?.eventStream) activeTab = '概览';
+    messageView = undefined;
+    const same = view.dataset.selection === (meta?.id ?? '') && view.dataset.tab === activeTab;
+    const scroll = same ? view.scrollTop : 0;
     view.dataset.selection = meta?.id ?? '';
+    view.dataset.tab = activeTab;
     view.dataset.connectionVersion = connectionVersion(meta);
+    view.dataset.comparisonVersion = activeTab === '对比' ? comparisonVersion(meta) : '';
     if (!meta) { view.replaceChildren(); add(view, 'p', '选择请求查看详情', 'empty'); return; }
     try {
         const row = await readDetail(meta);
         if (serial !== paint) return;
         view.replaceChildren();
-        const head = add(view, 'div', '', 'detail-head');
+        const top = add(view, 'div', '', 'detail-top');
+        const head = add(top, 'div', '', 'detail-head');
         const title = add(head, 'h2', isRequest(row) ? row.method + ' ' + row.path : row.host, 'code');
         title.title = row.url;
-        badge(head, row);
+        const controls = add(head, 'div', '', 'detail-actions');
+        if (isRequest(row)) {
+            copyButton(controls, '复制 URL', row.url);
+            if (typeof copyRequestFormat === 'function') {
+                click(controls, '复制 cURL', () => void copyRequestFormat(row, 'curl'));
+                click(controls, '请求操作', () => showRequestActions(row));
+            }
+        }
+        click(controls, '只看此域名', () => { focusedHost = row.host; applyFilters(); });
+        badge(controls, row);
         if (!isRequest(row)) {
             const content = add(view, 'div', '', 'content');
             facts(content, [['设备', row.deviceName], ['状态', row.statusText]]);
@@ -255,13 +389,14 @@ async function renderDetail() {
             const device = snapshot?.state.devices?.find(item => item.udid === row.device);
             const scoped = snapshot?.state.deviceDecryptDomains?.[row.device] ?? [];
             const alreadyEnabled = hostMatches(row.host, [...(snapshot?.state.decryptDomains ?? []), ...scoped]);
+            const trustFailed = snapshot?.state.iosCertificate?.[row.device] === 'failed';
             const live = snapshot?.running && !snapshot?.stopping && device?.state === 'active';
-            if (live && device.platform === 'ios' && (certificateFailure(row) || (row.kind === 'tunnel' && !alreadyEnabled))) {
+            if (live && device.platform === 'ios' && (certificateFailure(row) || (row.kind === 'tunnel' && (!alreadyEnabled || trustFailed)))) {
                 const action = httpsAction(row);
                 const result = action?.id ? snapshot?.state.httpsActions?.[action.id] : undefined;
                 const preparing = Boolean(action?.pending || (action?.id && !result));
-                const retry = certificateFailure(row) || Boolean(result?.applied);
-                const button = click(content, preparing ? '正在准备模拟器…' : retry ? '安装证书并重试' : '在此模拟器解密',
+                const retry = certificateFailure(row) || trustFailed || Boolean(result?.applied);
+                const button = click(content, preparing ? '正在准备模拟器…' : retry ? '重试模拟器证书' : '记住域名并解密',
                     () => void prepareSimulatorHTTPS(row, retry));
                 button.disabled = preparing;
                 if (action?.error || result?.error) {
@@ -269,7 +404,7 @@ async function renderDetail() {
                 } else if (result?.applied) {
                     add(content, 'p', '证书已安装，正在等待 App 的新连接。', 'connection-help muted');
                 } else if (!preparing) {
-                    add(content, 'p', '证书会装到这台模拟器，仅开启此域名的解密。', 'connection-help muted');
+                    add(content, 'p', '此域名会保存到这台模拟器，下次抓包自动启用。', 'connection-help muted');
                 }
                 return;
             }
@@ -291,9 +426,9 @@ async function renderDetail() {
             }
             return;
         }
-        const tabRow = add(view, 'div', '', 'tabs');
+        const tabRow = add(top, 'div', '', 'tabs');
         tabRow.setAttribute('role', 'tablist');
-        for (const label of tabs) {
+        for (const label of row.websocket || row.eventStream ? [...tabs, '消息'] : tabs) {
             const control = click(tabRow, label, () => { activeTab = label; void renderDetail(); });
             control.setAttribute('role', 'tab');
             control.setAttribute('aria-selected', String(activeTab === label));
@@ -308,18 +443,24 @@ async function renderDetail() {
             if (row.kind !== 'tunnel') {
                 add(content, 'h3', '代理侧耗时');
                 facts(content, [['收请求', ms(row.timings.receiveRequestMs)], ['等待响应', ms(row.timings.awaitResponseMs)],
-                    ['收响应', ms(row.timings.receiveResponseMs)], ['合计', ms(row.durationMs)]]);
+                    ['收响应', ms(row.timings.receiveResponseMs)], ['合计', ms(row.durationMs)],
+                    ...(row.simulatedDelayMs ? [['模拟额外延迟', ms(row.simulatedDelayMs)]] : [])]);
+                if (typeof renderRequestPerformance === 'function') renderRequestPerformance(content, row);
             }
         } else if (activeTab === '请求') {
             fields(content, '查询参数', row.query);
             fields(content, '请求头', row.requestHeaders);
+            if (row.requestBody.json?.operationName) facts(content, [['GraphQL 操作', row.requestBody.json.operationName]]);
             payload(content, row.requestBody, row.requestMediaType);
         } else if (activeTab === '响应') {
             fields(content, '响应头', row.responseHeaders);
             payload(content, row.responseBody, row.responseMediaType);
+        } else if (activeTab === '消息') {
+            showWebSocketMessages(content, row);
         } else {
             await compare(content, row);
         }
+        if (serial === paint) view.scrollTop = scroll;
     } catch (error) {
         if (serial === paint) { view.replaceChildren(); add(view, 'p', String(error), 'empty'); }
     }
@@ -334,10 +475,78 @@ function changes(left, right, path = '') {
     return [[path || '正文', JSON.stringify(left) ?? '—', JSON.stringify(right) ?? '—']];
 }
 
+function comparisonChoices(row) {
+    const choices = new Map();
+    if (row && isRequest(row)) {
+        for (const item of items) {
+            if (item.device !== row.device && item.host === row.host && item.method === row.method && item.path === row.path
+                && isRequest(item) && !choices.has(item.device)) choices.set(item.device, item);
+        }
+    }
+    return [...choices.values()];
+}
+
+function comparisonVersion(row) {
+    return comparisonChoices(row).map(item => item.id).join(',');
+}
+
+function renderMessages(view) {
+    const direction = view.direction.value;
+    const text = view.search.value.trim().toLowerCase();
+    const rows = view.messages.filter(message => (!direction || message.fromClient === (direction === 'sent'))
+        && (!text || message.text.toLowerCase().includes(text)));
+    const open = new Set([...view.list.querySelectorAll('details[open]')].map(entry => entry.dataset.sequence));
+    view.list.replaceChildren();
+    view.status.textContent = view.messages.length ? `显示 ${rows.length} / ${view.messages.length} 条消息` : '等待消息…';
+    for (const message of rows) {
+        const entry = add(view.list, 'details', '', 'message');
+        entry.dataset.sequence = message.sequence;
+        entry.open = open.has(entry.dataset.sequence);
+        const type = {text: '文本', binary: '二进制', event: '事件', close: '关闭'}[message.type] ?? message.type;
+        add(entry, 'summary', [clock.format(message.timestamp * 1000), message.fromClient ? '发送 ↑' : '接收 ↓', type,
+            message.bytes + ' B'].join(' · '));
+        if (message.format === 'omitted') add(entry, 'p', '二进制或超过预览上限的正文只显示大小。', 'empty');
+        else add(entry, 'pre', message.format === 'json' ? JSON.stringify(JSON.parse(message.text), null, 2) : message.text);
+    }
+}
+
+async function refreshMessages(view) {
+    if (!view || view.pending) return;
+    view.pending = true;
+    try {
+        const messages = await rpc('webSocketMessages', {id: view.id});
+        if (messageView !== view) return;
+        const version = messages.map(message => message.sequence).join(',');
+        if (view.version === version) return;
+        view.version = version;
+        view.messages = messages.reverse();
+        renderMessages(view);
+    } catch (error) {
+        if (messageView === view) view.status.textContent = String(error);
+    } finally { view.pending = false; }
+}
+
+function showWebSocketMessages(content, row) {
+    const controls = add(content, 'div', '', 'message-controls');
+    const direction = add(controls, 'select');
+    direction.setAttribute('aria-label', 'WebSocket 消息方向');
+    direction.append(new Option('全部消息', ''), new Option('只看发送', 'sent'), new Option('只看接收', 'received'));
+    direction.hidden = Boolean(row.eventStream);
+    const search = add(controls, 'input');
+    search.type = 'search';
+    search.placeholder = '搜索消息';
+    search.setAttribute('aria-label', '搜索消息');
+    const status = add(controls, 'span', '正在读取消息…', 'muted');
+    const list = add(content, 'div');
+    const view = {id: row.id, direction, search, status, list, messages: []};
+    messageView = view;
+    direction.onchange = () => renderMessages(view);
+    search.oninput = () => renderMessages(view);
+    void refreshMessages(view);
+}
+
 async function compare(content, row) {
-    const candidates = items.filter(next => next.device !== row.device && next.host === row.host
-        && next.method === row.method && next.path === row.path && isRequest(next));
-    const choices = [...new Map(candidates.toReversed().map(next => [next.device, next])).values()];
+    const choices = comparisonChoices(row);
     const match = choices.find(next => next.device === alternative) ?? choices[0];
     if (!match) { add(content, 'p', '其他设备还没有同一接口的请求', 'empty'); return; }
     const heading = add(content, 'div', '', 'compare-options');
@@ -375,10 +584,35 @@ async function compare(content, row) {
     }
 }
 
+function refreshNetworkControls() {
+    const active = snapshot?.running && snapshot.state.active && !snapshot.stopping;
+    const profiles = snapshot?.state.networkProfiles ?? {};
+    const profile = byId('network-profile');
+    if (!networkDirty) profile.value = profiles[networkTarget] ?? profiles['*'] ?? 'normal';
+    byId('network-badge').textContent = active && Object.values(profiles).some(value => value !== 'normal') ? '· 已启用' : '';
+    byId('apply-network').disabled = !active;
+    byId('network-device').disabled = !active;
+    profile.disabled = !active;
+}
+
 function update(state) {
     const first = !snapshot;
+    const sameSession = snapshot?.state.session === state.state.session;
+    const previous = new Set(items.map(row => row.id));
     snapshot = state;
     items = state.items;
+    if (batchSelection.size) {
+        const present = new Set(items.map(row => row.id));
+        batchSelection = new Set([...batchSelection].filter(id => present.has(id)));
+        if (typeof showSelection === 'function') showSelection();
+    }
+    if (!first && !sameSession) {
+        hostActivity.clear();
+        expanded.clear();
+        details.clear();
+        networkDirty = false;
+        if (typeof readCaptureMarks === 'function') void readCaptureMarks();
+    }
     const devices = state.state.devices ?? [];
     const active = state.running && state.state.active;
     const api = items.filter(isRequest).length;
@@ -400,14 +634,15 @@ function update(state) {
         domainsInitialized = true;
     }
     const decrypt = state.state.decryptDomains ?? [];
-    const decryptNow = JSON.stringify([decrypt, state.state.deviceDecryptDomains]);
+    const decryptNow = JSON.stringify([decrypt, state.state.deviceDecryptDomains, state.state.iosCertificate]);
     if (decryptSignature !== decryptNow) {
         decryptSignature = decryptNow;
         byId('detail').dataset.selection = '';
     }
-    byId('tls-status').textContent = state.state.decryptError || (active && decrypt.length
-        ? '已启用 ' + decrypt.length + ' 个调试域名，新连接会尝试解密。'
-        : '应用调试域名后，新建的 HTTPS 连接会尝试解密。');
+    const remembered = Object.keys(state.state.deviceDecryptDomains ?? {}).length;
+    byId('tls-status').textContent = state.state.decryptError || (decrypt.length || remembered
+        ? `已保存 ${decrypt.length} 个通用域名，${remembered} 台设备有专属域名。抓包时自动启用。`
+        : '调试域名会保存，下次抓包自动启用。');
     const routes = JSON.stringify(devices);
     if (routeSignature !== routes) {
         routeSignature = routes;
@@ -420,6 +655,10 @@ function update(state) {
         const ios = devices.filter(d => d.platform === 'ios' && d.state === 'active');
         byId('trust-device').replaceChildren(new Option('选择 iOS 模拟器', ''), ...ios.map(d => new Option(d.name, d.udid)));
         if (ios.some(d => d.udid === oldTrust)) byId('trust-device').value = oldTrust;
+        const connectedDevices = devices.filter(d => d.state === 'active');
+        byId('network-device').replaceChildren(new Option('全部模拟器', '*'), ...connectedDevices.map(d => new Option(d.name, d.udid)));
+        if (!connectedDevices.some(d => d.udid === networkTarget)) networkTarget = '*';
+        byId('network-device').value = networkTarget;
     }
     byId('trust-ios').disabled = !byId('trust-device').value;
     const notices = [];
@@ -430,6 +669,7 @@ function update(state) {
         if (devices.some(device => ['blocked', 'unavailable'].includes(device.state))) notices.push('部分模拟器暂未接入。');
     }
     if (state.state.unrestored?.length) notices.push('仍有离线设备的网络设置待恢复。');
+    if (active && Object.values(state.state.iosCertificate ?? {}).includes('failed')) notices.push('部分模拟器证书安装失败，可在对应连接详情重试。');
     byId('connection-status').hidden = !notices.length;
     byId('connection-note').textContent = notices.join(' ');
     byId('authorization').hidden = !awaitingApproval;
@@ -443,6 +683,24 @@ function update(state) {
             activeTab = '响应';
         }
     }
+    const apiMethods = [...new Set(items.filter(isRequest).map(row => row.method))].sort();
+    const method = byId('method');
+    if ([...method.options].slice(1).map(option => option.value).join(',') !== apiMethods.join(',')) {
+        const old = method.value;
+        method.replaceChildren(new Option('方法', ''), ...apiMethods.map(name => new Option(name, name)));
+        if (old && apiMethods.includes(old)) method.value = old;
+    }
+    const now = performance.now();
+    for (const [host, time] of hostActivity) {
+        if (now - time >= pulseLength) hostActivity.delete(host);
+    }
+    if (!first && sameSession && state.running) {
+        for (const row of items) {
+            if (!previous.has(row.id) && isRequest(row) && accepts(row) && !hostActivity.has(row.host)) hostActivity.set(row.host, now);
+        }
+    }
+    refreshNetworkControls();
+    if (typeof updateWorkspaceState === 'function') updateWorkspaceState();
     renderList();
 }
 
@@ -450,14 +708,74 @@ async function action(name, fields) {
     try { await rpc(name, fields); } catch (error) { showError(String(error)); }
 }
 
-byId('search').oninput = revealMatches;
-byId('device').onchange = event => { preferredDevice = event.currentTarget.value; revealMatches(); };
-byId('kind').onchange = revealMatches;
+byId('search').oninput = applyFilters;
+byId('device').onchange = event => { preferredDevice = event.currentTarget.value; applyFilters(); };
+for (const id of ['kind', 'method', 'status']) byId(id).onchange = applyFilters;
+byId('host-filter').onclick = () => { focusedHost = ''; applyFilters(); };
+byId('reset-filters').onclick = () => {
+    focusedHost = '';
+    preferredDevice = '';
+    for (const id of ['search', 'device', 'kind', 'method', 'status']) byId(id).value = '';
+    byId('errors').setAttribute('aria-pressed', 'false');
+    applyFilters();
+};
+function setTimeline(enabled) {
+    if (enabled === timeline) return;
+    timeline = enabled;
+    byId('timeline').setAttribute('aria-pressed', String(enabled));
+    byId('by-domain').setAttribute('aria-pressed', String(!enabled));
+    const row = items.find(item => item.id === selected && accepts(item));
+    if (row && !enabled) expanded.add(row.host);
+    renderList();
+    if (row) byId('requests').querySelector(`[data-request="${CSS.escape(row.id)}"]`)?.scrollIntoView({block: 'nearest'});
+}
+byId('timeline').onclick = () => setTimeline(true);
+byId('by-domain').onclick = () => setTimeline(false);
+byId('latest').onclick = () => {
+    const row = items.find(item => isRequest(item) && accepts(item));
+    if (row) revealRequest(row);
+};
+
+const splitter = byId('splitter');
+function resizeList(value) {
+    const percent = Math.max(25, Math.min(Math.round(value), 78));
+    splitter.parentElement.style.setProperty('--list-size', percent + '%');
+    splitter.setAttribute('aria-valuenow', String(percent));
+}
+splitter.onpointerdown = event => {
+    if (event.button === 0) splitter.setPointerCapture(event.pointerId);
+};
+splitter.onpointermove = event => {
+    if (!splitter.hasPointerCapture(event.pointerId)) return;
+    const {top, height} = splitter.parentElement.getBoundingClientRect();
+    resizeList((event.clientY - top) * 100 / height);
+};
+splitter.onkeydown = event => {
+    const direction = {ArrowUp: -1, ArrowDown: 1}[event.key];
+    if (direction) {
+        event.preventDefault();
+        resizeList(Number(splitter.getAttribute('aria-valuenow')) + direction * 3);
+    }
+};
 byId('authorization').onclick = () => void action('showAuthorization');
+byId('network-device').onchange = event => {
+    networkTarget = event.currentTarget.value;
+    networkDirty = false;
+    refreshNetworkControls();
+};
+byId('network-profile').onchange = () => { networkDirty = true; };
+byId('apply-network').onclick = async () => {
+    const control = byId('network-profile');
+    try {
+        await rpc('networkProfile', {device: networkTarget, profile: control.value});
+        networkDirty = false;
+        byId('network-status').textContent = '已应用。对代理可读取的请求生效，停止抓包后恢复。';
+    } catch (error) { showError(String(error)); }
+};
 async function applyTLS() {
     try {
         await rpc('decryptDomains', {domains: byId('domains').value});
-        byId('tls-status').textContent = snapshot?.running ? '已应用到当前会话，在 App 中重新发起请求。' : '已保存，下次抓包生效。';
+        byId('tls-status').textContent = snapshot?.running ? '已保存，正在准备模拟器证书。新连接会使用最新设置。' : '已保存，下次抓包生效。';
     } catch (error) {
         showError(String(error));
     }
@@ -480,7 +798,7 @@ byId('trust-ios').onclick = async () => {
 byId('errors').onclick = event => {
     const control = event.currentTarget;
     control.setAttribute('aria-pressed', String(control.getAttribute('aria-pressed') !== 'true'));
-    revealMatches();
+    applyFilters();
 };
 byId('expand').onclick = () => {
     const hosts = [...new Set(items.filter(accepts).map(row => row.host))];
@@ -493,7 +811,7 @@ byId('app-logs').onclick = () => {
     const device = byId('device').value || items.find(row => row.id === selected)?.device;
     if (device) void action('appLogs', {device});
 };
-for (const id of ['close', 'export', 'ca']) byId(id).onclick = () => void action(id === 'ca' ? 'certificate' : id);
+for (const id of ['close', 'ca']) byId(id).onclick = () => void action(id === 'ca' ? 'certificate' : id);
 
 async function poll() {
     try {
@@ -503,10 +821,11 @@ async function poll() {
                 version = state.version;
                 update(state);
             }
+            if (activeTab === '消息') void refreshMessages(messageView);
         }
     } catch (error) {
         showError(String(error));
     }
     setTimeout(poll, 800);
 }
-void poll();
+document.addEventListener('DOMContentLoaded', () => void poll(), {once: true});

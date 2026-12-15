@@ -70,3 +70,24 @@ class CaptureStoreTests(unittest.TestCase):
         right["host"] = "different.test"
         with self.assertRaises(ValueError):
             capture.compare_requests(left, right)
+
+    def test_websocket_messages_mask_secrets_and_respect_device_ownership(self):
+        preview = capture.websocket_payload(b'{"token":"hidden","data":{"password":"private","count":3}}', True)
+        self.assertEqual(json.loads(preview["text"]), {"token": "[redacted]", "data": {"password": "[redacted]", "count": 3}})
+        self.assertEqual(capture.websocket_payload(b"secret binary", False), {"format": "omitted", "text": ""})
+        self.assertEqual(capture.websocket_payload(b"A" * (capture.WEBSOCKET_PREVIEW + 1), True)["format"], "omitted")
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            db = capture.writer(root)
+            try:
+                capture.put_requests(db, [("ws", "android:emulator-1", "api.test", '{"websocket":true}', "{}")],
+                                     [("ws", capture.encoded(preview)), ("missing", capture.encoded(preview)),
+                                      ("ws", capture.encoded({"type": "binary", "bytes": 12}))])
+                newest, oldest = capture.list_websocket_messages("android:emulator-1", "ws", root=root)
+                self.assertEqual(newest["type"], "binary")
+                self.assertEqual(capture.list_websocket_messages("android:emulator-1", "ws", after=oldest["sequence"], root=root), [newest])
+                with self.assertRaises(ValueError):
+                    capture.list_websocket_messages("android:emulator-2", "ws", root=root)
+                self.assertEqual(db.execute("SELECT count(*) FROM websocket_messages").fetchone(), (2,))
+            finally:
+                db.close()
