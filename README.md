@@ -8,6 +8,12 @@ When the same screen behaves differently on iOS and Android, compare requests, r
 
 ![DeviceLoomAI with an iPhone simulator, an unfolded iPhone Duo, built-in Android 16, a screen annotation, and network capture](docs/screenshots/workspace-dark.png)
 
+## What's new in v0.3.1
+
+- **Built-in Android HTTPS recovery.** A new capture retries HTTPS domains that previously fell back to encrypted passthrough. The workbench prepares the debug certificate in Android Downloads and retries failed handshakes on later connections. Android app debug builds must trust the capture certificate. [Android debug certificate configuration](https://developer.android.com/privacy-and-security/security-config#debug-overrides)
+
+[Download the latest release for macOS on Apple silicon](https://github.com/SLBYaYa/DeviceLoomAI/releases/latest)
+
 ## What's new in v0.3.0
 
 - **Built-in Android 16.** Start Android from the workbench or through MCP. DeviceLoomAI prepares the runtime on first use and opens the hardware-accelerated emulator in the device grid. Cold boot uses the existing data disk and avoids corrupt Quick Boot snapshots.
@@ -15,8 +21,6 @@ When the same screen behaves differently on iOS and Android, compare requests, r
 - **Read-only database inspector.** Select a device and app, browse SQLite tables, and filter or page through rows. Open supported SQLCipher databases with the app's development key and the SQLCipher CLI.
 - **Automatic simulator HTTPS capture.** The workbench prepares iOS debug certificates, tries new HTTPS connections automatically, and remembers domains that decrypt successfully. Android capture shows certificate or proxy issues per device. The resizable sidebar includes failure reasons and a clear-records control.
 - **Updated workbench and GitHub release notices.** Translucent controls, more consistent device cards, and thinner scrollbars. The interface defaults to English and supports Simplified Chinese. An update button appears when a newer GitHub release is available.
-
-[Download v0.3.0 for macOS on Apple silicon](https://github.com/SLBYaYa/DeviceLoomAI/releases/tag/v0.3.0)
 
 ## Features
 

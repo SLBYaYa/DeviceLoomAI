@@ -443,6 +443,7 @@ const uiText = (() => {
         "自动同步 · ": "Auto Sync · ",
         "自动安装模拟器调试证书失败。": "Could not install the simulator debug certificate automatically.",
         "自动解密握手失败，后续连接保持加密透传。": "The automatic decryption handshake failed. Later connections will pass through encrypted.",
+        "内置 Android 将在后续新连接上自动重试。首次调试时，请在 Android 设置中信任调试证书。": "Built-in Android retries on later connections. Trust the debug certificate in Android Settings on first use.",
         "自动解密握手失败，后续连接将透传": "Automatic decryption failed; later connections will pass through encrypted.",
         "自动解密模拟器 HTTPS": "Automatically decrypt simulator HTTPS",
         "自然语言工作流需选择模型": "Select a model for the natural-language workflow",

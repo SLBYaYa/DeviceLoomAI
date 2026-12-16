@@ -152,6 +152,36 @@ class AutomaticHTTPSTests(unittest.TestCase):
         self.recorder.tls_clienthello(other_host := self.hello("other.example.net", 82))
         self.assertFalse(other_host.ignore_connection)
 
+    def test_built_in_android_retries_old_passthrough_when_capture_attaches(self):
+        device = self.recorder.ports[82]
+        device["avdName"] = "DeviceLoomAI_Android_16_01234567"
+        host = "api.example.com"
+        self.discovery.update(device["udid"], host, passthrough=True)
+        self.discovery.update("simulator", host, passthrough=True)
+        self.recorder.prepare_android_https(device)
+        self.recorder.tls_clienthello(hello := self.hello(host, 82))
+        self.assertFalse(hello.ignore_connection)
+        self.assertIn((device["udid"], device["avdName"]), self.recorder.android_certificate_requests)
+        self.assertFalse(self.discovery.eligible("simulator", host))
+
+    def test_built_in_android_retries_failed_tls_with_bounded_backoff(self):
+        self.recorder.ports[82]["avdName"] = "DeviceLoomAI_Android_16_01234567"
+        host = "api.example.com"
+        with patch("capture_service.time.monotonic") as clock:
+            clock.return_value = 0
+            self.recorder.tls_clienthello(first := self.hello(host, 82))
+            self.recorder.tls_failed_client(first)
+            self.recorder.tls_clienthello(before_retry := self.hello(host, 82))
+            self.assertTrue(before_retry.ignore_connection)
+            for now in (35, 160):
+                clock.return_value = now
+                self.recorder.tls_clienthello(retry := self.hello(host, 82))
+                self.assertFalse(retry.ignore_connection)
+                self.recorder.tls_failed_client(retry)
+            clock.return_value = 86400
+            self.recorder.tls_clienthello(after_retries := self.hello(host, 82))
+            self.assertTrue(after_retries.ignore_connection)
+
     def test_android_pause_only_applies_to_the_selected_emulator_identity(self):
         domain = "assets.example.com"
         self.discovery.android_disabled = {"android:emulator-5554": "Fixture_AVD"}

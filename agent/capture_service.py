@@ -29,6 +29,7 @@ from network_capture import BODY_LIMIT, ROOT, body, clean_headers, clean_url, en
 CAPTURE_DEVICE = ContextVar("capture_device", default=None)
 PROXY_SETTING = "http_proxy"
 ANDROID_SHUTDOWNS = "android-shutdowns"
+MANAGED_TLS_RETRY_DELAYS = (30, 120)
 NETWORK_PROFILES = {"mobile": (.12, 768_000, 256_000), "slow": (.35, 256_000, 96_000), "latency": (.7, 0, 0)}
 
 
@@ -93,6 +94,11 @@ def android_tls_devices(values):
             if re.fullmatch(r"android:emulator-[0-9]{1,8}", key) and isinstance(name, str) and 1 <= len(name) <= 120}
 
 
+def managed_android(device):
+    return (device and device["kind"] == "emulator" and
+            re.fullmatch(r"DeviceLoomAI_Android_16_[0-9a-f]{8}", device.get("avdName") or ""))
+
+
 class Recorder:
     def __init__(self, ports, allowed, decrypt, automatic_https):
         self.ports = ports
@@ -104,6 +110,7 @@ class Recorder:
         self.automatic_connections = {}
         self.certificate_passthrough = set()
         self.android_certificate_requests = set()
+        self.android_tls_retries = {}
         self.network_profiles = {}
         self.debug_rules = []
         self.breakpoints = {}
@@ -124,9 +131,23 @@ class Recorder:
         avd = device.get("avdName")
         enabled = device["kind"] in {"simulator", "emulator"} and not (
             avd and self.automatic_https.android_disabled.get(key) == avd)
-        return (enabled and key not in self.untrusted_ios
-                and (key, host) not in self.certificate_passthrough
-                and self.automatic_https.eligible(key, host))
+        if not enabled or key in self.untrusted_ios or (key, host) in self.certificate_passthrough:
+            return False
+        retry = self.android_tls_retries.get((key, host))
+        if self.automatic_https.enabled and managed_android(device) and retry and retry[1] <= time.monotonic():
+            self.android_tls_retries[(key, host)] = (retry[0], float("inf"))
+            self.automatic_https.retry(key, host)
+        return self.automatic_https.eligible(key, host)
+
+    def prepare_android_https(self, device):
+        key = device["udid"]
+        avd = device.get("avdName")
+        if not managed_android(device) or not self.automatic_https.enabled or self.automatic_https.android_disabled.get(key) == avd:
+            return
+        # An emulator serial can have fallback decisions from another AVD or an older capture.
+        self.automatic_https.retry_device(key)
+        self.android_tls_retries = {attempt: retry for attempt, retry in self.android_tls_retries.items() if attempt[0] != key}
+        self.android_certificate_requests.add((key, avd))
 
     def tunnel_diagnostic(self, device, host):
         key = device["udid"]
@@ -235,6 +256,12 @@ class Recorder:
             return False
         device, host = attempt
         self.automatic_https.update(device, host, passthrough=True)
+        if managed_android(self.device(client)):
+            times, due = self.android_tls_retries.get(attempt, (0, float("inf")))
+            if times < len(MANAGED_TLS_RETRY_DELAYS) and due == float("inf"):
+                if attempt not in self.android_tls_retries and len(self.android_tls_retries) >= 256:
+                    del self.android_tls_retries[next(iter(self.android_tls_retries))]
+                self.android_tls_retries[attempt] = (times + 1, time.monotonic() + MANAGED_TLS_RETRY_DELAYS[times])
         if rejected_certificate:
             self.connection(client, host, "tls_error", "客户端未接受调试证书，后续连接将透传", "client_certificate")
         else:
@@ -792,7 +819,7 @@ def proxy_modes(ports):
     return [f"regular@127.0.0.1:{port}" for port in ports]
 
 
-async def monitor_android(master, proxy, android, ports, chosen, state, db):
+async def monitor_android(master, proxy, android, recorder, ports, chosen, state, db):
     while True:
         await asyncio.sleep(5)
         try:
@@ -842,6 +869,8 @@ async def monitor_android(master, proxy, android, ports, chosen, state, db):
                         await android.verify(serial, port)
                     else:
                         await android.add(serial, port)
+                    if route.get("state") != "active":
+                        recorder.prepare_android_https(route)
                     route["state"] = "active"
                     route.pop("message", None)
                 except (OSError, ValueError, TimeoutError) as exc:
@@ -973,8 +1002,12 @@ async def apply_automatic_https(config, updated, recorder, state):
                     continue
                 recorder.certificate_passthrough = {(target, host) for target, host in recorder.certificate_passthrough if target != key}
                 discovery.retry_device(key)
+                recorder.prepare_android_https(route)
             if turned_on:
                 devices = [route for route in state["devices"] if route["state"] != "stopped"]
+                for route in devices:
+                    if route["state"] == "active":
+                        recorder.prepare_android_https(route)
                 await prepare_simulator_certificates(config.parent, devices, recorder, state, recorder.decrypt)
         return signature
     except (OSError, ValueError, TypeError, AttributeError):
@@ -1147,6 +1180,7 @@ async def serve(args, root):
             if device["platform"] == "android":
                 try:
                     await android.add(target_id(device["udid"]), port)
+                    recorder.prepare_android_https(route)
                 except (OSError, ValueError, TimeoutError) as exc:
                     route.update(state="blocked", message=str(exc))
             state["devices"].append(route)
@@ -1157,7 +1191,7 @@ async def serve(args, root):
         if not args.explicit_ios:
             monitors.append(asyncio.create_task(monitor_ios(root, redirector, recorder, chosen, state, db)))
         if android.adb and (not chosen or any(key.startswith("android:") for key in chosen)):
-            monitors.append(asyncio.create_task(monitor_android(master, proxy, android, ports, chosen, state, db)))
+            monitors.append(asyncio.create_task(monitor_android(master, proxy, android, recorder, ports, chosen, state, db)))
             monitors.append(asyncio.create_task(stage_android_certificates(root, android, recorder.android_certificate_requests, state, db)))
         profile_updated = debug_updated = auto_updated = None
         while not stop.is_set() and not worker.done() and os.getppid() == args.parent:

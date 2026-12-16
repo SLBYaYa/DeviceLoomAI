@@ -173,6 +173,12 @@ function renderConnection(content, row) {
         }
         return;
     }
+    const builtInAndroid = /^DeviceLoomAI_Android_16_[0-9a-f]{8}$/.test(device?.avdName ?? '');
+    if (live && builtInAndroid && automatic === 'passthrough' && !rejected) {
+        help(uiText('内置 Android 将在后续新连接上自动重试。首次调试时，请在 Android 设置中信任调试证书。'));
+        click(content, uiText('设置 Android HTTPS'), () => selectAndroidHTTPS(device.udid));
+        return;
+    }
     if (live && device.avdName && rejected) {
         const certificate = state.androidCertificate?.[row.device];
         const staged = certificate?.avd === device.avdName && certificate.status === 'ready';
