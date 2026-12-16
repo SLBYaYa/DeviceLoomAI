@@ -1,13 +1,14 @@
 import Cocoa
 import IOSurface
 
-@_silgen_name("SGUniqueFramebufferPort") private func SGUniqueFramebufferPort(_ device: AnyObject) -> AnyObject?
+@_silgen_name("SGFramebufferPortForSize") private func SGFramebufferPortForSize(_ device: AnyObject, _ width: Int32, _ height: Int32) -> AnyObject?
 @_silgen_name("SGFrameFromPort") private func SGFrameFromPort(_ port: AnyObject) -> AnyObject?
 
 // Connection state is owned by the tile's frame queue. The mailbox can be read on the AppKit thread.
 final class SimulatorFramebuffer {
     private let queue: DispatchQueue
     private var port: AnyObject?
+    private var size: (Int32, Int32) = (0, 0)
     private var nextDiscovery: TimeInterval = 0
     private var observation: SGFramebufferObservation?
     private var updateGeneration = 0
@@ -19,17 +20,24 @@ final class SimulatorFramebuffer {
 
     init(queue: DispatchQueue) { self.queue = queue }
 
-    func read(device: AnyObject, now: TimeInterval) -> AnyObject? {
+    func read(device: AnyObject, size: (Int32, Int32) = (0, 0), now: TimeInterval) -> AnyObject? {
+        if self.size != size {
+            suspend()
+            self.size = size
+        }
         if port == nil, now >= nextDiscovery {
-            nextDiscovery = now + 2
-            if let found = SGUniqueFramebufferPort(device) {
+            nextDiscovery = now + 0.5
+            if let found = SGFramebufferPortForSize(device, size.0, size.1) {
                 port = found
                 observe(found)
             }
         }
-        if let port, let frame = SGFrameFromPort(port) { return frame }
+        if let port, let frame = SGFrameFromPort(port) {
+            if surface == nil { surface = (frame as! IOSurface) }
+            return frame
+        }
         if port != nil { stop() }
-        return SGFrameForSize(device, 0, 0)
+        return SGFrameForSize(device, size.0, size.1)
     }
 
     private func observe(_ port: AnyObject) {

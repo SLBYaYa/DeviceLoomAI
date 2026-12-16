@@ -15,7 +15,7 @@ struct WiredIPhone: Equatable {
         guard let output = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let result = output["result"] as? [String: Any],
               let records = result["devices"] as? [[String: Any]] else {
-            throw DeviceTools.failure("无法读取 USB iPhone 与 iPad 列表。")
+            throw DeviceTools.failure(L("无法读取 USB iPhone 与 iPad 列表。"))
         }
         let phones: [WiredIPhone] = records.compactMap { record in
             let properties = record["properties"] as? [String: Any]
@@ -77,7 +77,7 @@ struct WiredIPhone: Equatable {
                                               "--device", udid, "--destination", output.path, "--timeout", "5"])
         }
         guard data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) else {
-            throw DeviceTools.failure("真机未返回 PNG 截图。")
+            throw DeviceTools.failure(L("真机未返回 PNG 截图。"))
         }
         return data
     }
@@ -86,7 +86,7 @@ struct WiredIPhone: Equatable {
         let data = try screenshot()
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            throw DeviceTools.failure("无法读取真机屏幕。")
+            throw DeviceTools.failure(L("无法读取真机屏幕。"))
         }
         return image
     }

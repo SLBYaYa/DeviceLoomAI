@@ -5,6 +5,21 @@ struct AndroidDevice {
     let serial: String
     let name: String
     var supportsResourceTuning: Bool { serial.range(of: #"^emulator-[0-9]+$"#, options: .regularExpression) != nil }
+    var supportsFolding: Bool {
+        guard supportsResourceTuning, !name.isEmpty, !name.contains("/"), name != ".", name != ".." else { return false }
+        let environment = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let directories = [environment["ANDROID_AVD_HOME"].map { URL(fileURLWithPath: $0) },
+                           home.appendingPathComponent(".android/avd"),
+                           DeviceTools.managedAndroidRoot.appendingPathComponent("avd")].compactMap { $0 }
+        for directory in directories {
+            let config = directory.appendingPathComponent("\(name).avd/config.ini")
+            if let contents = try? String(contentsOf: config, encoding: .utf8) {
+                return contents.range(of: #"(?m)^hw\.sensor\.hinge\s*=\s*yes\s*$"#, options: .regularExpression) != nil
+            }
+        }
+        return false
+    }
 
     enum ResourceAction: String {
         case measure, slim = "on", restore = "off"
@@ -13,12 +28,10 @@ struct AndroidDevice {
     private static let preservedSettings = "--skip=animations,bluetooth,bglimit,sync,location,setup"
 
     func shutdown() throws {
-        guard supportsResourceTuning else { throw DeviceTools.failure("关机操作仅适用于 Android 模拟器。") }
-        let project = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
-        let python = project.appendingPathComponent("build/capture-venv/bin/python")
-        let script = project.appendingPathComponent("agent/capture_service.py")
-        if FileManager.default.isExecutableFile(atPath: python.path), FileManager.default.fileExists(atPath: script.path) {
-            _ = try DeviceTools.run(python.path, [script.path, "--shutdown-android", serial])
+        guard supportsResourceTuning else { throw DeviceTools.failure(L("关机操作仅适用于 Android 模拟器。")) }
+        let runtime = CaptureRuntime()
+        if let python = runtime.installedPython, let script = try? runtime.script("capture_service.py") {
+            _ = try DeviceTools.run(python.path, ["-B", script.path, "--shutdown-android", serial])
         } else {
             let output = try DeviceTools.run("adb", ["-s", serial, "emu", "kill"])
             let response = String(decoding: output, as: UTF8.self)
@@ -29,7 +42,7 @@ struct AndroidDevice {
     }
 
     func resources(_ action: ResourceAction) throws -> Data {
-        guard supportsResourceTuning else { throw DeviceTools.failure("avdslim 仅支持 Android 模拟器。") }
+        guard supportsResourceTuning else { throw DeviceTools.failure(L("avdslim 仅支持 Android 模拟器。")) }
         try Self.requireAVDSlim(writes: action != .measure)
         return try runResourceAction(action)
     }
@@ -41,7 +54,7 @@ struct AndroidDevice {
 
     private static func requireAVDSlim(writes: Bool) throws {
         guard (try? DeviceTools.process("avdslim", [])) != nil else {
-            throw DeviceTools.failure("缺少 avdslim。请在 DeviceLoomAI 项目目录运行 ./scripts/setup.sh，或选择「普通启动」。")
+            throw DeviceTools.failure(L("缺少 avdslim。请在 DeviceLoomAI 项目目录运行 ./scripts/setup.sh，或选择「普通启动」。"))
         }
         if writes {
             let output = String(decoding: try DeviceTools.run("avdslim", ["version"]), as: UTF8.self)
@@ -52,7 +65,7 @@ struct AndroidDevice {
                     return components.count == 3 && values.count == 3 ? values : nil
                 }.first
             guard let version, !version.lexicographicallyPrecedes([1, 0, 18]) else {
-                throw DeviceTools.failure("精简和恢复需要 avdslim 1.0.18 或更新版本，以恢复精简前的设置。")
+                throw DeviceTools.failure(L("精简和恢复需要 avdslim 1.0.18 或更新版本，以恢复精简前的设置。"))
             }
         }
     }
@@ -68,12 +81,12 @@ struct AndroidDevice {
         try withExtendedLifetime(launchLease) {
             _ = try DeviceTools.process("adb", [])
             guard try runningAVD(named: name) == nil else {
-                throw DeviceTools.failure("\(name) 已经启动。可从设备卡片管理内存与服务。")
+                throw DeviceTools.failure(L("\(name) 已经启动。可从设备卡片管理内存与服务。"))
             }
             if slim {
                 // avdslim interprets numeric targets as AVD indices.
                 guard !name.hasPrefix("-"), Int(name) == nil else {
-                    throw DeviceTools.failure("avdslim 会将此 AVD 名称解析为参数或序号。请从「普通启动」选择该设备。")
+                    throw DeviceTools.failure(L("avdslim 会将此 AVD 名称解析为参数或序号。请从「普通启动」选择该设备。"))
                 }
                 try requireAVDSlim(writes: true)
                 _ = try DeviceTools.run("avdslim", ["start", name, "--headless", "--cold", "--no-slim",
@@ -92,7 +105,7 @@ struct AndroidDevice {
         try connected().first { $0.supportsResourceTuning && $0.name == name }
     }
 
-    private static func waitForAVD(named name: String, startupError: () -> Error? = { nil }) throws -> AndroidDevice {
+    static func waitForAVD(named name: String, startupError: () -> Error? = { nil }) throws -> AndroidDevice {
         let deadline = ProcessInfo.processInfo.systemUptime + 180
         repeat {
             if let error = startupError() { throw error }
@@ -103,11 +116,13 @@ struct AndroidDevice {
             }
             Thread.sleep(forTimeInterval: 1)
         } while ProcessInfo.processInfo.systemUptime < deadline
-        throw DeviceTools.failure("\(name) 未在 3 分钟内完成启动。")
+        throw DeviceTools.failure(L("\(name) 未在 3 分钟内完成启动。"))
     }
 
-    private static func bootStockAVD(_ name: String) throws {
-        let task = try DeviceTools.process("emulator", ["-avd", name, "-no-window"])
+    @discardableResult
+    static func bootStockAVD(_ name: String, executable: String = "emulator", options: [String] = [],
+                             environment: [String: String] = [:]) throws -> AndroidDevice {
+        let task = try DeviceTools.process(executable, ["-avd", name, "-no-window"] + options, environment: environment)
         let log = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data().write(to: log, options: .withoutOverwriting)
         defer { try? FileManager.default.removeItem(at: log) }
@@ -117,11 +132,16 @@ struct AndroidDevice {
         task.standardOutput = output
         task.standardError = output
         try task.run()
-        _ = try waitForAVD(named: name) {
-            guard !task.isRunning else { return nil }
-            let contents = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
-            let tail = contents.split(whereSeparator: \.isNewline).suffix(12).joined(separator: "\n")
-            return DeviceTools.failure(tail.isEmpty ? "\(name) 启动时退出了。" : tail)
+        do {
+            return try waitForAVD(named: name) {
+                guard !task.isRunning else { return nil }
+                let contents = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+                let tail = contents.split(whereSeparator: \.isNewline).suffix(12).joined(separator: "\n")
+                return DeviceTools.failure(tail.isEmpty ? L("\(name) 启动时退出了。") : tail)
+            }
+        } catch {
+            if !environment.isEmpty && task.isRunning { task.terminate() }
+            throw error
         }
     }
 
@@ -150,9 +170,28 @@ struct AndroidDevice {
         let data = try DeviceTools.run("adb", ["-s", serial, "exec-out", "screencap", "-p"])
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            throw DeviceTools.failure("无法读取 Android 屏幕。")
+            throw DeviceTools.failure(L("无法读取 Android 屏幕。"))
         }
         return image
+    }
+
+    func displayCornerFraction(shortSide: CGFloat) throws -> CGFloat {
+        guard shortSide > 0 else { return 0 }
+        let output = try DeviceTools.run("adb", ["-s", serial, "shell", "dumpsys", "window", "displays"])
+        var primaryDisplay = false
+        for row in String(decoding: output, as: UTF8.self).split(whereSeparator: \.isNewline) {
+            let line = row.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("Display: mDisplayId=") {
+                primaryDisplay = line.dropFirst("Display: mDisplayId=".count).prefix(while: \.isNumber) == "0"
+            }
+            guard primaryDisplay, line.contains("mRoundedCorners=RoundedCorners{") else { continue }
+            let corners = line.components(separatedBy: "radius=").dropFirst().compactMap { field in
+                Int(field.prefix(while: \.isNumber))
+            }
+            // Keep the glass inside the guest's smallest corner when top and bottom differ.
+            if corners.count == 4, let smallest = corners.min() { return min(0.25, CGFloat(smallest) / shortSide) }
+        }
+        return 0
     }
 
     struct Viewport: Equatable {

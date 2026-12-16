@@ -3,10 +3,10 @@
 const byId = id => document.getElementById(id);
 const rpc = (action, fields = {}) => window.webkit.messageHandlers.networkCapture.postMessage(
     {action, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined))});
-const tabs = ['概览', '请求', '响应', '对比'];
+const tabs = {overview: uiText('概览'), request: uiText('请求'), response: uiText('响应'), compare: uiText('对比'), messages: uiText('消息')};
 let items = [];
 let selected;
-let activeTab = '概览';
+let activeTab = 'overview';
 let alternative;
 let version;
 let snapshot;
@@ -30,7 +30,7 @@ const expanded = new Set();
 const hostActivity = new Map();
 const details = new Map();
 const httpsActions = new Map();
-const clock = new Intl.DateTimeFormat('zh-CN', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
+const clock = new Intl.DateTimeFormat(document.documentElement.lang, {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const pulseLength = 1500;
 const scrollTimers = new WeakMap();
@@ -58,10 +58,10 @@ function click(parent, text, action) {
 }
 
 function badge(parent, row) {
-    const label = row.status || (row.kind === 'tunnel' ? 'TLS' : row.kind === 'tls_error' ? 'TLS 失败' : '无状态码');
+    const label = row.status || (row.kind === 'tunnel' ? 'TLS' : row.kind === 'tls_error' ? uiText('TLS 失败') : uiText('无状态码'));
     const style = row.kind === 'tunnel' ? 'neutral' : failed(row) ? 'failure' : '';
     const badge = add(parent, 'span', String(label), 'badge code ' + style);
-    if (failed(row)) badge.title = row.statusText || '网络失败';
+    if (failed(row)) badge.title = uiText(row.statusText || '网络失败');
 }
 
 function isRequest(row) { return row.kind === 'http' || row.kind === 'error'; }
@@ -110,7 +110,7 @@ function openHTTPSRequest(row) {
     byId('errors').setAttribute('aria-pressed', 'false');
     byId('search').value = '';
     focusedHost = row.host;
-    activeTab = '响应';
+    activeTab = 'response';
     revealRequest(row);
 }
 
@@ -136,19 +136,19 @@ function openHTTPSSettings() {
 }
 
 function showHTTPSDecrypted(controls) {
-    const state = add(controls, 'button', '已解密');
+    const state = add(controls, 'button', uiText('已解密'));
     state.type = 'button';
     state.disabled = true;
 }
 
 function renderConnection(content, row) {
-    facts(content, [['设备', row.deviceName], ['状态', row.statusText]]);
+    facts(content, [[uiText('设备'), row.deviceName], [uiText('状态'), uiText(row.statusText)]]);
     const help = message => add(content, 'p', message, 'connection-help muted');
     const later = nextHTTPSRequest(row);
     if (later) {
-        help('此设备随后已抓到该域名的 HTTPS 接口。');
+        help(uiText('此设备随后已抓到该域名的 HTTPS 接口。'));
         showHTTPSDecrypted(content);
-        click(content, '查看最新请求', () => openHTTPSRequest(later));
+        click(content, uiText('查看最新请求'), () => openHTTPSRequest(later));
         return;
     }
     const state = snapshot?.state;
@@ -164,50 +164,50 @@ function renderConnection(content, row) {
         const action = httpsAction(row);
         const result = action?.id ? state.httpsActions?.[action.id] : undefined;
         if (action?.pending || (action?.id && !result)) {
-            help('正在重新安装模拟器调试证书…');
+            help(uiText('正在重新安装模拟器调试证书…'));
         } else if (result?.applied && row.startedAt <= action.startedAt) {
-            help('证书已重新安装，正在等待 App 的新连接。');
+            help(uiText('证书已重新安装，正在等待 App 的新连接。'));
         } else {
-            help(action?.error || result?.error || (rejected ? 'App 未接受调试证书。' : '自动安装模拟器调试证书失败。'));
-            click(content, '重试模拟器证书', () => void retrySimulatorCertificate(row));
+            help(action?.error || result?.error || (rejected ? uiText('App 未接受调试证书。') : uiText('自动安装模拟器调试证书失败。')));
+            click(content, uiText('重试模拟器证书'), () => void retrySimulatorCertificate(row));
         }
         return;
     }
     if (live && device.avdName && rejected) {
         const certificate = state.androidCertificate?.[row.device];
         const staged = certificate?.avd === device.avdName && certificate.status === 'ready';
-        help(staged ? 'Android 未接受调试证书。证书已放到模拟器下载目录，可在系统设置中安装。'
-            : 'Android App 未接受调试证书。请检查模拟器证书和 App 的 Debug 信任设置。');
-        click(content, '设置 Android HTTPS', () => selectAndroidHTTPS(device.udid));
+        help(staged ? uiText('Android 未接受调试证书。证书已放到模拟器下载目录，可在系统设置中安装。')
+            : uiText('Android App 未接受调试证书。请检查模拟器证书和 App 的 Debug 信任设置。'));
+        click(content, uiText('设置 Android HTTPS'), () => selectAndroidHTTPS(device.udid));
         return;
     }
     if (!configured && automatic === 'passthrough') {
-        help('自动解密握手失败，后续连接保持加密透传。');
+        help(uiText('自动解密握手失败，后续连接保持加密透传。'));
     } else if (row.kind === 'tls_error') {
-        help('此连接未获得可读取的 HTTPS 请求。');
+        help(uiText('此连接未获得可读取的 HTTPS 请求。'));
     } else if (automatic === 'remembered') {
-        help('域名已自动记住，新连接会尝试解密。');
+        help(uiText('域名已自动记住，新连接会尝试解密。'));
     } else if (live && configured && !rejected) {
-        help('域名已配置解密，等待 App 建立新连接。');
+        help(uiText('域名已配置解密，等待 App 建立新连接。'));
     } else {
         const reasons = {
-            https_auto_disabled: '连接建立时自动解密已关闭，保持加密透传。',
-            https_ios_certificate: '连接建立时模拟器调试证书尚未就绪。',
-            https_certificate_passthrough: '客户端未接受调试证书，后续连接保持加密透传。',
-            auto_tls_passthrough: '自动解密握手失败，后续连接保持加密透传。',
-            tls_non_http: '连接协商的协议未识别为 HTTPS，保持加密透传。',
+            https_auto_disabled: uiText('连接建立时自动解密已关闭，保持加密透传。'),
+            https_ios_certificate: uiText('连接建立时模拟器调试证书尚未就绪。'),
+            https_certificate_passthrough: uiText('客户端未接受调试证书，后续连接保持加密透传。'),
+            auto_tls_passthrough: uiText('自动解密握手失败，后续连接保持加密透传。'),
+            tls_non_http: uiText('连接协商的协议未识别为 HTTPS，保持加密透传。'),
         };
         help(reasons[row.diagnostic] ?? (live && snapshot.automaticHTTPS
-            ? '此记录尚未解密。App 建立新的 HTTPS 连接时会自动尝试。'
-            : '此记录只有加密连接信息。'));
+            ? uiText('此记录尚未解密。App 建立新的 HTTPS 连接时会自动尝试。')
+            : uiText('此记录只有加密连接信息。')));
     }
-    if (live && (row.kind === 'tls_error' || automatic === 'passthrough')) click(content, 'HTTPS 设置', openHTTPSSettings);
+    if (live && (row.kind === 'tls_error' || automatic === 'passthrough')) click(content, uiText('HTTPS 设置'), openHTTPSSettings);
 }
 function ms(value) { return value == null ? '—' : value.toFixed(1) + ' ms'; }
 
 function showError(error) {
     byId('alert').hidden = !error;
-    byId('alert').textContent = error || '';
+    byId('alert').textContent = uiText(error?.message ?? error ?? '');
 }
 
 function accepts(row) {
@@ -295,13 +295,13 @@ function renderRequest(body, row) {
     };
     badge(add(tr, 'td'), row);
     add(tr, 'td', row.method, 'code');
-    const endpoint = add(tr, 'td', isRequest(row) ? row.path : (row.kind === 'tls_error' ? row.statusText : '加密连接'), 'code');
+    const endpoint = add(tr, 'td', isRequest(row) ? row.path : uiText(row.kind === 'tls_error' ? row.statusText : '加密连接'), 'code');
     endpoint.title = row.url;
-    if (requestMarks[row.id]?.pinned) add(endpoint, 'span', '已固定', 'badge neutral protocol-badge');
+    if (requestMarks[row.id]?.pinned) add(endpoint, 'span', uiText('已固定'), 'badge neutral protocol-badge');
     if (requestMarks[row.id]?.note) endpoint.title += '\n' + requestMarks[row.id].note;
     if (row.websocket) add(endpoint, 'span', 'WS', 'badge neutral protocol-badge');
     if (row.eventStream) add(endpoint, 'span', 'SSE', 'badge neutral protocol-badge');
-    if (row.mocked) add(endpoint, 'span', '本地响应', 'badge neutral protocol-badge');
+    if (row.mocked) add(endpoint, 'span', uiText('本地响应'), 'badge neutral protocol-badge');
     if (timeline) add(endpoint, 'span', row.host, 'request-host');
     add(tr, 'td', row.deviceName);
     add(tr, 'td', isRequest(row) ? ms(row.durationMs) : '—', 'code');
@@ -319,10 +319,10 @@ function renderTable(filter, groups) {
     const offset = anchor?.getBoundingClientRect().top;
     const focus = document.activeElement.closest('[data-anchor]');
     header.hidden = !timeline;
-    table.setAttribute('aria-label', timeline ? '按开始时间排列的请求' : '按域名分组的请求');
+    table.setAttribute('aria-label', timeline ? uiText('按开始时间排列的请求') : uiText('按域名分组的请求'));
     for (const body of [...table.tBodies]) body.remove();
     if (!filter.length) {
-        add(add(add(table, 'tbody'), 'tr'), 'td', items.length ? '没有匹配的请求' : snapshot?.running ? '等待设备请求…' : '尚未抓到请求', 'empty').colSpan = timeline ? 6 : 5;
+        add(add(add(table, 'tbody'), 'tr'), 'td', items.length ? uiText('没有匹配的请求') : snapshot?.running ? uiText('等待设备请求…') : uiText('尚未抓到请求'), 'empty').colSpan = timeline ? 6 : 5;
     } else if (timeline) {
         const body = add(table, 'tbody');
         for (const row of [...filter].sort((a, b) => b.startedAt - a.startedAt)) renderRequest(body, row);
@@ -346,9 +346,9 @@ function renderTable(filter, groups) {
             chevron.setAttribute('aria-hidden', 'true');
             add(toggle, 'span', host, 'host code');
             const api = requests.filter(isRequest).length;
-            add(toggle, 'span', api + ' 接口 · ' + (requests.length - api) + ' 连接', 'count');
+            add(toggle, 'span', api + uiText(' 接口 · ') + (requests.length - api) + uiText(' 连接'), 'count');
             const errors = requests.filter(failed).length;
-            if (errors) add(toggle, 'span', errors + ' 失败', 'badge failure');
+            if (errors) add(toggle, 'span', errors + uiText(' 失败'), 'badge failure');
             body.hidden = !expanded.has(host);
             if (!body.hidden) for (const row of requests) renderRequest(body, row);
             animateActivity(toggle, hostActivity.get(host), now);
@@ -387,18 +387,18 @@ function renderList() {
     byId('active-filters').hidden = !filtering && !items.length;
     byId('reset-filters').hidden = !filtering;
     byId('more-results').hidden = matching.length <= filter.length;
-    byId('filter-count').textContent = `显示 ${filter.length} / ${matching.length} 条${filtering ? ` · 全部 ${items.length} 条` : ''}`;
+    byId('filter-count').textContent = uiText`显示 ${filter.length} / ${matching.length} 条${filtering ? uiText` · 全部 ${items.length} 条` : ''}`;
     byId('host-filter').hidden = !focusedHost;
     byId('host-filter').textContent = focusedHost + ' ×';
-    byId('host-filter').setAttribute('aria-label', '取消域名筛选 ' + focusedHost);
+    byId('host-filter').setAttribute('aria-label', uiText('取消域名筛选 ') + focusedHost);
     byId('expand').hidden = timeline;
     byId('expand').disabled = !groups.size;
-    byId('expand').textContent = groups.size && open.length === groups.size ? '折叠全部' : '展开全部';
+    byId('expand').textContent = groups.size && open.length === groups.size ? uiText('折叠全部') : uiText('展开全部');
     byId('latest').disabled = !matching.some(isRequest);
     updateLogButton(row);
     const detail = byId('detail');
     if (detail.dataset.selection !== (selected ?? '') || detail.dataset.connectionVersion !== connectionVersion(row) ||
-        (activeTab === '对比' && detail.dataset.comparisonVersion !== comparisonVersion(row))) void renderDetail();
+        (activeTab === 'compare' && detail.dataset.comparisonVersion !== comparisonVersion(row))) void renderDetail();
 }
 
 function facts(parent, pairs) {
@@ -412,20 +412,20 @@ function facts(parent, pairs) {
 function fields(parent, title, entries) {
     add(parent, 'h3', title);
     if (entries.length) facts(parent, entries.map(entry => [entry.name, entry.value]));
-    else add(parent, 'p', '无', 'muted');
+    else add(parent, 'p', uiText('无'), 'muted');
 }
 
 function payload(parent, data, media) {
     const heading = add(parent, 'div', '', 'payload-heading');
-    add(heading, 'h3', '正文');
+    add(heading, 'h3', uiText('正文'));
     add(parent, 'p', [media, data.bytes == null ? null : data.bytes + ' B'].filter(Boolean).join(' · '), 'muted');
     if (data.format === 'omitted') {
-        add(parent, 'p', data.reason || '正文未采集', 'muted');
+        add(parent, 'p', uiText(data.reason || '正文未采集'), 'muted');
         if (data.protocolDetails?.length) facts(parent, data.protocolDetails.map(item => [item.name, item.value]));
     } else {
         const value = data.format === 'json' ? JSON.stringify(data.json, null, 2) : data.text;
-        if (value) copyButton(heading, '复制正文', value);
-        add(parent, 'pre', value || '无正文');
+        if (value) copyButton(heading, uiText('复制正文'), value);
+        add(parent, 'pre', value || uiText('无正文'));
     }
 }
 
@@ -433,9 +433,9 @@ function copyButton(parent, label, text) {
     const button = click(parent, label, async () => {
         try {
             await rpc('copyText', {text});
-            button.textContent = '已复制';
+            button.textContent = uiText('已复制');
             setTimeout(() => { button.textContent = label; }, 1100);
-        } catch (error) { showError(String(error)); }
+        } catch (error) { showError(error); }
     });
 }
 
@@ -452,15 +452,15 @@ async function renderDetail() {
     const serial = ++paint;
     const meta = items.find(row => row.id === selected);
     const view = byId('detail');
-    if (activeTab === '消息' && !meta?.websocket && !meta?.eventStream) activeTab = '概览';
+    if (activeTab === 'messages' && !meta?.websocket && !meta?.eventStream) activeTab = 'overview';
     messageView = undefined;
     const same = view.dataset.selection === (meta?.id ?? '') && view.dataset.tab === activeTab;
     const scroll = same ? view.scrollTop : 0;
     view.dataset.selection = meta?.id ?? '';
     view.dataset.tab = activeTab;
     view.dataset.connectionVersion = connectionVersion(meta);
-    view.dataset.comparisonVersion = activeTab === '对比' ? comparisonVersion(meta) : '';
-    if (!meta) { view.replaceChildren(); add(view, 'p', '选择请求查看详情', 'empty'); return; }
+    view.dataset.comparisonVersion = activeTab === 'compare' ? comparisonVersion(meta) : '';
+    if (!meta) { view.replaceChildren(); add(view, 'p', uiText('选择请求查看详情'), 'empty'); return; }
     try {
         const row = await readDetail(meta);
         if (serial !== paint) return;
@@ -472,13 +472,13 @@ async function renderDetail() {
         const controls = add(head, 'div', '', 'detail-actions');
         if (isRequest(row)) {
             if (row.kind === 'http' && row.url.startsWith('https://')) showHTTPSDecrypted(controls);
-            copyButton(controls, '复制 URL', row.url);
+            copyButton(controls, uiText('复制 URL'), row.url);
             if (typeof copyRequestFormat === 'function') {
-                click(controls, '复制 cURL', () => void copyRequestFormat(row, 'curl'));
-                click(controls, '请求操作', () => showRequestActions(row));
+                click(controls, uiText('复制 cURL'), () => void copyRequestFormat(row, 'curl'));
+                click(controls, uiText('请求操作'), () => showRequestActions(row));
             }
         }
-        click(controls, '只看此域名', () => { focusedHost = row.host; applyFilters(); });
+        click(controls, uiText('只看此域名'), () => { focusedHost = row.host; applyFilters(); });
         badge(controls, row);
         if (!isRequest(row)) {
             renderConnection(add(view, 'div', '', 'content'), row);
@@ -486,40 +486,42 @@ async function renderDetail() {
         }
         const tabRow = add(top, 'div', '', 'tabs');
         tabRow.setAttribute('role', 'tablist');
-        for (const label of row.websocket || row.eventStream ? [...tabs, '消息'] : tabs) {
-            const control = click(tabRow, label, () => { activeTab = label; void renderDetail(); });
+        for (const [key, label] of Object.entries(tabs)) {
+            if (key === 'messages' && !row.websocket && !row.eventStream) continue;
+            const control = click(tabRow, label, () => { activeTab = key; void renderDetail(); });
             control.setAttribute('role', 'tab');
-            control.setAttribute('aria-selected', String(activeTab === label));
+            control.setAttribute('aria-selected', String(activeTab === key));
         }
         const content = add(view, 'div', '', 'content');
         content.setAttribute('role', 'tabpanel');
-        if (row.kind === 'error' && ['概览', '响应'].includes(activeTab)) {
-            const status = row.status ? `已收到 HTTP ${row.status}，响应传输中断。` : '代理未收到 HTTP 响应头，因此没有状态码。';
-            add(content, 'p', row.statusText + '。' + status + (row.diagnostic ? '' : ' 此条旧记录未保存更具体的原因。'), 'failure-detail');
+        if (row.kind === 'error' && ['overview', 'response'].includes(activeTab)) {
+            const status = row.status ? uiText`已收到 HTTP ${row.status}，响应传输中断。` : uiText('代理未收到 HTTP 响应头，因此没有状态码。');
+            const separator = document.documentElement.lang === 'en' ? '. ' : '。';
+            add(content, 'p', uiText(row.statusText) + separator + status + (row.diagnostic ? '' : uiText(' 此条旧记录未保存更具体的原因。')), 'failure-detail');
         }
-        if (activeTab === '概览') {
-            facts(content, [['URL', row.url], ['设备', row.deviceName], ['协议', row.httpVersion || 'TLS'],
-                ['状态', [row.status || '无 HTTP 状态码', row.statusText].filter(Boolean).join(' ')],
-                ['开始时间', new Date(row.startedAt * 1000).toLocaleString('zh-CN', {hour12:false})],
-                ['正文大小', (row.requestBody.bytes ?? '—') + ' B 请求 / ' + (row.responseBody.bytes ?? '—') + ' B 响应']]);
+        if (activeTab === 'overview') {
+            facts(content, [['URL', row.url], [uiText('设备'), row.deviceName], [uiText('协议'), row.httpVersion || 'TLS'],
+                [uiText('状态'), [row.status || uiText('无 HTTP 状态码'), uiText(row.statusText)].filter(Boolean).join(' ')],
+                [uiText('开始时间'), new Date(row.startedAt * 1000).toLocaleString(document.documentElement.lang, {hour12:false})],
+                [uiText('正文大小'), (row.requestBody.bytes ?? '—') + uiText(' B 请求 / ') + (row.responseBody.bytes ?? '—') + uiText(' B 响应')]]);
             if (row.kind !== 'tunnel') {
-                add(content, 'h3', '代理侧耗时');
-                facts(content, [['收请求', ms(row.timings.receiveRequestMs)], ['等待响应', ms(row.timings.awaitResponseMs)],
-                    ['收响应', ms(row.timings.receiveResponseMs)], ['合计', ms(row.durationMs)],
-                    ...(row.simulatedDelayMs ? [['模拟额外延迟', ms(row.simulatedDelayMs)]] : [])]);
+                add(content, 'h3', uiText('代理侧耗时'));
+                facts(content, [[uiText('收请求'), ms(row.timings.receiveRequestMs)], [uiText('等待响应'), ms(row.timings.awaitResponseMs)],
+                    [uiText('收响应'), ms(row.timings.receiveResponseMs)], [uiText('合计'), ms(row.durationMs)],
+                    ...(row.simulatedDelayMs ? [[uiText('模拟额外延迟'), ms(row.simulatedDelayMs)]] : [])]);
                 if (typeof renderRequestPerformance === 'function') renderRequestPerformance(content, row);
             }
-        } else if (activeTab === '请求') {
-            fields(content, '查询参数', row.query);
-            fields(content, '请求头', row.requestHeaders);
-            if (row.requestBody.json?.operationName) facts(content, [['GraphQL 操作', row.requestBody.json.operationName]]);
+        } else if (activeTab === 'request') {
+            fields(content, uiText('查询参数'), row.query);
+            fields(content, uiText('请求头'), row.requestHeaders);
+            if (row.requestBody.json?.operationName) facts(content, [[uiText('GraphQL 操作'), row.requestBody.json.operationName]]);
             payload(content, row.requestBody, row.requestMediaType);
-        } else if (activeTab === '响应') {
+        } else if (activeTab === 'response') {
             if (row.kind !== 'error' || row.status) {
-                fields(content, '响应头', row.responseHeaders);
+                fields(content, uiText('响应头'), row.responseHeaders);
                 payload(content, row.responseBody, row.responseMediaType);
             }
-        } else if (activeTab === '消息') {
+        } else if (activeTab === 'messages') {
             showWebSocketMessages(content, row);
         } else {
             await compare(content, row);
@@ -536,7 +538,7 @@ function changes(left, right, path = '') {
         const keys = [...new Set([...Object.keys(left), ...Object.keys(right)])].sort();
         return keys.flatMap(key => changes(left[key], right[key], path + '/' + key.replaceAll('~', '~0').replaceAll('/', '~1')));
     }
-    return [[path || '正文', JSON.stringify(left) ?? '—', JSON.stringify(right) ?? '—']];
+    return [[path || uiText('正文'), JSON.stringify(left) ?? '—', JSON.stringify(right) ?? '—']];
 }
 
 function comparisonChoices(row) {
@@ -561,15 +563,15 @@ function renderMessages(view) {
         && (!text || message.text.toLowerCase().includes(text)));
     const open = new Set([...view.list.querySelectorAll('details[open]')].map(entry => entry.dataset.sequence));
     view.list.replaceChildren();
-    view.status.textContent = view.messages.length ? `显示 ${rows.length} / ${view.messages.length} 条消息` : '等待消息…';
+    view.status.textContent = view.messages.length ? uiText`显示 ${rows.length} / ${view.messages.length} 条消息` : uiText('等待消息…');
     for (const message of rows) {
         const entry = add(view.list, 'details', '', 'message');
         entry.dataset.sequence = message.sequence;
         entry.open = open.has(entry.dataset.sequence);
-        const type = {text: '文本', binary: '二进制', event: '事件', close: '关闭'}[message.type] ?? message.type;
-        add(entry, 'summary', [clock.format(message.timestamp * 1000), message.fromClient ? '发送 ↑' : '接收 ↓', type,
+        const type = {text: uiText('文本'), binary: uiText('二进制'), event: uiText('事件'), close: uiText('关闭')}[message.type] ?? message.type;
+        add(entry, 'summary', [clock.format(message.timestamp * 1000), message.fromClient ? uiText('发送 ↑') : uiText('接收 ↓'), type,
             message.bytes + ' B'].join(' · '));
-        if (message.format === 'omitted') add(entry, 'p', '二进制或超过预览上限的正文只显示大小。', 'empty');
+        if (message.format === 'omitted') add(entry, 'p', uiText('二进制或超过预览上限的正文只显示大小。'), 'empty');
         else add(entry, 'pre', message.format === 'json' ? JSON.stringify(JSON.parse(message.text), null, 2) : message.text);
     }
 }
@@ -593,14 +595,14 @@ async function refreshMessages(view) {
 function showWebSocketMessages(content, row) {
     const controls = add(content, 'div', '', 'message-controls');
     const direction = add(controls, 'select');
-    direction.setAttribute('aria-label', 'WebSocket 消息方向');
-    direction.append(new Option('全部消息', ''), new Option('只看发送', 'sent'), new Option('只看接收', 'received'));
+    direction.setAttribute('aria-label', uiText('WebSocket 消息方向'));
+    direction.append(new Option(uiText('全部消息'), ''), new Option(uiText('只看发送'), 'sent'), new Option(uiText('只看接收'), 'received'));
     direction.hidden = Boolean(row.eventStream);
     const search = add(controls, 'input');
     search.type = 'search';
-    search.placeholder = '搜索消息';
-    search.setAttribute('aria-label', '搜索消息');
-    const status = add(controls, 'span', '正在读取消息…', 'muted');
+    search.placeholder = uiText('搜索消息');
+    search.setAttribute('aria-label', uiText('搜索消息'));
+    const status = add(controls, 'span', uiText('正在读取消息…'), 'muted');
     const list = add(content, 'div');
     const view = {id: row.id, direction, search, status, list, messages: []};
     messageView = view;
@@ -612,11 +614,11 @@ function showWebSocketMessages(content, row) {
 async function compare(content, row) {
     const choices = comparisonChoices(row);
     const match = choices.find(next => next.device === alternative) ?? choices[0];
-    if (!match) { add(content, 'p', '其他设备还没有同一接口的请求', 'empty'); return; }
+    if (!match) { add(content, 'p', uiText('其他设备还没有同一接口的请求'), 'empty'); return; }
     const heading = add(content, 'div', '', 'compare-options');
-    add(heading, 'h3', '跨设备对比');
+    add(heading, 'h3', uiText('跨设备对比'));
     const picker = add(heading, 'select');
-    picker.setAttribute('aria-label', '对比设备');
+    picker.setAttribute('aria-label', uiText('对比设备'));
     picker.append(...choices.map(next => new Option(next.deviceName, next.device)));
     picker.value = match.device;
     picker.onchange = () => { alternative = picker.value; void renderDetail(); };
@@ -624,17 +626,17 @@ async function compare(content, row) {
     if (!content.isConnected) return;
     const table = add(content, 'table', '', 'diff');
     const head = add(add(table, 'thead'), 'tr');
-    for (const heading of ['字段', row.deviceName, other.deviceName]) add(head, 'th', heading);
+    for (const heading of [uiText('字段'), row.deviceName, other.deviceName]) add(head, 'th', heading);
     const body = add(table, 'tbody');
     const status = add(body, 'tr');
-    add(status, 'td', 'HTTP 状态');
+    add(status, 'td', uiText('HTTP 状态'));
     badge(add(status, 'td'), row);
     badge(add(status, 'td'), other);
-    const rows = [['耗时', ms(row.durationMs), ms(other.durationMs)],
-        ...changes(row.query, other.query).map(([path, left, right]) => ['查询' + path, left, right])];
-    for (const [label, key] of [['请求', 'requestBody'], ['响应', 'responseBody']]) {
+    const rows = [[uiText('耗时'), ms(row.durationMs), ms(other.durationMs)],
+        ...changes(row.query, other.query).map(([path, left, right]) => [uiText('查询') + path, left, right])];
+    for (const [label, key] of [[uiText('请求'), 'requestBody'], [uiText('响应'), 'responseBody']]) {
         if (row[key].format === 'omitted' || other[key].format === 'omitted') {
-            rows.push([label + '正文', row[key].format === 'omitted' ? '未采集' : '已采集', other[key].format === 'omitted' ? '未采集' : '已采集']);
+            rows.push([label + uiText('正文'), row[key].format === 'omitted' ? uiText('未采集') : uiText('已采集'), other[key].format === 'omitted' ? uiText('未采集') : uiText('已采集')]);
         } else {
             rows.push(...changes(row[key].json ?? row[key].text, other[key].json ?? other[key].text)
                 .map(([path, left, right]) => [label + path, left, right]));
@@ -643,8 +645,8 @@ async function compare(content, row) {
     for (const [field, left, right] of rows) {
         const tr = add(body, 'tr');
         add(tr, 'td', field, 'code');
-        add(tr, 'td', left, field !== '耗时' && left !== right ? 'code changed' : 'code');
-        add(tr, 'td', right, field !== '耗时' && left !== right ? 'code changed' : 'code');
+        add(tr, 'td', left, field !== uiText('耗时') && left !== right ? 'code changed' : 'code');
+        add(tr, 'td', right, field !== uiText('耗时') && left !== right ? 'code changed' : 'code');
     }
 }
 
@@ -653,7 +655,7 @@ function refreshNetworkControls() {
     const profiles = snapshot?.state.networkProfiles ?? {};
     const profile = byId('network-profile');
     if (!networkDirty) profile.value = profiles[networkTarget] ?? profiles['*'] ?? 'normal';
-    byId('network-badge').textContent = active && Object.values(profiles).some(value => value !== 'normal') ? '· 已启用' : '';
+    byId('network-badge').textContent = active && Object.values(profiles).some(value => value !== 'normal') ? uiText('· 已启用') : '';
     byId('apply-network').disabled = !active;
     byId('network-device').disabled = !active;
     profile.disabled = !active;
@@ -673,7 +675,7 @@ function updateAndroidHTTPSControls() {
     const automatic = active && snapshot.automaticHTTPS;
     const enabled = automatic && snapshot.state.automaticHTTPS?.androidDisabled?.[key] !== device.avdName;
     const button = byId('android-enable-https');
-    button.textContent = enabled ? '暂停此设备自动解密' : '恢复此设备自动解密';
+    button.textContent = enabled ? uiText('暂停此设备自动解密') : uiText('恢复此设备自动解密');
     button.disabled = !automatic;
     byId('android-certificate').disabled = !active;
     byId('android-retry-https').disabled = !automatic;
@@ -681,8 +683,8 @@ function updateAndroidHTTPSControls() {
     if (help.dataset.device !== key || help.dataset.enabled !== String(enabled)) {
         help.dataset.device = key;
         help.dataset.enabled = String(enabled);
-        help.textContent = enabled ? '新 HTTPS 连接会自动尝试解密。安装或更新调试证书后，可重试先前失败的连接。' :
-            '此模拟器的自动解密已暂停。';
+        help.textContent = enabled ? uiText('新 HTTPS 连接会自动尝试解密。安装或更新调试证书后，可重试先前失败的连接。') :
+            uiText('此模拟器的自动解密已暂停。');
     }
     return enabled;
 }
@@ -703,9 +705,9 @@ function renderCoverage(devices, running) {
     if (coverageSignature === key) return;
     coverageSignature = key;
     list.replaceChildren();
-    const states = {active: '代理已接入', connecting: '正在接入', approval: '等待系统授权',
-        blocked: '代理未接入', unavailable: '当前无法接入', stopped: '模拟器已下线'};
-    if (!devices.length) add(list, 'p', '开启抓包后显示各模拟器的接入情况。');
+    const states = {active: uiText('代理已接入'), connecting: uiText('正在接入'), approval: uiText('等待系统授权'),
+        blocked: uiText('代理未接入'), unavailable: uiText('当前无法接入'), stopped: uiText('模拟器已下线')};
+    if (!devices.length) add(list, 'p', uiText('开启抓包后显示各模拟器的接入情况。'));
     for (const device of devices) {
         const row = add(list, 'div', '', 'coverage-row');
         click(row, device.name, () => {
@@ -713,17 +715,17 @@ function renderCoverage(devices, running) {
             preferredDevice = device.udid;
             byId('device').value = device.udid;
             applyFilters();
-        }).title = '筛选 ' + device.name;
-        add(row, 'span', (running ? states[device.state] : '会话已停止') ?? '等待接入');
+        }).title = uiText('筛选 ') + device.name;
+        add(row, 'span', (running ? states[device.state] : uiText('会话已停止')) ?? uiText('等待接入'));
         const count = totals.get(device.udid);
         const notes = count
-            ? [`${count.api} 条接口 · ${count.connections} 条连接 · ${count.failed} 条失败`, '最近 ' + clock.format(count.latest * 1000)]
-            : ['尚无抓包记录'];
-        if (!count?.api && count?.connections) notes.push('只收到连接记录');
-        if (device.message) notes.push(device.message);
-        if (count?.certificate) notes.push(`${count.certificate} 条连接未接受调试证书`);
-        if (snapshot?.state.iosCertificate?.[device.udid] === 'failed') notes.push('调试证书安装失败');
-        if (device.platform === 'android' && !count?.api) notes.push('仅采集经过 Android 系统代理的流量');
+            ? [uiText`${count.api} 条接口 · ${count.connections} 条连接 · ${count.failed} 条失败`, uiText('最近 ') + clock.format(count.latest * 1000)]
+            : [uiText('尚无抓包记录')];
+        if (!count?.api && count?.connections) notes.push(uiText('只收到连接记录'));
+        if (device.message) notes.push(uiText(device.message));
+        if (count?.certificate) notes.push(uiText`${count.certificate} 条连接未接受调试证书`);
+        if (snapshot?.state.iosCertificate?.[device.udid] === 'failed') notes.push(uiText('调试证书安装失败'));
+        if (device.platform === 'android' && !count?.api) notes.push(uiText('仅采集经过 Android 系统代理的流量'));
         add(row, 'p', notes.join(' · '));
     }
 }
@@ -751,18 +753,18 @@ function update(state) {
     const active = state.running && state.state.active;
     const api = items.filter(isRequest).length;
     const connections = items.length - api;
-    const recording = state.stopping ? '正在恢复设备代理' : active ? '抓包中' : state.running ? '正在连接模拟器' : '已停止';
+    const recording = state.preparing ? uiText('正在准备抓包组件') : state.stopping ? uiText('正在恢复设备代理') : active ? uiText('抓包中') : state.running ? uiText('正在连接模拟器') : uiText('已停止');
     const online = devices.filter(device => device.state !== 'stopped');
     const connected = online.filter(device => device.state === 'active').length;
-    const summary = [recording, active ? connected + '/' + online.length + ' 台代理已接入' : devices.length + ' 台设备',
-        api + ' 条接口', connections + ' 条连接', items.filter(failed).length + ' 条失败'];
+    const summary = [recording, active ? connected + '/' + online.length + uiText(' 台代理已接入') : devices.length + uiText(' 台设备'),
+        api + uiText(' 条接口'), connections + uiText(' 条连接'), items.filter(failed).length + uiText(' 条失败')];
     byId('summary').textContent = summary.join(' · ');
     renderCoverage(devices, active);
-    byId('record').textContent = state.running ? '停止' : items.length ? '继续' : '开始';
-    byId('record').disabled = state.stopping;
-    byId('close').textContent = state.running ? '隐藏' : '关闭';
-    byId('close').setAttribute('aria-label', state.running ? '隐藏抓包面板' : '关闭抓包面板');
-    byId('close').title = state.running ? '收起面板并继续抓包' : '关闭面板并恢复设备工作台';
+    byId('record').textContent = state.running ? uiText('停止') : items.length ? uiText('继续') : uiText('开始');
+    byId('record').disabled = state.stopping || state.preparing;
+    byId('close').textContent = state.running ? uiText('隐藏') : uiText('关闭');
+    byId('close').setAttribute('aria-label', state.running ? uiText('隐藏抓包面板') : uiText('关闭抓包面板'));
+    byId('close').title = state.running ? uiText('收起面板并继续抓包') : uiText('关闭面板并恢复设备工作台');
     byId('export').disabled = !items.length;
     byId('clear-requests').disabled = !items.length || state.stopping;
     byId('apply-tls').disabled = state.running && !active;
@@ -777,25 +779,25 @@ function update(state) {
         byId('detail').dataset.selection = '';
     }
     const remembered = Object.keys(state.state.deviceDecryptDomains ?? {}).length;
-    byId('tls-status').textContent = state.state.decryptError || (decrypt.length || remembered
-        ? `已保存 ${decrypt.length} 个通用域名，${remembered} 台设备有专属域名。抓包时自动启用。`
-        : '调试域名会保存，下次抓包自动启用。');
+    byId('tls-status').textContent = uiText(state.state.decryptError) || (decrypt.length || remembered
+        ? uiText`已保存 ${decrypt.length} 个通用域名，${remembered} 台设备有专属域名。抓包时自动启用。`
+        : uiText('调试域名会保存，下次抓包自动启用。'));
     const automatic = byId('auto-https');
     if (!automatic.disabled) automatic.checked = state.automaticHTTPS ?? true;
     byId('manual-tls').hidden = automatic.checked;
     const automaticScopes = state.state.automaticHTTPS;
     const learned = Object.values(automaticScopes?.remembered ?? {}).reduce((count, hosts) => count + hosts.length, 0);
-    byId('auto-https-status').textContent = automaticScopes?.error || (automatic.checked
-        ? `发现 HTTPS 连接时自动尝试解密，已记住 ${learned} 项。`
-        : '自动发现已关闭，手动指定的域名仍可解密。');
+    byId('auto-https-status').textContent = uiText(automaticScopes?.error) || (automatic.checked
+        ? uiText`发现 HTTPS 连接时自动尝试解密，已记住 ${learned} 项。`
+        : uiText('自动发现已关闭，手动指定的域名仍可解密。'));
     const routes = JSON.stringify(devices);
     if (routeSignature !== routes) {
         routeSignature = routes;
-        byId('device').replaceChildren(new Option('全部设备', ''), ...devices.map(d => new Option(d.name, d.udid)));
+        byId('device').replaceChildren(new Option(uiText('全部设备'), ''), ...devices.map(d => new Option(d.name, d.udid)));
         if (devices.some(d => d.udid === preferredDevice)) byId('device').value = preferredDevice;
         const oldTrust = byId('trust-device').value;
         const ios = devices.filter(d => d.platform === 'ios' && d.state === 'active');
-        byId('trust-device').replaceChildren(new Option('选择 iOS 模拟器', ''), ...ios.map(d => new Option(d.name, d.udid)));
+        byId('trust-device').replaceChildren(new Option(uiText('选择 iOS 模拟器'), ''), ...ios.map(d => new Option(d.name, d.udid)));
         if (ios.some(d => d.udid === oldTrust)) byId('trust-device').value = oldTrust;
         const android = devices.filter(d => d.avdName && d.state === 'active');
         const androidSelect = byId('android-https-device');
@@ -805,7 +807,7 @@ function update(state) {
         byId('android-https-controls').hidden = !android.length;
         byId('android-https-status').hidden = !android.length;
         const connectedDevices = devices.filter(d => d.state === 'active');
-        byId('network-device').replaceChildren(new Option('全部模拟器', '*'), ...connectedDevices.map(d => new Option(d.name, d.udid)));
+        byId('network-device').replaceChildren(new Option(uiText('全部模拟器'), '*'), ...connectedDevices.map(d => new Option(d.name, d.udid)));
         if (!connectedDevices.some(d => d.udid === networkTarget)) networkTarget = '*';
         byId('network-device').value = networkTarget;
     }
@@ -814,12 +816,12 @@ function update(state) {
     const notices = [];
     const awaitingApproval = active && devices.some(device => device.state === 'approval');
     if (active) {
-        if (awaitingApproval) notices.push('iOS 等待 macOS 首次授权，批准后自动接入。');
-        else if (devices.some(device => device.state === 'connecting')) notices.push('正在自动连接其余模拟器。');
-        if (devices.some(device => ['blocked', 'unavailable'].includes(device.state))) notices.push('部分模拟器暂未接入。');
+        if (awaitingApproval) notices.push(uiText('iOS 等待 macOS 首次授权，批准后自动接入。'));
+        else if (devices.some(device => device.state === 'connecting')) notices.push(uiText('正在自动连接其余模拟器。'));
+        if (devices.some(device => ['blocked', 'unavailable'].includes(device.state))) notices.push(uiText('部分模拟器暂未接入。'));
     }
-    if (state.state.unrestored?.length) notices.push('仍有离线设备的网络设置待恢复。');
-    if (active && Object.values(state.state.iosCertificate ?? {}).includes('failed')) notices.push('部分模拟器证书安装失败，可在对应连接详情重试。');
+    if (state.state.unrestored?.length) notices.push(uiText('仍有离线设备的网络设置待恢复。'));
+    if (active && Object.values(state.state.iosCertificate ?? {}).includes('failed')) notices.push(uiText('部分模拟器证书安装失败，可在对应连接详情重试。'));
     byId('connection-status').hidden = !notices.length;
     byId('connection-note').textContent = notices.join(' ');
     byId('authorization').hidden = !awaitingApproval;
@@ -829,14 +831,14 @@ function update(state) {
         if (row) {
             selected = row.id;
             expanded.add(row.host);
-            activeTab = '响应';
+            activeTab = 'response';
         }
     }
     const apiMethods = [...new Set(items.filter(isRequest).map(row => row.method))].sort();
     const method = byId('method');
     if ([...method.options].slice(1).map(option => option.value).join(',') !== apiMethods.join(',')) {
         const old = method.value;
-        method.replaceChildren(new Option('方法', ''), ...apiMethods.map(name => new Option(name, name)));
+        method.replaceChildren(new Option(uiText('方法'), ''), ...apiMethods.map(name => new Option(name, name)));
         if (old && apiMethods.includes(old)) method.value = old;
     }
     const now = performance.now();
@@ -854,7 +856,7 @@ function update(state) {
 }
 
 async function action(name, fields) {
-    try { await rpc(name, fields); } catch (error) { showError(String(error)); }
+    try { await rpc(name, fields); } catch (error) { showError(error); }
 }
 
 byId('search').oninput = applyFilters;
@@ -866,7 +868,7 @@ byId('clear-requests').onclick = async () => {
             visibleLimit = pageSize;
             if (typeof readCaptureMarks === 'function') void readCaptureMarks();
         }
-    } catch (error) { showError(String(error)); }
+    } catch (error) { showError(error); }
 };
 byId('device').onchange = event => { preferredDevice = event.currentTarget.value; applyFilters(); };
 for (const id of ['kind', 'method', 'status']) byId(id).onchange = applyFilters;
@@ -928,15 +930,15 @@ byId('apply-network').onclick = async () => {
     try {
         await rpc('networkProfile', {device: networkTarget, profile: control.value});
         networkDirty = false;
-        byId('network-status').textContent = '已应用。对代理可读取的请求生效，停止抓包后恢复。';
-    } catch (error) { showError(String(error)); }
+        byId('network-status').textContent = uiText('已应用。对代理可读取的请求生效，停止抓包后恢复。');
+    } catch (error) { showError(error); }
 };
 async function applyTLS() {
     try {
         await rpc('decryptDomains', {domains: byId('domains').value});
-        byId('tls-status').textContent = snapshot?.running ? '已保存，正在准备模拟器证书。新连接会使用最新设置。' : '已保存，下次抓包生效。';
+        byId('tls-status').textContent = snapshot?.running ? uiText('已保存，正在准备模拟器证书。新连接会使用最新设置。') : uiText('已保存，下次抓包生效。');
     } catch (error) {
-        showError(String(error));
+        showError(error);
     }
 }
 byId('apply-tls').onclick = () => void applyTLS();
@@ -947,7 +949,7 @@ byId('auto-https').onchange = async event => {
         await rpc('automaticHTTPS', {enabled: control.checked});
     } catch (error) {
         control.checked = snapshot?.automaticHTTPS ?? true;
-        showError(String(error));
+        showError(error);
     } finally {
         byId('manual-tls').hidden = control.checked;
         control.disabled = false;
@@ -958,14 +960,14 @@ byId('android-certificate').onclick = async () => {
     const device = byId('android-https-device').value;
     try {
         await rpc('prepareAndroidCertificate', {device});
-        byId('android-https-status').textContent = '已将 DeviceLoomAI-Capture.crt 复制到下载目录。请在模拟器的安全设置中选择安装 CA 证书。';
-    } catch (error) { showError(String(error)); }
+        byId('android-https-status').textContent = uiText('已将 DeviceLoomAI-Capture.crt 复制到下载目录。请在模拟器的安全设置中选择安装 CA 证书。');
+    } catch (error) { showError(error); }
 };
 byId('android-retry-https').onclick = async () => {
     try {
         await rpc('retryAndroidHTTPS', {device: byId('android-https-device').value});
-        byId('android-https-status').textContent = '等待 App 建立新的 HTTPS 连接。';
-    } catch (error) { showError(String(error)); }
+        byId('android-https-status').textContent = uiText('等待 App 建立新的 HTTPS 连接。');
+    } catch (error) { showError(error); }
 };
 byId('android-enable-https').onclick = async () => {
     const device = byId('android-https-device').value;
@@ -973,8 +975,8 @@ byId('android-enable-https').onclick = async () => {
     try {
         await rpc('androidAutomaticHTTPS', {device, enabled});
         byId('android-https-status').textContent = enabled
-            ? '已恢复。新的 HTTPS 连接会自动尝试解密。' : '已暂停此模拟器的自动解密。';
-    } catch (error) { showError(String(error)); }
+            ? uiText('已恢复。新的 HTTPS 连接会自动尝试解密。') : uiText('已暂停此模拟器的自动解密。');
+    } catch (error) { showError(error); }
 };
 byId('trust-device').onchange = () => { byId('trust-ios').disabled = !byId('trust-device').value; };
 byId('trust-ios').onclick = async () => {
@@ -983,7 +985,7 @@ byId('trust-ios').onclick = async () => {
     byId('trust-ios').disabled = true;
     try {
         await rpc('trustSimulator', {device: target});
-        byId('trust-status').textContent = label + ' 已安装调试证书，重新发起 HTTPS 请求即可验证。';
+        byId('trust-status').textContent = label + uiText(' 已安装调试证书，重新发起 HTTPS 请求即可验证。');
     } catch (error) {
         byId('trust-status').textContent = String(error);
     } finally {
@@ -1016,10 +1018,10 @@ async function poll() {
                 version = state.version;
                 update(state);
             }
-            if (activeTab === '消息') void refreshMessages(messageView);
+            if (activeTab === 'messages') void refreshMessages(messageView);
         }
     } catch (error) {
-        showError(String(error));
+        showError(error);
     }
     setTimeout(poll, 800);
 }

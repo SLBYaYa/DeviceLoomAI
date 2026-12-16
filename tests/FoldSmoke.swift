@@ -26,6 +26,12 @@ import Foundation
         for pose in ["closed", "half-open", "open"] {
             let output = try DeviceTools.run("python3", [root.appendingPathComponent("agent/fold_device.py").path, "--device", id, pose])
             let result = try JSONDecoder().decode(Result.self, from: output)
+            let environment = ProcessInfo.processInfo.environment
+            if let bundle = environment["SIMGRID_FOLD_FIXTURE_BUNDLE"] {
+                _ = try DeviceTools.run("xcrun", ["simctl", "launch", "--terminate-running-process", id, bundle])
+            } else if let url = environment["SIMGRID_FOLD_FIXTURE_URL"] {
+                _ = try DeviceTools.run("xcrun", ["simctl", "openurl", id, url])
+            }
             tile.showPanel(result.activePanel)
             let deadline = Date().addingTimeInterval(10)
             repeat {
@@ -49,6 +55,22 @@ import Foundation
             let eventDeadline = Date().addingTimeInterval(4)
             while eventCount() == before, Date() < eventDeadline { try await Task.sleep(for: .milliseconds(100)) }
             guard eventCount() > before else { throw DeviceTools.failure("No pointer event at active panel for " + pose) }
+            let dragEnd = tile.displayView.convert(NSPoint(x: bounds.width * 0.55, y: bounds.height * 0.46), to: nil)
+            let beforeDrag = eventCount()
+            for (type, location) in [(NSEvent.EventType.leftMouseDown, point), (.leftMouseDragged, dragEnd), (.leftMouseUp, dragEnd)] {
+                let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 2, clickCount: 1, pressure: 1)!
+                switch type {
+                case .leftMouseDown: tile.mouseDown(with: event)
+                case .leftMouseDragged: tile.mouseDragged(with: event)
+                default: tile.mouseUp(with: event)
+                }
+                try await Task.sleep(for: .milliseconds(110))
+            }
+            let dragDeadline = Date().addingTimeInterval(3)
+            while eventCount() < beforeDrag + 2, Date() < dragDeadline { try await Task.sleep(for: .milliseconds(70)) }
+            guard eventCount() >= beforeDrag + 2 else { throw DeviceTools.failure("No drag on the active panel for " + pose) }
             print("\(pose) \(Int(result.angleDegrees.rounded()))° : \(Int(tile.surfW)) × \(Int(tile.surfH)), \(result.activePanel.currentOrientation ?? "?")")
         }
     }

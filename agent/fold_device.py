@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
@@ -11,7 +12,11 @@ from time import monotonic
 from device_backend import adb
 from devices import Leases, canonical_device, device_kind, target_id
 
-HELPER = Path(__file__).resolve().parents[1] / "build/DeviceLoomAI.app/Contents/Resources/simgrid-fold"
+_HELPER_RESOURCE = Path("DeviceLoomAI.app/Contents/Resources/simgrid-fold")
+_HELPER_LOCATIONS = (Path(__file__).resolve().parents[1] / "build" / _HELPER_RESOURCE,
+                     Path("/Applications") / _HELPER_RESOURCE, Path.home() / "Applications" / _HELPER_RESOURCE)
+HELPER = Path(os.environ["DEVICELOOM_FOLD_HELPER"]) if os.environ.get("DEVICELOOM_FOLD_HELPER") else next(
+    (path for path in _HELPER_LOCATIONS if path.is_file()), _HELPER_LOCATIONS[0])
 POSES = ("closed", "half-open", "open")
 
 
@@ -43,11 +48,15 @@ async def panels(device):
     return records
 
 
+def lit_panel(records):
+    lit = [p for p in records if p.get("backlightState") in {"activeOn", "activeDimmed"}]
+    return lit[0] if len(lit) == 1 and isinstance(lit[0].get("displayId"), int) else None
+
+
 async def active_panel(device):
     for _ in range(12):
-        lit = [p for p in await panels(device) if p.get("backlightState") in {"activeOn", "activeDimmed"}]
-        if len(lit) == 1 and isinstance(lit[0].get("displayId"), int):
-            return lit[0]
+        if panel := lit_panel(await panels(device)):
+            return panel
         await asyncio.sleep(0.2)
     raise ValueError("The Duo does not have exactly one active panel; wake it or let its fold transition finish")
 
@@ -83,25 +92,59 @@ async def touch_panel(device, *points, space):
 
 
 async def ios_fold(device, pose):
-    await panels(device)
-    await guest(device, "set", pose)
-    deadline = monotonic() + 14
+    fallback_window = 5
+    try:
+        await guest(device, "fold-start", pose)
+    except ValueError as error:
+        if not str(error).startswith("Usage: fold-helper"):
+            raise
+        await panels(device)
+        await guest(device, "set", pose)
+        fallback_window = 14
+    else:
+        try:
+            result = json.loads(await guest(device, "fold-confirm", pose))
+            return {"device": device, **result}
+        except ValueError as error:
+            if not str(error).startswith("Hinge change dispatched"):
+                raise
+            if pose == "closed":
+                sample = json.loads(await guest(device, "hinge", "180"))
+                active = lit_panel(await panels(device))
+                # The hinge sensor can already report 0° while the inner panel stays lit.
+                # Crossing the hinge range again gives the display a new close transition.
+                if sample.get("angleValid") is True and sample["angleDegrees"] <= 1 and active and not active["primary"]:
+                    await guest(device, "set", "open")
+                    await confirm_fold(device, "open", fallback_window)
+                await guest(device, "set", pose)
+    return await confirm_fold(device, pose, fallback_window)
+
+
+async def confirm_fold(device, pose, window):
+    # Slow transitions and legacy helpers use two independently verified samples.
+    deadline = monotonic() + window
     previous, last_angle = None, None
     while monotonic() < deadline:
-        sample = json.loads(await guest(device, "hinge", "250"))
+        sample = json.loads(await guest(device, "hinge", "180"))
         last_angle = sample.get("angleDegrees")
         if sample.get("angleValid") is not True or not isinstance(last_angle, (int, float)) or not math.isfinite(last_angle):
             raise ValueError("No valid hinge reading from the selected simulator")
-        within_target = {"closed": last_angle <= 1, "half-open": 1 < last_angle < 179,
+        within_target = {"closed": last_angle <= 1, "half-open": 115 <= last_angle <= 145,
                          "open": last_angle >= 179}[pose]
         if within_target and previous is not None and abs(last_angle - previous) <= 0.35:
-            displays = await panels(device)
-            active = [p for p in displays if p.get("backlightState") in {"activeOn", "activeDimmed"}]
-            if len(active) == 1 and active[0].get("primary") == (pose == "closed"):
-                return {"device": device, "pose": pose, "angleDegrees": last_angle, "activePanel": active[0]}
+            active = lit_panel(await panels(device))
+            if active and active.get("primary") == (pose == "closed"):
+                return {"device": device, "pose": pose, "angleDegrees": last_angle, "activePanel": active}
         previous = last_angle
-        await asyncio.sleep(0.15)
+        await asyncio.sleep(0.09)
     raise ValueError(f"Hinge change dispatched, but angle and lit panel did not settle in {pose}; last angle {last_angle}")
+
+
+async def device_displays(device):
+    result = json.loads(await output("xcrun", "devicectl", "device", "info", "displays",
+                                     "--device", target_id(device), "--timeout", "5", "--json-output", "-",
+                                     timeout=6))["result"]
+    return [panel for panel in result["displays"] if "integrated" in panel.get("type", {"integrated": {}})]
 
 
 async def orient(device, orientation):
@@ -112,6 +155,34 @@ async def orient(device, orientation):
     expected = {"portrait": "rot0", "landscape-left": "rot270", "landscape-right": "rot90"}
     if orientation not in expected:
         raise ValueError("Select portrait, landscape-left, or landscape-right")
+    try:
+        displays = await device_displays(device)
+        initial = lit_panel(displays)
+        if initial is None or not any(p.get("primary") is False for p in displays):
+            raise ValueError("No active foldable display")
+        # The Duo's inner display is mounted a quarter turn from the cover display.
+        cover = {"portrait": "portrait", "landscape-left": "landscapeLeft", "landscape-right": "landscapeRight"}
+        inner = {"portrait": "landscapeLeft", "landscape-left": "portraitUpsideDown", "landscape-right": "portrait"}
+        picker = (cover if initial["primary"] else inner)[orientation]
+        result = json.loads(await output("xcrun", "devicectl", "device", "orientation", "set",
+                                         "--device", target_id(device), picker, "--timeout", "5", "--json-output", "-",
+                                         timeout=6))["result"]
+        if result["deviceOrientation"] == picker:
+            # A portrait-only app can keep its display orientation after the device turns.
+            # Return what the display actually reports so the workbench can orient the preview.
+            try:
+                current = lit_panel(await device_displays(device))
+            except (ValueError, KeyError, OSError, asyncio.TimeoutError):
+                current = None
+            return {"device": device, "orientation": orientation, "activePanel": current or initial}
+    except (ValueError, KeyError, OSError, asyncio.TimeoutError):
+        pass  # Older Xcode versions can still use the simulator guest helper.
+    try:
+        result = json.loads(await guest(device, "orient", orientation))
+        return {"device": device, **result}
+    except ValueError as error:
+        if not str(error).startswith("Usage: fold-helper"):
+            raise
     inner_picker = {"portrait": "landscape-left", "landscape-left": "portrait-upside-down", "landscape-right": "portrait"}
     deadline, dispatched = monotonic() + 10, None
     while monotonic() < deadline:

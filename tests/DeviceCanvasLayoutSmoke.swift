@@ -3,24 +3,29 @@ import IOSurface
 
 @main struct DeviceCanvasLayoutSmoke {
     static func main() throws {
-        let aspects: [CGFloat] = [0.46, 0.46, 0.47, 0.56]
+        let previews = zip([0.46, 0.46, 0.69, 0.56] as [CGFloat],
+                           [BezelView.DeviceStyle.iphone, .iphone, .duoCover, .android]).map {
+            DeviceCanvasLayout.Preview(aspect: $0.0, style: $0.1)
+        }
         let spacious = CGSize(width: 1340, height: 780)
         let inspectorOpen = CGSize(width: 620, height: 580)
         for viewport in [spacious, inspectorOpen] {
-            let layout = DeviceCanvasLayout.arrange(in: viewport, aspects: aspects, zoom: nil)
+            let layout = DeviceCanvasLayout.arrange(in: viewport, previews: previews, zoom: nil)
             let visible = CGRect(origin: .zero, size: viewport)
-            guard layout.frames.count == aspects.count, layout.frames.allSatisfy(visible.contains) else {
+            guard layout.frames.count == previews.count, layout.frames.allSatisfy(visible.contains) else {
                 throw DeviceTools.failure("Fit All must keep the four previews in view at \(viewport)")
             }
         }
 
-        let compact = DeviceCanvasLayout.arrange(in: spacious, aspects: aspects, zoom: 0.65)
-        let large = DeviceCanvasLayout.arrange(in: spacious, aspects: aspects, zoom: 1.4)
+        let compact = DeviceCanvasLayout.arrange(in: spacious, previews: previews, zoom: 0.65)
+        let large = DeviceCanvasLayout.arrange(in: spacious, previews: previews, zoom: 1.4)
         guard compact.cardWidth < large.cardWidth, large.height > compact.height else {
             throw DeviceTools.failure("Zoom must resize previews and reflow the canvas")
         }
 
-        let mixed = DeviceCanvasLayout.arrange(in: inspectorOpen, aspects: [0.46, 0.48, 1.4, 0.56], zoom: nil)
+        var mixedPreviews = previews
+        mixedPreviews[2] = DeviceCanvasLayout.Preview(aspect: 1.4, style: .duoInner)
+        let mixed = DeviceCanvasLayout.arrange(in: inspectorOpen, previews: mixedPreviews, zoom: nil)
         guard mixed.frames.allSatisfy(CGRect(origin: .zero, size: inspectorOpen).contains) else {
             throw DeviceTools.failure("Fit All must respect different device shapes")
         }
@@ -71,11 +76,11 @@ import IOSurface
         }
         tile.onFocus = { [weak tile] in tile?.isFocused.toggle() }
         focusButton.performClick(nil)
-        guard tile.isFocused, focusButton.toolTip == "返回所有设备" else {
+        guard tile.isFocused, focusButton.toolTip == L("返回所有设备") else {
             throw DeviceTools.failure("The header focus control did not switch to the restore action")
         }
         focusButton.performClick(nil)
-        guard !tile.isFocused, focusButton.toolTip == "放大设备" else {
+        guard !tile.isFocused, focusButton.toolTip == L("放大设备") else {
             throw DeviceTools.failure("The header focus control did not restore the device grid")
         }
         let dockIDs = Set(buttons.compactMap { $0.accessibilityIdentifier() })
@@ -101,11 +106,22 @@ import IOSurface
         let portrait = shortcuts.frame
         let footprint = tile.cardAspect
         let portraitScreen = tile.bezel.frame
+        let base = tile.bezel.bounds
+        guard tile.bezel.control(at: CGPoint(x: base.maxX - 1, y: base.height * 0.65)) == .power else {
+            throw DeviceTools.failure("Portrait side key did not stay on the case")
+        }
         tile.showDeviceOrientation(turns: 1)
         tile.layoutSubtreeIfNeeded()
         guard shortcuts.frame == portrait, tile.cardAspect == footprint,
               tile.bezel.frame.width > tile.bezel.frame.height, portraitScreen.height > portraitScreen.width else {
             throw DeviceTools.failure("Rotation moved the shortcuts or changed the card footprint")
+        }
+        let rotated = tile.bezel.bounds
+        let previewBottom = DeviceCanvasLayout.dockBottomInset + DeviceShortcuts.reservedHeight
+        let previewCenter = (tile.bounds.height - DeviceCanvasLayout.previewTopInset + previewBottom) / 2
+        guard tile.bezel.control(at: CGPoint(x: rotated.width * 0.65, y: 1)) == .power,
+              abs(tile.bezel.frame.midY - previewCenter) < 0.01 else {
+            throw DeviceTools.failure("Rotated case and power key did not keep their shared geometry")
         }
         tile.frame.size.width = DeviceCanvasLayout.minimumWidth
         tile.layoutSubtreeIfNeeded()

@@ -10,6 +10,8 @@
 
 Android 的设备 ID 以 `android:` 开头，真机 iOS 的设备 ID 以 `iphone:` 开头。ID 中的前缀需要一并传入。模拟器沿用原来的 UUID。
 
+**内置 Android 16。** macOS 工作台的「启动设备 → 内置 Android 16」会在后台启动硬件加速的模拟器，画面直接显示在当前窗口。已有匹配的官方运行组件会复用。首次需要下载时，在工作台确认 Android SDK 许可即可自动准备模拟器、调试工具和适配当前 Mac 的系统镜像。运行组件与模拟器数据保存在 `~/Library/Application Support/SimGrid/Android`。AI 可调用 `start_managed_android` 启动并拿到设备 ID，首次许可确认会在工作台打开。 [Android SDK 许可](https://developer.android.com/studio/terms)
+
 **Android 输入。** 主机安装 sim-use 时，第一次对已领取设备调用 `initialize_android_controls` 安装辅助功能桥，之后可按标签或 ID 点按、读取界面树及输入 Unicode 文本。仅安装 ADB 的主机通过 UIAutomator 获取 XML，支持按标签或资源 ID 点按及可打印 ASCII 输入。该模式使用 Android 自带的 `screenrecord` 录制 MP4。
 
 **iOS 真机输入。** 在 Mac 配好 Appium、XCUITest driver 和可在该设备运行的 WebDriverAgent 签名配置，启动绑定 127.0.0.1 的 Appium。领取 `iphone:…` 后调用 `connect_ios_controls(device, appium_port=4723)`。DeviceLoomAI 将实际硬件 UDID 绑定到 XCTest 会话，可按标签、ID、坐标操作，读取 XML、输入文字并查看 syslog。长时间空闲导致会话过期时，再次调用连接工具。USB 签名、首次信任和开发者模式需要在自己的 Mac 和手机上完成。[XCUITest 设备配置](https://appium.github.io/appium-xcuitest-driver/latest/preparation/real-device-config/) · [Appium XCUITest 能力](https://appium.github.io/appium-xcuitest-driver/latest/reference/capabilities/)

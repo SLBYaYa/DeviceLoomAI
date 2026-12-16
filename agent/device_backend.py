@@ -6,6 +6,7 @@ import re
 import plistlib
 import shlex
 import shutil
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -19,6 +20,9 @@ def tool_path(name):
         roots = [os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT"), Path.home() / "Library/Android/sdk",
                  Path.home() / "Android/Sdk", Path("/opt/homebrew/share/android-commandlinetools"),
                  Path("/usr/local/share/android-commandlinetools")]
+        if sys.platform == "darwin":
+            managed_root = os.environ.get("DEVICELOOM_ANDROID_ROOT") or Path.home() / "Library/Application Support/SimGrid/Android"
+            roots.append(Path(managed_root) / "sdk")
         if os.environ.get("LOCALAPPDATA"):
             roots.append(Path(os.environ["LOCALAPPDATA"]) / "Android/Sdk")
         for root in roots:

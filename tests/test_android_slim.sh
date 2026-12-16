@@ -34,12 +34,12 @@ for action in [AndroidDevice.ResourceAction.slim, .restore] {
         _ = try phone.resources(action)
         fatalError("A physical device was accepted")
     } catch {
-        precondition(error.localizedDescription.contains("仅支持 Android 模拟器"))
+        precondition(error.localizedDescription == L("avdslim 仅支持 Android 模拟器。"))
     }
 }
 SWIFT
 
-xcrun swiftc src/DeviceTools.swift src/AndroidDevice.swift "$scratch/main.swift" -o "$scratch/check"
+xcrun swiftc src/AppLanguage.swift src/DeviceTools.swift src/CaptureRuntime.swift src/AndroidDevice.swift "$scratch/main.swift" -o "$scratch/check"
 export PATH="$scratch:$PATH" DEVICELOOM_SLIM_CALLS="$scratch/calls"
 DEVICELOOM_SLIM_VERSION=1.0.17 "$scratch/check"
 DEVICELOOM_SLIM_VERSION=1.0.18 "$scratch/check"

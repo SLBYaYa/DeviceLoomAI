@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import sys
 from collections import defaultdict
 from pathlib import Path
 from contextlib import asynccontextmanager
@@ -108,6 +109,35 @@ async def booted():
 async def list_devices() -> list[dict]:
     """List booted iOS simulators, connected Android devices/emulators and paired connected iOS devices."""
     return await booted()
+
+
+@mcp.tool()
+async def start_managed_android(show_in_workbench: bool = True) -> dict:
+    """Start DeviceLoomAI's built-in Android 16 emulator on this Mac. The first download requires SDK approval in the workbench."""
+    if sys.platform != "darwin":
+        raise ValueError("The built-in Android emulator starts from the macOS DeviceLoomAI workbench.")
+    project = Path(__file__).resolve().parents[1]
+    bundles = (project / "build/DeviceLoomAI.app", Path("/Applications/DeviceLoomAI.app"),
+               Path.home() / "Applications/DeviceLoomAI.app")
+    for bundle in bundles:
+        executable = bundle / "Contents/MacOS/DeviceLoomAI"
+        if os.access(executable, os.X_OK):
+            break
+    else:
+        raise ValueError("Install or build the current DeviceLoomAI workbench on this Mac first.")
+    response = json.loads(await run(str(executable), "--start-managed-android", timeout=1800))
+    status = response["status"]
+    if show_in_workbench:
+        page = "show" if status == "ready" else "setup"
+        try:
+            await run("/usr/bin/open", "-a", str(bundle), "deviceloomai://android/" + page, timeout=15)
+        except (OSError, TimeoutError, ValueError) as error:
+            response["workbench_error"] = str(error)
+    if status == "approval_required":
+        response["message"] = "Open the '内置 Android 16' menu in DeviceLoomAI and approve the SDK to download and start it."
+    elif status == "download_required":
+        response["message"] = "DeviceLoomAI prepares the runtime in its workbench. Call this tool again after the download finishes."
+    return response
 
 
 @mcp.tool()

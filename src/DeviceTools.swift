@@ -1,43 +1,69 @@
 import Cocoa
 
 enum DeviceTools {
+    static func projectRoot(for bundle: Bundle = .main) -> URL {
+        if let path = bundle.object(forInfoDictionaryKey: "DeviceLoomProjectRoot") as? String, path.hasPrefix("/") {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return bundle.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+    }
+
+    static var managedAndroidRoot: URL {
+        if let path = ProcessInfo.processInfo.environment["DEVICELOOM_ANDROID_ROOT"], !path.isEmpty {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/SimGrid/Android", isDirectory: true)
+    }
+
+    static var androidSDKRoots: [URL] {
+        let env = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let configured = [env["ANDROID_HOME"], env["ANDROID_SDK_ROOT"]].compactMap { $0 }.filter { !$0.isEmpty }
+        return configured.map { URL(fileURLWithPath: $0, isDirectory: true) } + [
+            home.appendingPathComponent("Library/Android/sdk", isDirectory: true),
+            URL(fileURLWithPath: "/opt/homebrew/share/android-commandlinetools", isDirectory: true),
+            URL(fileURLWithPath: "/usr/local/share/android-commandlinetools", isDirectory: true),
+            managedAndroidRoot.appendingPathComponent("sdk", isDirectory: true),
+        ]
+    }
+
     static func simulatorApps(_ device: String) throws -> [String: [String: Any]] {
         let data = try run("xcrun", ["simctl", "listapps", device])
         guard let apps = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: [String: Any]] else {
-            throw failure("无法解析应用清单")
+            throw failure(L("无法解析应用清单"))
         }
         return apps
     }
 
-    static func process(_ tool: String, _ arguments: [String]) throws -> Process {
+    static func process(_ tool: String, _ arguments: [String], environment overrides: [String: String] = [:]) throws -> Process {
         let env = ProcessInfo.processInfo.environment
         var directories = (env["PATH"] ?? "").split(separator: ":").map(String.init)
         directories += ["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"]
         let home = FileManager.default.homeDirectoryForCurrentUser
         directories += [home.appendingPathComponent(".local/bin").path, home.appendingPathComponent("go/bin").path]
-        let sdk = env["ANDROID_HOME"] ?? env["ANDROID_SDK_ROOT"] ?? home.appendingPathComponent("Library/Android/sdk").path
-        let sdkRoots = [sdk, "/opt/homebrew/share/android-commandlinetools", "/usr/local/share/android-commandlinetools"]
-        directories += sdkRoots.flatMap { [$0 + "/platform-tools", $0 + "/emulator"] }
+        directories += androidSDKRoots.flatMap { [$0.appendingPathComponent("platform-tools").path, $0.appendingPathComponent("emulator").path] }
         let override = tool == "adb" ? env["SIM_USE_ADB"] : nil
         let projectTool = ["avdslim", "sqlcipher"].contains(tool)
-            ? Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("tools/\(tool)").path : nil
+            ? projectRoot().appendingPathComponent("build/tools/\(tool)").path : nil
         let candidates = tool.hasPrefix("/") ? [tool] : [override, projectTool].compactMap { $0 } + directories.map {
             URL(fileURLWithPath: $0).appendingPathComponent(tool).path
         }
         guard let path = candidates.first(where: FileManager.default.isExecutableFile(atPath:)) else {
-            throw failure("找不到工具 " + tool)
+            throw failure(L("找不到工具 ") + tool)
         }
         let task = Process()
         task.executableURL = URL(fileURLWithPath: path)
         task.arguments = arguments
         var environment = env
         environment["PATH"] = directories.joined(separator: ":")
+        environment.merge(overrides) { _, value in value }
         task.environment = environment
         return task
     }
 
-    static func run(_ tool: String, _ arguments: [String], input: Data? = nil) throws -> Data {
-        let task = try process(tool, arguments)
+    static func run(_ tool: String, _ arguments: [String], input: Data? = nil, environment: [String: String] = [:]) throws -> Data {
+        let task = try process(tool, arguments, environment: environment)
         let inputURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { if input != nil { try? FileManager.default.removeItem(at: inputURL) } }
         if let input {
@@ -47,7 +73,7 @@ enum DeviceTools {
         let output = Pipe()
         // Keep stdout parseable. Use a file for stderr so neither pipe can block the child.
         let errors = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        guard FileManager.default.createFile(atPath: errors.path, contents: nil) else { throw failure("无法创建日志") }
+        guard FileManager.default.createFile(atPath: errors.path, contents: nil) else { throw failure(L("无法创建日志")) }
         defer { try? FileManager.default.removeItem(at: errors) }
         let log = try FileHandle(forWritingTo: errors)
         defer { try? log.close() }
@@ -66,18 +92,21 @@ enum DeviceTools {
 
     final class Lease {
         private let descriptor: Int32
-        init(_ name: String) throws {
+        init(_ name: String, directory: URL? = nil, wait: Bool = false) throws {
             guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else {
-                throw failure("设备 ID 无效")
+                throw failure(L("设备 ID 无效"))
             }
-            let directory = FileManager.default.homeDirectoryForCurrentUser
+            let directory = directory ?? FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Application Support/SimGrid/leases")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let fd = open(directory.appendingPathComponent(name).path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-            guard fd >= 0 else { throw failure("无法打开设备锁") }
-            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            guard fd >= 0 else { throw failure(L("无法打开设备锁")) }
+            let flags = wait ? LOCK_EX : LOCK_EX | LOCK_NB
+            var result: Int32
+            repeat { result = flock(fd, flags) } while result != 0 && errno == EINTR
+            guard result == 0 else {
                 close(fd)
-                throw failure("设备正由其他会话使用")
+                throw failure(L("设备正由其他会话使用"))
             }
             descriptor = fd
         }
@@ -97,7 +126,7 @@ enum DeviceTools {
         try withExtendedLifetime(lease) {
             if slim {
                 guard (try? process("simslim", [])) != nil else {
-                    throw failure("缺少 SimSlim。请运行 ./scripts/setup.sh，或从「普通启动」选择设备。")
+                    throw failure(L("缺少 SimSlim。请运行 ./scripts/setup.sh，或从「普通启动」选择设备。"))
                 }
                 _ = try run("simslim", ["boot", device])
                 _ = try run("simslim", ["on", device, "--no-reboot"])
@@ -141,13 +170,13 @@ enum DeviceTools {
             guard geometry?.pixels != pixels else { return }
             let data = try run("sim-use", ["ui", "--json", "--no-raw", "--device", device])
             let screen = try JSONDecoder().decode(Outline.self, from: data).data.screen
-            guard min(screen.width, screen.height) > 0 else { throw failure("无法读取设备屏幕尺寸") }
+            guard min(screen.width, screen.height) > 0 else { throw failure(L("无法读取设备屏幕尺寸")) }
             geometry = (pixels, screen)
         }
 
         func gesture(start: CGPoint, end: CGPoint, dragged: Bool, duration: Double, pixels: CGSize) throws {
             try prepare(pixels: pixels)
-            guard let screen = geometry?.screen else { throw failure("设备屏幕尚未就绪") }
+            guard let screen = geometry?.screen else { throw failure(L("设备屏幕尚未就绪")) }
             let portrait = pixels.height >= pixels.width
             let short = min(screen.width, screen.height), long = max(screen.width, screen.height)
             let width = portrait ? short : long, height = portrait ? long : short

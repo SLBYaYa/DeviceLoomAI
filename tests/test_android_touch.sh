@@ -18,7 +18,7 @@ while IFS= read -r line; do
 done
 MOCK
 chmod +x "$scratch/adb"
-xcrun swiftc -parse-as-library src/AndroidTouchStream.swift src/DeviceTools.swift tests/AndroidTouchStreamSmoke.swift -o "$scratch/check"
+xcrun swiftc -parse-as-library src/AndroidTouchStream.swift src/AppLanguage.swift src/DeviceTools.swift tests/AndroidTouchStreamSmoke.swift -o "$scratch/check"
 SIM_USE_ADB="$scratch/adb" ANDROID_TOUCH_TEST_LOG="$scratch/events" "$scratch/check"
 cat > "$scratch/expected" <<'EXPECTED'
 DOWN 25 100

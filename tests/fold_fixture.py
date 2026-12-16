@@ -11,7 +11,10 @@ from urllib.parse import urlsplit
 
 PAGE = b"""<meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body,button{margin:0;width:100vw;height:82vh;background:#33aa55;font:42px sans-serif;touch-action:none}</style>
-<button>Touch target</button><script>addEventListener('pointerdown',e=>fetch('/mark?x='+e.clientX+'&y='+e.clientY))</script>"""
+<button>Touch target</button><script>
+for (const type of ['pointerdown', 'pointermove'])
+  addEventListener(type,e=>{if(e.buttons)fetch('/mark?x='+e.clientX+'&y='+e.clientY)})
+</script>"""
 
 
 def main(udid, executable):
@@ -41,9 +44,9 @@ def main(udid, executable):
         with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as service:
             Thread(target=service.serve_forever, daemon=True).start()
             try:
-                subprocess.run(["xcrun", "simctl", "openurl", udid, f"http://127.0.0.1:{service.server_port}/"], check=True)
+                url = f"http://127.0.0.1:{service.server_port}/"
                 subprocess.run([executable, udid, str(Path(__file__).resolve().parents[1])], check=True,
-                               env={**os.environ, "SIMGRID_FOLD_EVENT_LOG": str(events)})
+                               env={**os.environ, "SIMGRID_FOLD_EVENT_LOG": str(events), "SIMGRID_FOLD_FIXTURE_URL": url})
             finally:
                 service.shutdown()
 

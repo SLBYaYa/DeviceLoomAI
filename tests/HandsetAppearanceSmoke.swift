@@ -22,18 +22,24 @@ import ImageIO
         tile.layoutSubtreeIfNeeded()
         let glass = tile.displayView.frame, shell = tile.bezel.bounds
         let short = min(glass.width, glass.height)
-        let edge = (shell.width - glass.width) / 2
-        let radius = tile.displayView.layer?.cornerRadius ?? 0
+        let edge = (min(shell.width, shell.height) - short) / 2
+        let radius = tile.bezel.glassCorner
         guard abs(glass.width / glass.height - tile.surfW / tile.surfH) < 0.001 else {
             throw DeviceTools.failure("Framebuffer aspect ratio changed")
         }
         switch style {
         case "android":
-            guard (0.07...0.12).contains(radius / short), edge / short < 0.03 else { throw DeviceTools.failure("Incorrect Android glass") }
+            guard radius == 0, (0.014...0.027).contains(edge / short) else { throw DeviceTools.failure("Incorrect Android glass") }
         case "duo":
-            guard edge / short < 0.018, (0.035...0.105).contains(radius / short) else { throw DeviceTools.failure("Incorrect Duo front rail") }
+            guard (0.024...0.040).contains(edge / short), (0.095...0.115).contains(radius / short) else { throw DeviceTools.failure("Incorrect Duo front rail") }
         default:
-            guard (0.1...0.16).contains(radius / short) else { throw DeviceTools.failure("Incorrect iPhone silhouette") }
+            guard (0.175...0.195).contains(radius / short), (0.038...0.050).contains(edge / short) else {
+                throw DeviceTools.failure("Incorrect iPhone silhouette")
+            }
+        }
+        guard tile.bezel.containsGlass(CGPoint(x: glass.width / 2, y: glass.height / 2)),
+              tile.bezel.containsGlass(CGPoint(x: 0.1, y: 0.1)) == (style == "android") else {
+            throw DeviceTools.failure("Glass clip and pointer area did not match")
         }
         guard let bitmap = tile.bezel.bitmapImageRepForCachingDisplay(in: shell) else { throw DeviceTools.failure("Missing bitmap") }
         tile.bezel.cacheDisplay(in: shell, to: bitmap)

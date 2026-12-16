@@ -209,14 +209,17 @@ id SGFramebufferSurface(id desc) {
 }
 
 // Cache the port, since the screen descriptor can be replaced as surfaces change.
-id SGUniqueFramebufferPort(id dev) {
+id SGFramebufferPortForSize(id dev, int width, int height) {
     id io = ((Send0)objc_msgSend)(dev, NSSelectorFromString(@"io"));
     id screen = nil;
     for (id port in ((Send0)objc_msgSend)(io, NSSelectorFromString(@"ioPorts"))) {
         id identifier = ((Send0)objc_msgSend)(port, NSSelectorFromString(@"portIdentifier"));
         if (![[identifier description] containsString:@"framebuffer.display"]) continue;
         id desc = ((Send0)objc_msgSend)(port, NSSelectorFromString(@"descriptor"));
-        if (!((Send0)objc_msgSend)(desc, NSSelectorFromString(@"framebufferSurface"))) continue;
+        IOSurfaceRef surface = (IOSurfaceRef)((Send0)objc_msgSend)(desc, NSSelectorFromString(@"framebufferSurface"));
+        if (!surface) continue;
+        if (width > 0 && height > 0 &&
+            (IOSurfaceGetWidth(surface) != (size_t)width || IOSurfaceGetHeight(surface) != (size_t)height)) continue;
         if (screen) return nil;
         screen = port;
     }

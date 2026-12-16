@@ -26,8 +26,8 @@ final class WorkspaceDivider: NSView {
         super.init(frame: frame)
         setAccessibilityElement(true)
         setAccessibilityRole(.splitter)
-        setAccessibilityLabel("调整调试侧栏宽度")
-        toolTip = "左右拖动调整侧栏宽度 · 双击恢复默认"
+        setAccessibilityLabel(L("调整调试侧栏宽度"))
+        toolTip = L("左右拖动调整侧栏宽度 · 双击恢复默认")
     }
 
     required init?(coder: NSCoder) { fatalError() }

@@ -23,7 +23,7 @@ for _ in 0..<2 {
 try input.gesture(start: .zero, end: point, dragged: true, duration: 0.5,
                   pixels: CGSize(width: 2532, height: 1170))
 SWIFT
-xcrun swiftc src/DeviceTools.swift "$scratch/main.swift" -o "$scratch/check"
+xcrun swiftc src/AppLanguage.swift src/DeviceTools.swift "$scratch/main.swift" -o "$scratch/check"
 export SIMGRID_TEST_CALLS="$scratch/calls"
 PATH="$scratch:$PATH" "$scratch/check"
 cat > "$scratch/expected" <<'EXPECTED'

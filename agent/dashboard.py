@@ -12,7 +12,7 @@ import sys
 import time
 import webbrowser
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request as HTTPRequest, urlopen
 
 import uvicorn
@@ -80,7 +80,7 @@ def make_app(token):
 
     async def static(request):
         name = request.path_params.get("asset", "index.html")
-        if name not in ("index.html", "dashboard.css", "dashboard.js"):
+        if name not in ("index.html", "dashboard.css", "dashboard.js", "language.js"):
             return Response(status_code=404)
         if name == "index.html":
             html = (WEB / name).read_text(encoding="utf-8")
@@ -333,6 +333,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["serve", "open", "url"], default="open", nargs="?")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--language", choices=["en", "zh-Hans"], default="en")
     args = parser.parse_args()
     if args.action == "serve":
         serve(args.port)
@@ -352,4 +353,5 @@ if __name__ == "__main__":
         if args.action == "url":
             print(url)
         else:
-            webbrowser.open(url)
+            parts = urlsplit(url)
+            webbrowser.open(urlunsplit(parts._replace(query="lang=" + args.language)))

@@ -16,7 +16,7 @@ final class AgentPanel: NSObject, WKNavigationDelegate {
         configuration.websiteDataStore = .nonPersistent()
         browser = WKWebView(frame: .zero, configuration: configuration)
         super.init()
-        window.title = "DeviceLoomAI · 开发 Agent"
+        window.title = L("DeviceLoomAI · 开发 Agent")
         window.contentView = browser
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 540, height: 500)
@@ -26,7 +26,7 @@ final class AgentPanel: NSObject, WKNavigationDelegate {
 
     func show(from parent: NSWindow?) {
         guard !loading else { return }
-        let project = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        let project = DeviceTools.projectRoot()
         let script = project.appendingPathComponent("scripts/dashboard.sh")
         let proc = Process()
         let output = Pipe()
@@ -50,7 +50,8 @@ final class AgentPanel: NSObject, WKNavigationDelegate {
                 let sameService = self.servicePort == port && self.browser.url != nil
                 self.servicePort = port
                 if !sameService {
-                    parts.queryItems = [URLQueryItem(name: "panel", value: "agent")]
+                    parts.queryItems = [URLQueryItem(name: "panel", value: "agent"),
+                                        URLQueryItem(name: "lang", value: AppLanguage.current.rawValue)]
                     if let url = parts.url { self.browser.load(URLRequest(url: url)) }
                 }
                 self.window.makeKeyAndOrderFront(nil)
@@ -63,8 +64,8 @@ final class AgentPanel: NSObject, WKNavigationDelegate {
 
     private func showError(from parent: NSWindow?) {
         let alert = NSAlert()
-        alert.messageText = "无法打开开发 Agent"
-        alert.informativeText = "请在 DeviceLoomAI 项目中运行 ./scripts/setup.sh 后重试。"
+        alert.messageText = L("无法打开开发 Agent")
+        alert.informativeText = L("请在 DeviceLoomAI 项目中运行 ./scripts/setup.sh 后重试。")
         if let parent { alert.beginSheetModal(for: parent) }
         else { alert.runModal() }
     }

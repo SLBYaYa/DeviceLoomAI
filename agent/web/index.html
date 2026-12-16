@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-appearance="system"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DeviceLoomAI 运行台</title><link rel="stylesheet" href="/static/dashboard.css"></head>
+<html lang="en" data-appearance="system"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DeviceLoomAI 运行台</title><link rel="stylesheet" href="/static/dashboard.css"></head>
 <body><header><strong>DeviceLoomAI</strong><nav><button id="runsTab" aria-pressed="true">运行历史</button><button id="flowsTab" aria-pressed="false">测试编辑器</button><button id="devicesTab" aria-pressed="false">设备实况</button><button id="cloudTab" aria-pressed="false">云设备</button><button id="agentTab" aria-pressed="false">开发 Agent</button></nav><div class="header-actions"><label for="appearance">外观</label><select id="appearance"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select><button id="refresh">刷新</button></div></header>
 <main><p id="notice" role="status" hidden></p>
 <section id="runs"><div class="heading"><h1>运行历史</h1><label>项目 <select id="project"><option value="">全部项目</option></select></label></div>
@@ -46,4 +46,4 @@
 <aside><h2>连接编辑器</h2>
 <form id="editorForm"><label>项目绝对路径 <input id="editorProject" required></label><label>编辑器 <select id="editorTarget" required></select></label><button type="submit">添加项目配置</button></form><p id="editorResult" role="status"></p>
 </aside></div></section>
-</main><script src="/static/dashboard.js"></script></body></html>
+</main><script src="/static/language.js"></script><script src="/static/dashboard.js"></script></body></html>

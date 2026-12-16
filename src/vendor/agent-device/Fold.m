@@ -236,14 +236,17 @@ static NSString *backlightStateName(long state) {
 // sources dtdeviceinfod uses: CADisplay for identity and geometry, BLSBacklight for panel power.
 // Every built-in panel gets an entry; a fact that cannot be read is omitted from its entry, so the
 // host sees a partial panel instead of a missing one.
-static int readPanels(void) {
-  dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_NOW);
-  dlopen("/System/Library/PrivateFrameworks/BacklightServices.framework/BacklightServices", RTLD_NOW);
+static NSDictionary *panelsSnapshot(void) {
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_NOW);
+    dlopen("/System/Library/PrivateFrameworks/BacklightServices.framework/BacklightServices", RTLD_NOW);
+  });
   Class displayClass = NSClassFromString(@"CADisplay");
   NSArray *displays = sendObject(displayClass, @selector(displays));
   if (![displays isKindOfClass:NSArray.class]) {
     fprintf(stderr, "CADisplay is not available in this simulator runtime\n");
-    return 3;
+    return nil;
   }
   Class backlightClass = NSClassFromString(@"BLSBacklight");
   Class referenceClass = NSClassFromString(@"BLSDisplayReference");
@@ -252,7 +255,7 @@ static int readPanels(void) {
   for (id display in displays) {
     if (!responds(display, @selector(displayType))) {
       fprintf(stderr, "CADisplay cannot classify its displays in this simulator runtime\n");
-      return 5;
+      return nil;
     }
     // displayType 0 is a built-in panel; TVOut, wireless and resizable ports are not.
     if (((long (*)(id, SEL))objc_msgSend)(display, @selector(displayType)) != 0) continue;
@@ -285,7 +288,136 @@ static int readPanels(void) {
         : @"unknown";
     [panels addObject:panel];
   }
-  return printJSON(@{@"version": @1, @"displays": panels}) ? 0 : 1;
+  return @{@"version": @1, @"displays": panels};
+}
+
+static NSArray *duoDisplays(void) {
+  NSArray *panels = panelsSnapshot()[@"displays"];
+  BOOL cover = NO, inner = NO;
+  for (NSDictionary *panel in panels) {
+    if ([panel[@"primary"] boolValue]) cover = YES;
+    else inner = YES;
+  }
+  return cover && inner ? panels : nil;
+}
+
+static NSDictionary *litPanel(NSArray *panels) {
+  NSDictionary *active = nil;
+  for (NSDictionary *panel in panels) {
+    NSString *state = panel[@"backlightState"];
+    if (![@[@"activeOn", @"activeDimmed"] containsObject:state ?: @""]) continue;
+    if (active) return nil;
+    active = panel;
+  }
+  return active;
+}
+
+static BOOL validPose(NSString *pose) {
+  return [@[@"closed", @"half-open", @"open"] containsObject:pose];
+}
+
+static int startFold(NSString *pose) {
+  if (!validPose(pose)) return 2;
+  if (duoDisplays()) return runSet(pose);
+  fprintf(stderr, "This simulator does not report both an outer and an inner integrated display\n");
+  return 3;
+}
+
+static int confirmFold(NSString *pose) {
+  if (!validPose(pose)) return 2;
+  if (!duoDisplays()) {
+    fprintf(stderr, "This simulator does not report both an outer and an inner integrated display\n");
+    return 3;
+  }
+  dlopen("/System/Library/Frameworks/CoreMotion.framework/CoreMotion", RTLD_NOW);
+  Class managerClass = NSClassFromString(@"CMAngleManager");
+  SEL start = @selector(startAngleUpdatesToQueue:handler:);
+  if (![managerClass instancesRespondToSelector:start] || !responds(managerClass, @selector(isAvailable)) ||
+      !((BOOL (*)(id, SEL))objc_msgSend)(managerClass, @selector(isAvailable))) {
+    fprintf(stderr, "CMAngleManager is not available in this simulator runtime\n");
+    return 3;
+  }
+
+  id manager = [managerClass new];
+  NSOperationQueue *queue = [NSOperationQueue new];
+  queue.maxConcurrentOperationCount = 1;
+  NSObject *lock = [NSObject new];
+  __block double angle = NAN;
+  __block double lastChangedAngle = NAN;
+  __block NSTimeInterval lastChange = NSProcessInfo.processInfo.systemUptime;
+  void (^observe)(id) = ^(id sample) {
+    if (!responds(sample, @selector(angleDegrees)) || !responds(sample, @selector(isAngleValid)) ||
+        !((BOOL (*)(id, SEL))objc_msgSend)(sample, @selector(isAngleValid))) return;
+    double next = ((float (*)(id, SEL))objc_msgSend)(sample, @selector(angleDegrees));
+    if (!isfinite(next)) return;
+    @synchronized(lock) {
+      if (!isfinite(lastChangedAngle) || fabs(lastChangedAngle - next) > 0.35) {
+        lastChangedAngle = next;
+        lastChange = NSProcessInfo.processInfo.systemUptime;
+      }
+      angle = next;
+    }
+  };
+  ((void (*)(id, SEL, NSOperationQueue *, id))objc_msgSend)(manager, start, queue, observe);
+
+  BOOL closed = [pose isEqualToString:@"closed"];
+  BOOL open = [pose isEqualToString:@"open"];
+  NSTimeInterval settleWindow = closed || open ? 0.24 : 0.5;
+  NSDictionary *result = nil;
+  NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 3;
+  double measured = NAN;
+  while (NSProcessInfo.processInfo.systemUptime < deadline) {
+    @autoreleasepool {
+      double quietFor;
+      @synchronized(lock) {
+        measured = angle;
+        quietFor = NSProcessInfo.processInfo.systemUptime - lastChange;
+      }
+      BOOL within = closed ? measured <= 1 : open ? measured >= 179 : measured >= 115 && measured <= 145;
+      if (within && quietFor >= settleWindow) {
+        NSDictionary *active = litPanel(duoDisplays());
+        if (active[@"displayId"] && [active[@"primary"] boolValue] == closed) {
+          result = @{@"pose": pose, @"angleDegrees": @(measured), @"activePanel": active};
+          break;
+        }
+      }
+      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.06]];
+    }
+  }
+  if (responds(manager, @selector(stopAngleUpdates))) {
+    ((void (*)(id, SEL))objc_msgSend)(manager, @selector(stopAngleUpdates));
+  }
+  [queue waitUntilAllOperationsAreFinished];
+  if (result) return printJSON(result) ? 0 : 1;
+  fprintf(stderr, "Hinge change dispatched, but angle and lit panel did not settle in %s; last angle %.1f\n",
+          pose.UTF8String, measured);
+  return 4;
+}
+
+static int confirmOrientation(NSString *orientation) {
+  NSString *expected = (@{@"portrait": @"rot0", @"landscape-left": @"rot270", @"landscape-right": @"rot90"})[orientation];
+  if (!expected) return 2;
+  NSString *innerPicker = (@{@"portrait": @"landscape-left", @"landscape-left": @"portrait-upside-down",
+                              @"landscape-right": @"portrait"})[orientation];
+  NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 8;
+  NSNumber *dispatched = nil;
+  while (NSProcessInfo.processInfo.systemUptime < deadline) {
+    @autoreleasepool {
+      NSDictionary *panel = litPanel(duoDisplays());
+      if ([panel[@"currentOrientation"] isEqual:expected]) {
+        return printJSON(@{@"orientation": orientation, @"activePanel": panel}) ? 0 : 1;
+      }
+      NSNumber *display = panel[@"displayId"];
+      if (display && ![display isEqual:dispatched]) {
+        int sent = runRotate([panel[@"primary"] boolValue] ? orientation : innerPicker);
+        if (sent) return sent;
+        dispatched = display;
+      }
+      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.08]];
+    }
+  }
+  fprintf(stderr, "The lit panel did not confirm %s. The foreground app may not support it.\n", orientation.UTF8String);
+  return 4;
 }
 
 int main(int argc, const char *argv[]) {
@@ -297,9 +429,15 @@ int main(int argc, const char *argv[]) {
     if ([mode isEqualToString:@"hinge"] && (argc == 2 || argc == 3)) {
       return readHinge(argc == 3 ? @(argv[2]) : nil);
     }
-    if ([mode isEqualToString:@"panels"] && argc == 2) return readPanels();
+    if ([mode isEqualToString:@"panels"] && argc == 2) {
+      NSDictionary *panels = panelsSnapshot();
+      return panels && printJSON(panels) ? 0 : 1;
+    }
+    if ([mode isEqualToString:@"fold-start"] && argc == 3) return startFold(@(argv[2]));
+    if ([mode isEqualToString:@"fold-confirm"] && argc == 3) return confirmFold(@(argv[2]));
+    if ([mode isEqualToString:@"orient"] && argc == 3) return confirmOrientation(@(argv[2]));
     fprintf(stderr,
-        "Usage: fold-helper set <pose|keyframes-json> | rotate <orientation> | home <1|2> | hinge [window-ms] | panels\n");
+        "Usage: fold-helper set <pose|keyframes-json> | fold-start <pose> | fold-confirm <pose> | rotate <orientation> | orient <orientation> | home <1|2> | hinge [window-ms] | panels\n");
     return 2;
   }
 }

@@ -6,9 +6,9 @@ enum AppearanceMode: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .system: return "跟随系统"
-        case .light: return "浅色"
-        case .dark: return "深色"
+        case .system: return L("跟随系统")
+        case .light: return L("浅色")
+        case .dark: return L("深色")
         }
     }
 
@@ -79,13 +79,22 @@ final class AppAppearance: NSObject, NSMenuDelegate {
             item.target = self
             menu.addItem(item)
         }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: L("语言"), action: nil, keyEquivalent: "")
+        for language in AppLanguage.allCases {
+            let item = menu.addItem(withTitle: language.title, action: #selector(selectLanguage(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = language
+            item.state = language == AppLanguage.current ? .on : .off
+            item.toolTip = L("语言（切换后重新打开）")
+        }
         menu.delegate = self
         menuNeedsUpdate(menu)
     }
 
     func addSubmenu(to menu: NSMenu) {
-        let parent = menu.addItem(withTitle: "DeviceLoomAI 外观", action: nil, keyEquivalent: "")
-        let submenu = NSMenu(title: "DeviceLoomAI 外观")
+        let parent = menu.addItem(withTitle: L("DeviceLoomAI 外观"), action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: L("DeviceLoomAI 外观"))
         addChoices(to: submenu)
         parent.submenu = submenu
     }
@@ -95,8 +104,8 @@ final class AppAppearance: NSObject, NSMenuDelegate {
         WorkbenchChrome.styleMenu(button)
         button.addItem(withTitle: "")
         button.item(at: 0)?.image = WorkbenchChrome.icon("circle.lefthalf.filled")
-        button.setAccessibilityLabel("DeviceLoomAI 外观")
-        button.toolTip = "DeviceLoomAI 外观"
+        button.setAccessibilityLabel(L("DeviceLoomAI 外观"))
+        button.toolTip = L("DeviceLoomAI 外观")
         if let menu = button.menu { addChoices(to: menu) }
         return button
     }
@@ -112,5 +121,11 @@ final class AppAppearance: NSObject, NSMenuDelegate {
     @objc private func selectMode(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let value = AppearanceMode(rawValue: raw) else { return }
         do { try set(value) } catch { NSApp.presentError(error) }
+    }
+
+    @objc private func selectLanguage(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? AppLanguage,
+              value != AppLanguage.current, let delegate = NSApp.delegate as? Delegate else { return }
+        delegate.changeLanguage(to: value)
     }
 }

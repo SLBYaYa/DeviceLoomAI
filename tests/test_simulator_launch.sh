@@ -31,6 +31,10 @@ esac
 MOCK
 chmod +x "$scratch/tool"
 for name in simslim avdslim emulator adb xcrun; do ln -s tool "$scratch/$name"; done
+mkdir -p "$scratch/sdk/"{platform-tools,emulator,system-images/android-36/google_apis/{arm64-v8a,x86_64}}
+ln -s "$scratch/adb" "$scratch/sdk/platform-tools/adb"
+ln -s "$scratch/emulator" "$scratch/sdk/emulator/emulator"
+touch "$scratch/sdk/system-images/android-36/google_apis/"{arm64-v8a,x86_64}/system.img
 
 cat > "$scratch/main.swift" <<'SWIFT'
 import Foundation
@@ -45,7 +49,7 @@ do {
     try AndroidDevice.bootAVD(names[0])
     fatalError("A running AVD was started a second time")
 } catch {
-    precondition(error.localizedDescription.contains("已经启动"))
+    precondition(error.localizedDescription == L("\(names[0]) 已经启动。可从设备卡片管理内存与服务。"))
 }
 let marker = ProcessInfo.processInfo.environment["DEVICELOOM_LAUNCH_AVD"]!
 try FileManager.default.removeItem(atPath: marker)
@@ -55,13 +59,19 @@ do {
     try AndroidDevice(serial: "physical-usb", name: "Phone").shutdown()
     fatalError("A physical Android phone was allowed to shut down")
 } catch {
-    precondition(error.localizedDescription.contains("仅适用于 Android 模拟器"))
+    precondition(error.localizedDescription == L("关机操作仅适用于 Android 模拟器。"))
 }
+try FileManager.default.removeItem(atPath: marker)
+let managed = try ManagedAndroid.start()
+precondition(managed.name == ManagedAndroid.avdName)
+let reused = try ManagedAndroid.start()
+precondition(reused.serial == managed.serial)
 SWIFT
 
-xcrun swiftc src/DeviceTools.swift src/AndroidDevice.swift "$scratch/main.swift" -o "$scratch/check"
+xcrun swiftc src/AppLanguage.swift src/DeviceTools.swift src/CaptureRuntime.swift src/AndroidDevice.swift src/ManagedAndroid.swift "$scratch/main.swift" -o "$scratch/check"
 PATH="$scratch:$PATH" SIM_USE_ADB="$scratch/adb" DEVICELOOM_LAUNCH_LOG="$scratch/log" \
-    DEVICELOOM_LAUNCH_AVD="$scratch/avd" "$scratch/check"
+    DEVICELOOM_LAUNCH_AVD="$scratch/avd" ANDROID_HOME="$scratch/sdk" \
+    DEVICELOOM_ANDROID_ROOT="$scratch/managed" "$scratch/check"
 cat > "$scratch/expected" <<'EXPECTED'
 simslim boot B691E63D-CAB5-445F-95AA-C7A62E823ED9
 simslim on B691E63D-CAB5-445F-95AA-C7A62E823ED9 --no-reboot
@@ -71,4 +81,5 @@ avdslim on emulator-5568 --skip=animations,bluetooth,bglimit,sync,location,setup
 emulator -avd QA_Stock -no-window
 adb -s emulator-5568 emu kill
 EXPECTED
+printf 'emulator -avd %s -no-window -accel on -gpu host -no-snapshot\n' "$(cat "$scratch/avd")" >> "$scratch/expected"
 diff -u "$scratch/expected" "$scratch/log"

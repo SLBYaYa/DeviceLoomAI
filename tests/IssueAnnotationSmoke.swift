@@ -103,7 +103,7 @@ import Cocoa
             guard let agent = views(tile).compactMap({ $0 as? NSButton }).first(where: { $0.accessibilityLabel() == "Agent" })
             else { throw DeviceTools.failure("Missing Agent button") }
             agent.performClick(nil)
-            guard let mark = views(tile).compactMap({ $0 as? NSButton }).first(where: { $0.title == "标注问题" }),
+            guard let mark = views(tile).compactMap({ $0 as? NSButton }).first(where: { $0.title == L("标注问题") }),
                   tile.bounds.contains(tile.convert(mark.bounds, from: mark)) else {
                 throw DeviceTools.failure("Agent actions extend outside the device card")
             }
@@ -114,7 +114,7 @@ import Cocoa
             mark.performClick(nil)
             tile.mouseDown(with: event)
             guard let field = try await waitFor({ editorViews().compactMap { $0 as? NSTextView }
-                .first { $0.accessibilityLabel() == "问题说明" && $0.window?.isVisible == true } }) else {
+                .first { $0.accessibilityLabel() == L("问题说明") && $0.window?.isVisible == true } }) else {
                 throw DeviceTools.failure("Annotation bubble did not open")
             }
             guard field.window === window,
@@ -123,7 +123,7 @@ import Cocoa
             }
             let buttons = field.window?.contentView.map(views)?.compactMap { $0 as? NSButton } ?? []
             if save {
-                guard let check = buttons.first(where: { $0.toolTip == "确认标注" }),
+                guard let check = buttons.first(where: { $0.toolTip == L("确认标注") }),
                       !check.isEnabled else { throw DeviceTools.failure("Empty annotation can be saved") }
                 field.string = String(repeating: "测", count: 121)
                 field.didChangeText()
@@ -135,7 +135,7 @@ import Cocoa
                 else { try capture(tile, as: "annotation-dark") }
                 check.performClick(nil)
             } else {
-                guard let button = buttons.first(where: { $0.title == "取消" }) else {
+                guard let button = buttons.first(where: { $0.title == L("取消") }) else {
                     throw DeviceTools.failure("Cancel button is missing")
                 }
                 button.performClick(nil)
@@ -157,7 +157,7 @@ import Cocoa
         }) else { throw DeviceTools.failure("Shared inbox did not load both devices") }
         table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         guard let preview = editorViews().compactMap({ $0 as? NSImageView }).first(where: {
-            $0.accessibilityLabel() == "带气泡的截图" && $0.image != nil
+            $0.accessibilityLabel() == L("带气泡的截图") && $0.image != nil
         }), let inbox = table.window, let content = inbox.contentView else {
             throw DeviceTools.failure("The inbox image could not be loaded")
         }
@@ -168,10 +168,10 @@ import Cocoa
             throw DeviceTools.failure("The loaded preview is clipped: frame \(rendered), window \(content.bounds)")
         }
         guard let thumbnail = views(content).compactMap({ $0 as? NSButton }).first(where: {
-            $0.accessibilityLabel() == "预览标注截图"
+            $0.accessibilityLabel() == L("预览标注截图")
         }) else { throw DeviceTools.failure("The screenshot thumbnail has no preview action") }
         thumbnail.performClick(nil)
-        guard app.windows.contains(where: { $0.isVisible && $0.title == "标注截图" }) else {
+        guard app.windows.contains(where: { $0.isVisible && $0.title == L("标注截图") }) else {
             throw DeviceTools.failure("The thumbnail did not open the full-size preview")
         }
         print("Simulator and USB cards saved confirmed bubbles to one inbox; cancellation recorded nothing")

@@ -65,7 +65,7 @@ enum DeviceKeyboard {
             case let .text(text), let .paste(text):
                 let state = try DeviceTools.run("sim-use", ["keyboard-state"] + target)
                 if String(decoding: state, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "soft" {
-                    throw DeviceTools.failure("请在 Simulator 的 I/O → Keyboard 中开启 Connect Hardware Keyboard 后重试。")
+                    throw DeviceTools.failure(L("请在 Simulator 的 I/O → Keyboard 中开启 Connect Hardware Keyboard 后重试。"))
                 }
                 _ = try DeviceTools.run("sim-use", ["paste", "--stdin"] + target, input: Data(text.utf8))
             case let .key(key, flags):
@@ -167,22 +167,22 @@ struct SimulatorClipboardBackup {
             let saved = NSPasteboardItem()
             for type in item.types {
                 guard let data = item.data(forType: type) else {
-                    throw DeviceTools.failure("无法暂存 Mac 剪贴板，请先复制这段文字后再粘贴到模拟器。")
+                    throw DeviceTools.failure(L("无法暂存 Mac 剪贴板，请先复制这段文字后再粘贴到模拟器。"))
                 }
                 total += data.count
                 guard total <= 8 * 1024 * 1024, saved.setData(data, forType: type) else {
-                    throw DeviceTools.failure("无法暂存 Mac 剪贴板，请先复制这段文字后再粘贴到模拟器。")
+                    throw DeviceTools.failure(L("无法暂存 Mac 剪贴板，请先复制这段文字后再粘贴到模拟器。"))
                 }
             }
             return saved
         }
         guard clipboard.changeCount == originalChange else {
-            throw DeviceTools.failure("Mac 剪贴板刚刚更新，请重试模拟器输入。")
+            throw DeviceTools.failure(L("Mac 剪贴板刚刚更新，请重试模拟器输入。"))
         }
         clipboard.clearContents()
         guard clipboard.setString(text, forType: .string) else {
             if !items.isEmpty { clipboard.writeObjects(items) }
-            throw DeviceTools.failure("无法写入模拟器粘贴所需的文字。")
+            throw DeviceTools.failure(L("无法写入模拟器粘贴所需的文字。"))
         }
         stagedChange = clipboard.changeCount
         Self.active = self

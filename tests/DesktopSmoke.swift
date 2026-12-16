@@ -35,12 +35,12 @@ import AVFoundation
               let device = record["dev"] else { throw DeviceTools.failure("A booted SimGrid Desktop Actions QA test simulator is required") }
         let workspace = Workspace(frame: NSRect(x: 0, y: 0, width: 1000, height: 600))
         func walk(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(walk) }
-        try check(walk(workspace).contains { ($0 as? NSButton)?.title == "运行台" }, "Missing run dashboard")
+        try check(walk(workspace).contains { ($0 as? NSButton)?.title == L("运行台") }, "Missing run dashboard")
         let bootMenu = NSMenu()
         bootMenu.addItem(withTitle: "启动设备", action: nil, keyEquivalent: "")
         try await wait(20) {
             workspace.menuNeedsUpdate(bootMenu)
-            return bootMenu.items.contains { $0.title == "创建模拟器…" && ($0.submenu?.items.count ?? 0) > 0 }
+            return bootMenu.items.contains { $0.title == L("创建 iOS 模拟器…") && ($0.submenu?.items.count ?? 0) > 0 }
         }
         print("Workspace exposes the dashboard and installed simulator runtimes")
         let tile = SimTile(device: device as AnyObject, name: name, udid: id, index: 1)

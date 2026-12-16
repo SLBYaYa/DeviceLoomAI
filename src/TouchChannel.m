@@ -102,6 +102,8 @@ static void sendKeyboardReport(xpc_connection_t channel, const uint8_t report[31
     NSTimeInterval _retryKeyboardAt;
 }
 
+@synthesize displayUUID = _displayUUID;
+
 - (instancetype)initWithDevice:(id)device {
     if ((self = [super init])) {
         _device = device;
@@ -110,11 +112,20 @@ static void sendKeyboardReport(xpc_connection_t channel, const uint8_t report[31
     return self;
 }
 
+- (void)setDisplayUUID:(NSString *)displayUUID {
+    if (_displayUUID == displayUUID || [_displayUUID isEqualToString:displayUUID]) return;
+    if (_contact) [self endAt:_lastPoint];
+    _displayUUID = [displayUUID copy];
+    _targets = nil;
+    _nextTargetQuery = 0;
+}
+
 - (void)prepare {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (_displayUUID && !_targets[_displayUUID] && now >= _nextTargetQuery) {
-        _nextTargetQuery = now + 4;
-        dispatch_async(_queue, ^{ [self queryTargets]; });
+        _nextTargetQuery = now + 0.8;
+        NSString *display = _displayUUID;
+        dispatch_async(_queue, ^{ [self queryTargetsForDisplay:display]; });
     }
     if (_ready || NSProcessInfo.processInfo.systemUptime < _nextAttempt) return;
     _nextAttempt = NSProcessInfo.processInfo.systemUptime + 8;
@@ -140,7 +151,7 @@ static void sendKeyboardReport(xpc_connection_t channel, const uint8_t report[31
     return channel;
 }
 
-- (void)queryTargets {
+- (void)queryTargetsForDisplay:(NSString *)display {
     xpc_connection_t channel = [self channelForService:universalHID];
     if (!channel) return;
     xpc_connection_set_event_handler(channel, ^(xpc_object_t event) {});
@@ -166,7 +177,9 @@ static void sendKeyboardReport(xpc_connection_t channel, const uint8_t report[31
             if (uuid && (serviceID & ~0xffULL) == 0x100 && (serviceID & 0xff))
                 targets[@(uuid).uppercaseString] = @(serviceID & 0xff);
         }
-        dispatch_async(dispatch_get_main_queue(), ^{ self->_targets = [targets copy]; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([self->_displayUUID isEqualToString:display]) self->_targets = [targets copy];
+        });
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), _queue, ^{ xpc_connection_cancel(channel); });
 }

@@ -6,7 +6,17 @@ DeviceLoomAI is a macOS workbench for mobile development, debugging, and testing
 
 When the same screen behaves differently on iOS and Android, compare requests, responses, and timing in one window. Mark a UI issue directly on the device preview and share its location, description, screenshot, and related requests with a developer or an AI agent. Verify fixes with native Swift hot refresh or rerun the same regression test across devices.
 
-![DeviceLoomAI in light mode with iOS and Android simulators, a USB iPhone, issue annotations, and HTTPS request details grouped by domain](docs/screenshots/workspace-light.png)
+![DeviceLoomAI with an iPhone simulator, an unfolded iPhone Duo, built-in Android 16, a screen annotation, and network capture](docs/screenshots/workspace-dark.png)
+
+## What's new in v0.3.0
+
+- **Built-in Android 16.** Start Android from the workbench or through MCP. DeviceLoomAI prepares the runtime on first use and opens the hardware-accelerated emulator in the device grid. Cold boot uses the existing data disk and avoids corrupt Quick Boot snapshots.
+- **iPhone Duo folding and rotation.** Fold, half-open, and unfold the simulator from its card. The preview follows the active inner or outer screen and can turn when the foreground app holds its orientation.
+- **Read-only database inspector.** Select a device and app, browse SQLite tables, and filter or page through rows. Open supported SQLCipher databases with the app's development key and the SQLCipher CLI.
+- **Automatic simulator HTTPS capture.** The workbench prepares iOS debug certificates, tries new HTTPS connections automatically, and remembers domains that decrypt successfully. Android capture shows certificate or proxy issues per device. The resizable sidebar includes failure reasons and a clear-records control.
+- **Updated workbench and GitHub release notices.** Translucent controls, more consistent device cards, and thinner scrollbars. The interface defaults to English and supports Simplified Chinese. An update button appears when a newer GitHub release is available.
+
+[Download v0.3.0 for macOS on Apple silicon](https://github.com/SLBYaYa/DeviceLoomAI/releases/tag/v0.3.0)
 
 ## Features
 
@@ -14,6 +24,7 @@ When the same screen behaves differently on iOS and Android, compare requests, r
 
 - Use touch gestures and the Mac keyboard to operate iOS and Android simulators side by side. Install apps, take screenshots, record the screen, rotate devices, and return to the home screen. Reorder cards, resize the grid, focus on one device, open a floating window, or pause a preview. The translucent interface supports light, dark, and system appearance.
 - Preview and control Android phones over USB after authorizing USB debugging. Preview paired iPhones and iPads over USB and take screenshots through Xcode. Switch between the inner and outer displays and folding postures on the iPhone Duo simulator. Appium can connect physical devices and mobile browsers for testing. [Device setup](docs/DEVICES.md)
+- Launch the built-in Android 16 simulator from the workbench or through MCP. DeviceLoomAI prepares the official runtime on first use, then opens the hardware-accelerated simulator directly in the device grid. [Device setup](docs/DEVICES.md)
 - Launch iOS simulators with SimSlim or use avdslim for low-memory Android launches and background resource reduction. Inspect memory usage and restore defaults on both platforms. Measured memory usage on one iOS 18.6 simulator fell from 2.48 GiB to 1.27 GiB, a reduction of about 49%. [Benchmark conditions](STATUS.md)
 
 ### Network capture and API comparison
@@ -48,6 +59,8 @@ When the same screen behaves differently on iOS and Android, compare requests, r
 - Improve device host discovery, parallel tests across hosts, remote streaming, team hosting, and cloud build distribution.
 
 ## Quick start
+
+DeviceLoomAI opens in English by default. Pick English or 简体中文 under Appearance → Language. The workbench reopens in your chosen language.
 
 Install the full version of Xcode, at least one iOS Simulator runtime, Homebrew, and Python 3.10 or later. Clone this repository and run the following from its root.
 

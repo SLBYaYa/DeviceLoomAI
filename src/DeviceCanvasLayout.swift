@@ -5,6 +5,21 @@ struct DeviceCanvasLayout {
     static let minimumWidth: CGFloat = 158
     static let maximumWidth: CGFloat = 546
     static let gap: CGFloat = 12
+    static let sideInset: CGFloat = 12
+    static let previewTopInset: CGFloat = 39
+    static let dockBottomInset: CGFloat = 9
+
+    struct Preview {
+        let aspect: CGFloat
+        let style: BezelView.DeviceStyle
+
+        func height(for cardWidth: CGFloat) -> CGFloat {
+            let ratio = style.caseRatio(for: max(0.33, aspect))
+            let shellHeight = max(1, cardWidth - 2 * DeviceCanvasLayout.sideInset) * ratio.height / ratio.width
+            return ceil(max(112, shellHeight + DeviceCanvasLayout.previewTopInset +
+                            DeviceShortcuts.reservedHeight + DeviceCanvasLayout.dockBottomInset))
+        }
+    }
 
     let cardWidth: CGFloat
     let columns: Int
@@ -12,18 +27,16 @@ struct DeviceCanvasLayout {
     let height: CGFloat
     let usesHeightLimit: Bool
 
-    static func arrange(in viewport: CGSize, aspects: [CGFloat], zoom: CGFloat?) -> Self {
+    static func arrange(in viewport: CGSize, previews: [Preview], zoom: CGFloat?) -> Self {
         let available = max(1, viewport.width - 2 * gap)
         let minimum = min(available, minimumWidth)
         let maximum = min(available, maximumWidth)
-        let capacity = min(aspects.count, max(1, Int((available + gap) / (minimum + gap))))
+        let capacity = min(previews.count, max(1, Int((available + gap) / (minimum + gap))))
         guard capacity > 0 else { return Self(cardWidth: minimum, columns: 1, frames: [], height: 0, usesHeightLimit: false) }
 
         func rowHeights(_ width: CGFloat, columns: Int) -> [CGFloat] {
-            stride(from: 0, to: aspects.count, by: columns).map { index in
-                aspects[index..<min(index + columns, aspects.count)].map { aspect in
-                    return ceil(max(112, (width - 28) / max(0.33, aspect) + 49 + DeviceShortcuts.reservedHeight))
-                }.max() ?? 0
+            stride(from: 0, to: previews.count, by: columns).map { index in
+                previews[index..<min(index + columns, previews.count)].map { $0.height(for: width) }.max() ?? 0
             }
         }
 
@@ -32,7 +45,7 @@ struct DeviceCanvasLayout {
         }
 
         func contentHeight(_ width: CGFloat, _ columns: Int) -> CGFloat {
-            rowHeights(width, columns: columns).reduce(0, +) + CGFloat((aspects.count + columns - 1) / columns + 1) * gap
+            rowHeights(width, columns: columns).reduce(0, +) + CGFloat((previews.count + columns - 1) / columns + 1) * gap
         }
 
         let width: CGFloat
@@ -40,7 +53,7 @@ struct DeviceCanvasLayout {
         let usesHeightLimit: Bool
         if let zoom {
             width = max(minimum, min(maximum, round(standardWidth * zoom)))
-            columns = min(aspects.count, max(1, Int((available + gap) / (width + gap))))
+            columns = min(previews.count, max(1, Int((available + gap) / (width + gap))))
             usesHeightLimit = false
         } else {
             var best: (width: CGFloat, columns: Int)?
@@ -65,7 +78,7 @@ struct DeviceCanvasLayout {
         let rowLimit = max(112, floor((viewport.height - CGFloat(heights.count + 1) * gap) / CGFloat(heights.count)))
         for (row, preferredHeight) in heights.enumerated() {
             let height = usesHeightLimit ? min(preferredHeight, rowLimit) : preferredHeight
-            let remaining = aspects.count - row * columns
+            let remaining = previews.count - row * columns
             let count = min(remaining, columns)
             let gridWidth = CGFloat(count) * width + CGFloat(count - 1) * gap
             let leading = floor((viewport.width - gridWidth) / 2)

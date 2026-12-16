@@ -6,9 +6,13 @@ import Foundation
         String(decoding: try DeviceTools.run("adb", ["-s", serial] + args), as: UTF8.self)
     }
     static func settingsTree(_ serial: String) throws -> XMLDocument {
-        _ = try runADB(serial, ["shell", "uiautomator", "dump", "--compressed", "/data/local/tmp/simgrid-card.xml"])
-        let data = try DeviceTools.run("adb", ["-s", serial, "exec-out", "cat", "/data/local/tmp/simgrid-card.xml"])
-        return try XMLDocument(data: data)
+        let path = "/data/local/tmp/simgrid-card-" + UUID().uuidString + ".xml"
+        for _ in 0..<3 {
+            _ = try runADB(serial, ["shell", "uiautomator", "dump", "--compressed", path])
+            if let data = try? DeviceTools.run("adb", ["-s", serial, "exec-out", "cat", path]),
+               !data.isEmpty, let tree = try? XMLDocument(data: data) { return tree }
+        }
+        throw DeviceTools.failure("Android settings accessibility tree did not become ready")
     }
     static func buttonCenter(_ tree: XMLDocument) throws -> CGPoint {
         guard let element = try tree.nodes(forXPath: "//node[starts-with(@text,'Network')]").first as? XMLElement,
@@ -28,11 +32,13 @@ import Foundation
             throw DeviceTools.failure("Select the named, isolated Android card QA emulator")
         }
         _ = NSApplication.shared
+        let corner = try android.displayCornerFraction(shortSide: 1080)
         let tile = SimTile(device: nil, name: "Pixel 7", udid: serial, index: 1, android: android)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 620), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = tile
-        for (rotation, width, height) in [(0,1080,2400), (1,2400,1080)] {
+        for (rotation, width, height) in [(0,1080,2400), (1,2400,1080), (3,2400,1080)] {
             _ = try runADB(serial, ["shell", "wm", "user-rotation", "lock", String(rotation)])
+            tile.refreshAndroidOrientation(expect: rotation)
             _ = try runADB(serial, ["shell", "am", "force-stop", "com.android.settings"])
             _ = try runADB(serial, ["shell", "am", "start", "-a", "android.settings.SETTINGS"])
             try await Task.sleep(for: .seconds(1))
@@ -41,15 +47,18 @@ import Foundation
             repeat {
                 tile.tick()
                 try await Task.sleep(for: .milliseconds(100))
-            } while (tile.surfW != CGFloat(width) || tile.surfH != CGFloat(height)) && Date() < deadline
+                tile.layoutSubtreeIfNeeded()
+            } while (tile.surfW != CGFloat(width) || tile.surfH != CGFloat(height) ||
+                        tile.bezel.quarterTurns != rotation) && Date() < deadline
             tile.layoutSubtreeIfNeeded()
             let rect = tile.displayView.bounds
             guard Int(tile.surfW) == width && Int(tile.surfH) == height,
                   abs(rect.width / rect.height - Double(width) / Double(height)) < 0.001,
-                  tile.bezel.deviceStyle == .android, let radius = tile.displayView.layer?.cornerRadius,
-                  radius > min(rect.width, rect.height) * 0.07, radius < min(rect.width, rect.height) * 0.12,
-                  let image = tile.displayView.layer?.contents else { throw DeviceTools.failure("Incorrect live Android geometry") }
-            let source = image as! CGImage
+                  tile.bezel.deviceStyle == .android,
+                  tile.bezel.quarterTurns == rotation,
+                  abs(tile.bezel.glassCorner / min(rect.width, rect.height) - corner) < 0.001,
+                  tile.displayView.layer?.contents != nil else { throw DeviceTools.failure("Incorrect live Android geometry") }
+            let source = try android.capture()
             let png = NSBitmapImageRep(cgImage: source).representation(using: .png, properties: [:])!
             try png.write(to: output.appendingPathComponent("android-\(rotation)-frame.png"))
             guard let bitmap = tile.bezel.bitmapImageRepForCachingDisplay(in: tile.bezel.bounds) else { throw DeviceTools.failure("Missing bitmap") }

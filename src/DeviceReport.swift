@@ -35,7 +35,7 @@ final class DeviceReport: NSObject, NSWindowDelegate {
         Self.openReports.append(self)
     }
 
-    func stream(_ process: Process, status: String = "实时日志", interruptOnClose: Bool = false,
+    func stream(_ process: Process, status: String = L("实时日志"), interruptOnClose: Bool = false,
                 completed: @escaping () -> Void = {}) throws {
         self.interruptOnClose = interruptOnClose
         let pipe = Pipe()
@@ -53,7 +53,7 @@ final class DeviceReport: NSObject, NSWindowDelegate {
         }
         process.terminationHandler = { [weak self] finished in
             DispatchQueue.main.async {
-                self?.panel.subtitle = "已停止 · " + String(finished.terminationStatus)
+                self?.panel.subtitle = L("已停止 · ") + String(finished.terminationStatus)
                 self?.task = nil
                 finished.terminationHandler = nil
                 completed()

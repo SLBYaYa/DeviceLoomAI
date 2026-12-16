@@ -20,7 +20,7 @@ final class DeviceMenu: NSObject {
     func invokeShortcut(_ key: String) {
         guard let tile else { return }
         let operation = key == "rotate" ? (tile.isDeviceLandscape ? "portrait" : "landscapeLeft") : key
-        let entry = NSMenuItem(title: key == "rotate" ? "旋转屏幕" : "", action: nil, keyEquivalent: "")
+        let entry = NSMenuItem(title: key == "rotate" ? L("旋转屏幕") : "", action: nil, keyEquivalent: "")
         entry.representedObject = operation
         performAction(entry)
     }
@@ -39,64 +39,64 @@ final class DeviceMenu: NSObject {
     }
 
     func populate(_ menu: NSMenu) {
-        item("查看数据库…", "database", in: menu)
+        item(L("查看数据库…"), "database", in: menu)
         if tile?.wiredIPhone != nil {
-            item("保存截图…", "screenshot", in: menu)
-            item("复制设备 ID", "copy", in: menu)
+            item(L("保存截图…"), "screenshot", in: menu)
+            item(L("复制设备 ID"), "copy", in: menu)
             return
         }
-        item("回到主屏幕", "home", in: menu)
-        if !android { item("最近使用的 App", "recents", in: menu) }
-        item("粘贴文字…", "paste", in: menu)
-        item("保存截图…", "screenshot", in: menu)
-        item("开始或停止录屏…", "record", in: menu)
-        let workflows = menu.addItem(withTitle: "回归测试", action: nil, keyEquivalent: "")
+        item(L("回到主屏幕"), "home", in: menu)
+        if !android { item(L("最近使用的 App"), "recents", in: menu) }
+        item(L("粘贴文字…"), "paste", in: menu)
+        item(L("保存截图…"), "screenshot", in: menu)
+        item(L("开始或停止录屏…"), "record", in: menu)
+        let workflows = menu.addItem(withTitle: L("回归测试"), action: nil, keyEquivalent: "")
         let recorder = NSMenu()
         workflows.submenu = recorder
-        let capture = recorder.addItem(withTitle: "开始录制操作", action: #selector(performAction(_:)), keyEquivalent: "")
+        let capture = recorder.addItem(withTitle: L("开始录制操作"), action: #selector(performAction(_:)), keyEquivalent: "")
         capture.target = self
         capture.representedObject = "captureWorkflow"
         captureItems.append(capture)
-        item("添加文字断言…", "captureAssertion", in: recorder)
-        group("查看与调试", [("实时设备日志", "logs"), ("读取 UI 树", "tree"), ("运行中的应用", "runningApps")] +
-            (android ? [("崩溃日志", "crashes")] : [("构建并启动 Xcode 工程…", "xcodeBuild"),
-                ("使用项目 Make 构建并启动…", "makeBuild"), ("SwiftUI 热更新…", "swiftUIReload"),
-             ("记录源码断点调用栈…", "breakpoint"), ("导出诊断包…", "diagnose")]), in: menu)
-        group("应用", [("打开网址或深层链接…", "url"), ("安装应用…", "install"), ("启动应用…", "launch"),
-                       ("停止应用…", "terminate"), ("卸载应用…", "uninstall")], in: menu)
-        group("设备环境", [("深色模式", "dark"), ("浅色模式", "light"), ("锁屏按钮", "lock")] +
-              (android ? [("返回", "back"), ("最近任务", "recents")] :
-                [("设置 GPS 位置…", "location"), ("清除 GPS 位置", "clearGPS"), ("导入照片或视频…", "media"),
-                 ("推送通知…", "push"), ("增大系统字号", "larger"), ("减小系统字号", "smaller")]), in: menu)
-        if tile?.foldable == true || (android && id.hasPrefix("emulator-")) {
-            group("折叠姿态", [("合上", "closed"), ("半开", "half-open"), ("展开", "open")], in: menu)
+        item(L("添加文字断言…"), "captureAssertion", in: recorder)
+        group(L("查看与调试"), [(L("实时设备日志"), "logs"), (L("读取 UI 树"), "tree"), (L("运行中的应用"), "runningApps")] +
+            (android ? [(L("崩溃日志"), "crashes")] : [(L("构建并启动 Xcode 工程…"), "xcodeBuild"),
+                (L("使用项目 Make 构建并启动…"), "makeBuild"), (L("SwiftUI 热更新…"), "swiftUIReload"),
+             (L("记录源码断点调用栈…"), "breakpoint"), (L("导出诊断包…"), "diagnose")]), in: menu)
+        group(L("应用"), [(L("打开网址或深层链接…"), "url"), (L("安装应用…"), "install"), (L("启动应用…"), "launch"),
+                       (L("停止应用…"), "terminate"), (L("卸载应用…"), "uninstall")], in: menu)
+        group(L("设备环境"), [(L("深色模式"), "dark"), (L("浅色模式"), "light"), (L("锁屏按钮"), "lock")] +
+              (android ? [(L("返回"), "back"), (L("最近任务"), "recents")] :
+                [(L("设置 GPS 位置…"), "location"), (L("清除 GPS 位置"), "clearGPS"), (L("导入照片或视频…"), "media"),
+                 (L("推送通知…"), "push"), (L("增大系统字号"), "larger"), (L("减小系统字号"), "smaller")]), in: menu)
+        if tile?.supportsFolding == true {
+            group(L("折叠姿态"), [(L("合上"), "closed"), (L("半开"), "half-open"), (L("展开"), "open")], in: menu)
         }
         if android {
             let emulator = id.hasPrefix("emulator-")
-            group("Android 调试", [("初始化 UI 桥接…", "androidInit"), ("固定为竖屏", "portrait"),
-                ("固定为横屏", "landscapeLeft"), ("恢复自动旋转", "freeRotation")] +
-                (emulator ? [("模拟指纹…", "fingerprint"), ("设置 GPS 位置…", "location")] : []), in: menu)
+            group(L("Android 调试"), [(L("初始化 UI 桥接…"), "androidInit"), (L("固定为竖屏"), "portrait"),
+                (L("向左横屏"), "landscapeLeft"), (L("向右横屏"), "landscapeRight"), (L("恢复自动旋转"), "freeRotation")] +
+                (emulator ? [(L("模拟指纹…"), "fingerprint"), (L("设置 GPS 位置…"), "location")] : []), in: menu)
             if tile?.android?.supportsResourceTuning == true {
-                group("内存与服务", [("查看 Android 内存", "androidMemory"),
-                    ("精简后台服务…", "androidSlim"), ("恢复精简设置…", "androidRestore")], in: menu)
-                item("关机…", "shutdown", in: menu)
+                group(L("内存与服务"), [(L("查看 Android 内存"), "androidMemory"),
+                    (L("精简后台服务…"), "androidSlim"), (L("恢复精简设置…"), "androidRestore")], in: menu)
+                item(L("关机…"), "shutdown", in: menu)
             }
         } else {
-            group("传感器与方向", [("生物识别通过", "biometricSuccess"), ("生物识别失败", "biometricFail"),
-                ("设备竖屏", "portrait"), ("设备向左横屏", "landscapeLeft"), ("设备向右横屏", "landscapeRight"), ("切换预览旋转 90°", "rotatePreview")], in: menu)
-            group("触摸手势", [("双指放大", "pinch-out"), ("双指缩小", "pinch-in"), ("双指顺时针旋转", "rotate-cw"),
-                             ("双指逆时针旋转", "rotate-ccw"), ("从屏幕左侧滑入", "swipe-from-left-edge")], in: menu)
-            group("内存与服务", [("查看内存和服务", "memory"), ("查看 CPU 和进程", "processes"),
-                ("查看服务类别", "categories"), ("精简后台服务…", "slim"), ("恢复全部服务…", "restore"),
-                ("应用精简配置…", "profile"), ("验证配置…", "verify"), ("保存精简配置…", "saveProfile"),
-                ("启用服务类别…", "enable"), ("停用服务类别…", "disable"), ("检查依赖的系统功能…", "doctor")], in: menu)
-            group("磁盘与模拟器", [("查看磁盘占用", "size"), ("分析可清理空间", "disk-plan"),
-                ("永久清理指定类别…", "disk-clean"), ("克隆模拟器…", "clone"), ("重命名…", "rename"),
-                ("重新启动…", "reboot"), ("关机…", "shutdown"), ("抹掉设备内容…", "erase"), ("删除模拟器…", "delete")], in: menu)
+            group(L("传感器与方向"), [(L("生物识别通过"), "biometricSuccess"), (L("生物识别失败"), "biometricFail"),
+                (L("设备竖屏"), "portrait"), (L("设备向左横屏"), "landscapeLeft"), (L("设备向右横屏"), "landscapeRight"), (L("切换预览旋转 90°"), "rotatePreview")], in: menu)
+            group(L("触摸手势"), [(L("双指放大"), "pinch-out"), (L("双指缩小"), "pinch-in"), (L("双指顺时针旋转"), "rotate-cw"),
+                             (L("双指逆时针旋转"), "rotate-ccw"), (L("从屏幕左侧滑入"), "swipe-from-left-edge")], in: menu)
+            group(L("内存与服务"), [(L("查看内存和服务"), "memory"), (L("查看 CPU 和进程"), "processes"),
+                (L("查看服务类别"), "categories"), (L("精简后台服务…"), "slim"), (L("恢复全部服务…"), "restore"),
+                (L("应用精简配置…"), "profile"), (L("验证配置…"), "verify"), (L("保存精简配置…"), "saveProfile"),
+                (L("启用服务类别…"), "enable"), (L("停用服务类别…"), "disable"), (L("检查依赖的系统功能…"), "doctor")], in: menu)
+            group(L("磁盘与模拟器"), [(L("查看磁盘占用"), "size"), (L("分析可清理空间"), "disk-plan"),
+                (L("永久清理指定类别…"), "disk-clean"), (L("克隆模拟器…"), "clone"), (L("重命名…"), "rename"),
+                (L("重新启动…"), "reboot"), (L("关机…"), "shutdown"), (L("抹掉设备内容…"), "erase"), (L("删除模拟器…"), "delete")], in: menu)
         }
         menu.addItem(.separator())
         AppAppearance.shared.addSubmenu(to: menu)
-        item("复制设备 ID", "copy", in: menu)
+        item(L("复制设备 ID"), "copy", in: menu)
     }
 
     private func ask(_ label: String, hint: String = "", value: String = "") -> String? {
@@ -106,8 +106,8 @@ final class DeviceMenu: NSObject {
         let field = NSTextField(string: value)
         field.frame.size = NSSize(width: 360, height: 24)
         alert.accessoryView = field
-        alert.addButton(withTitle: "确定")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: L("确定"))
+        alert.addButton(withTitle: L("取消"))
         alert.window.initialFirstResponder = field
         guard alert.runModal() == .alertFirstButtonReturn, !field.stringValue.isEmpty else { return nil }
         return field.stringValue
@@ -117,7 +117,7 @@ final class DeviceMenu: NSObject {
         let alert = NSAlert()
         alert.messageText = action + " · " + name
         alert.informativeText = detail
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: L("取消"))
         alert.addButton(withTitle: action)
         return alert.runModal() == .alertSecondButtonReturn
     }
@@ -140,15 +140,15 @@ final class DeviceMenu: NSObject {
     }
 
     private func choose(_ label: String, values: [(String, String)]) -> String? {
-        guard !values.isEmpty else { tile?.presentError(DeviceTools.failure("没有符合条件的项目")); return nil }
+        guard !values.isEmpty else { tile?.presentError(DeviceTools.failure(L("没有符合条件的项目"))); return nil }
         let alert = NSAlert()
         alert.messageText = label
         alert.informativeText = name
         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 390, height: 26))
         picker.addItems(withTitles: values.map(\.0))
         alert.accessoryView = picker
-        alert.addButton(withTitle: "确定")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: L("确定"))
+        alert.addButton(withTitle: L("取消"))
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         return values[picker.indexOfSelectedItem].1
     }
@@ -174,7 +174,7 @@ final class DeviceMenu: NSObject {
         job(write: write, { try DeviceTools.run(tool, args, input: input) }) { data in
             if let report {
                 let body = String(decoding: data, as: UTF8.self)
-                _ = DeviceReport(title: self.name + " · " + report, body: body.isEmpty ? "已完成" : body)
+                _ = DeviceReport(title: self.name + " · " + report, body: body.isEmpty ? L("已完成") : body)
             }
             if refresh { self.tile?.onRefresh?() }
             after?()
@@ -190,18 +190,59 @@ final class DeviceMenu: NSObject {
         ["-s", id, "shell"] + args.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
     }
 
-    private func changePosture(_ arguments: [String], sender: NSMenuItem) {
-        let root = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
-        let script = root.appendingPathComponent("agent/fold_device.py")
+    private func changePosture(_ arguments: [String], sender: NSMenuItem, requestedTurns: Int? = nil) {
+        guard let tile, tile.beginGeometryAction() else { return }
+        let runtime = CaptureRuntime()
         let target = android ? "android:" + id : id
+        let helper = Bundle.main.url(forResource: "simgrid-fold", withExtension: nil)
+        let environment = helper.map { ["DEVICELOOM_FOLD_HELPER": $0.path] } ?? [:]
         // The shared CLI acquires the same device lease as MCP.
-        job({ try DeviceTools.run("python3", [script.path, "--device", target] + arguments) }) { data in
-            struct Verified: Decodable { let angleDegrees: Double?; let activePanel: SimTile.Panel? }
-            do {
-                let verified = try JSONDecoder().decode(Verified.self, from: data)
-                if let panel = verified.activePanel { self.tile?.showPanel(panel) }
-                if let angle = verified.angleDegrees { sender.toolTip = String(format: "设备回读 %.1f°", angle) }
-            } catch { self.tile?.presentError(error) }
+        struct Verified: Decodable { let pose: String?; let angleDegrees: Double?; let activePanel: SimTile.Panel? }
+        job(onFailure: { [weak tile] in tile?.endGeometryAction() }, {
+            let script = try runtime.script("fold_device.py")
+            let data = try DeviceTools.run("python3", ["-B", script.path, "--device", target] + arguments, environment: environment)
+            return try JSONDecoder().decode(Verified.self, from: data)
+        }) { [weak tile] verified in
+            if let panel = verified.activePanel {
+                tile?.showPanel(panel, clearPreviewRotation: true, requestedTurns: requestedTurns)
+            }
+            if let pose = verified.pose { tile?.updateFoldPose(pose, angle: verified.angleDegrees) }
+            if self.android { tile?.refreshAndroidOrientation() }
+            if let angle = verified.angleDegrees { sender.toolTip = String(format: L("设备回读 %.1f°"), angle) }
+            tile?.endGeometryAction()
+        }
+    }
+
+    private func rotate(_ orientation: String, sender: NSMenuItem) {
+        let iOSTurns = ["portrait": 0, "landscapeLeft": 3, "landscapeRight": 1][orientation] ?? 0
+        if tile?.foldable == true {
+            let direction = ["portrait": "portrait", "landscapeLeft": "landscape-left", "landscapeRight": "landscape-right"]
+            if let direction = direction[orientation] {
+                changePosture(["--orientation", direction], sender: sender, requestedTurns: iOSTurns)
+            }
+            return
+        }
+        guard let tile, tile.beginGeometryAction() else { return }
+        let failure: () -> Void = { [weak tile] in tile?.endGeometryAction() }
+        if android {
+            let turns = ["portrait": 0, "landscapeLeft": 1, "landscapeRight": 3][orientation]
+            let arguments = turns.map { ["lock", String($0)] } ?? ["free"]
+            job(write: true, onFailure: failure, {
+                try DeviceTools.run("adb", self.shell(["wm", "user-rotation"] + arguments))
+            }) { [weak tile] _ in
+                tile?.refreshAndroidOrientation(expect: turns)
+                tile?.endGeometryAction()
+            }
+        } else {
+            job(write: true, onFailure: failure, {
+                _ = try DeviceTools.run("xcrun", ["devicectl", "device", "orientation", "set", "--device", self.id,
+                                                 orientation, "--timeout", "5"])
+                return try? SimTile.readSimulatorPanel(self.id, foldable: false)
+            }) { [weak tile] panel in
+                if let panel { tile?.showPanel(panel, clearPreviewRotation: true, requestedTurns: iOSTurns) }
+                else { tile?.refreshSimulatorOrientation(fallback: iOSTurns) }
+                tile?.endGeometryAction()
+            }
         }
     }
 
@@ -212,30 +253,22 @@ final class DeviceMenu: NSObject {
         case "closed", "half-open", "open":
             changePosture([key], sender: sender)
         case "androidInit":
-            if confirm("初始化 UI 桥接", detail: "sim-use 将向所选 Android 设备安装用于 UI 检查的桥接组件。") {
+            if confirm(L("初始化 UI 桥接"), detail: L("sim-use 将向所选 Android 设备安装用于 UI 检查的桥接组件。")) {
                 run("sim-use", ["android", "init", "--device", id], report: sender.title, write: true)
             }
         case "fingerprint":
-            guard let raw = ask("模拟已登记指纹", value: "1"), let finger = Int(raw), finger > 0 else { return }
+            guard let raw = ask(L("模拟已登记指纹"), value: "1"), let finger = Int(raw), finger > 0 else { return }
             run("adb", ["-s", id, "emu", "finger", "touch", String(finger)], report: sender.title, write: true)
         case "biometricSuccess", "biometricFail":
             run("xcrun", ["devicectl", "device", "simulate", "biometrics", "--device", id,
                 key == "biometricSuccess" ? "--success" : "--failure"], report: sender.title, write: true)
         case "portrait", "landscapeLeft", "landscapeRight", "freeRotation":
-            if android {
-                let orientation = key == "freeRotation" ? ["free"] : ["lock", key == "portrait" ? "0" : "1"]
-                run("adb", shell(["wm", "user-rotation"] + orientation), write: true) { [weak tile] in
-                    tile?.refreshAndroidOrientation()
-                }
-            } else if tile?.foldable == true {
-                let direction = key == "landscapeLeft" ? "landscape-left" : (key == "landscapeRight" ? "landscape-right" : "portrait")
-                changePosture(["--orientation", direction], sender: sender)
-            } else {
-                job(write: true, { try DeviceTools.run("xcrun", ["devicectl", "device", "orientation", "set", "--device", self.id, key]) }) { _ in
-                    self.tile?.showDeviceOrientation(turns: key == "portrait" ? 0 : (key == "landscapeLeft" ? 1 : 3))
-                }
-            }
+            rotate(key, sender: sender)
         case "rotatePreview": tile?.togglePreviewRotation()
+        case "volumeUp", "volumeDown":
+            if android {
+                run("adb", shell(["input", "keyevent", key == "volumeUp" ? "KEYCODE_VOLUME_UP" : "KEYCODE_VOLUME_DOWN"]), write: true)
+            }
         case "home", "lock", "back", "recents":
             if !android, key == "home" || key == "recents",
                tile?.pressSimulatorHome(count: key == "recents" ? 2 : 1) == true { return }
@@ -257,7 +290,7 @@ final class DeviceMenu: NSObject {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(tile?.wiredIPhone == nil ? id : "iphone:" + id, forType: .string)
         case "paste":
-            if let text = ask("粘贴文字") {
+            if let text = ask(L("粘贴文字")) {
                 let observedRevision = tile?.workflowCapture.revision
                 run("sim-use", ["paste", "--stdin", "--device", id], write: true, input: Data(text.utf8)) { [weak tile] in
                     guard let tile, tile.workflowCapture.active, tile.workflowCapture.revision == observedRevision else { return }
@@ -273,31 +306,31 @@ final class DeviceMenu: NSObject {
             } else if !tile.workflowCapture.hasSteps {
                 tile.workflowCapture.stopEmpty()
             } else {
-                guard let url = save("保存回归测试", type: UTType(filenameExtension: "mob", conformingTo: .plainText) ?? .plainText, suffix: ".mob") else { return }
+                guard let url = save(L("保存回归测试"), type: UTType(filenameExtension: "mob", conformingTo: .plainText) ?? .plainText, suffix: ".mob") else { return }
                 do { try tile.workflowCapture.save(to: url) }
                 catch { tile.presentError(error) }
             }
-            for item in captureItems { item.title = tile.workflowCapture.active ? "停止并保存录制…" : "开始录制操作" }
+            for item in captureItems { item.title = tile.workflowCapture.active ? L("停止并保存录制…") : L("开始录制操作") }
         case "captureAssertion":
             guard let tile, tile.workflowCapture.active else { return }
-            if let text = ask("添加文字断言", hint: "输入回归测试中应该出现的文字。") {
+            if let text = ask(L("添加文字断言"), hint: L("输入回归测试中应该出现的文字。")) {
                 tile.workflowCapture.assertText(text)
             }
         case "screenshot":
-            guard let url = save("保存截图", type: .png, suffix: ".png") else { return }
+            guard let url = save(L("保存截图"), type: .png, suffix: ".png") else { return }
             if let phone = tile?.wiredIPhone {
                 job({ try phone.screenshot().write(to: url, options: .atomic) }) { }
             } else if android {
                 job({ try DeviceTools.run("adb", ["-s", self.id, "exec-out", "screencap", "-p"]).write(to: url, options: .atomic) }) { }
             } else if let tile, tile.foldable {
-                guard let display = tile.activeDisplayID else { tile.presentError(DeviceTools.failure("请等待设备画面加载后重试")); return }
+                guard let display = tile.activeDisplayID else { tile.presentError(DeviceTools.failure(L("请等待设备画面加载后重试"))); return }
                 run("xcrun", ["simctl", "io", id, "screenshot", "--display=\(display)", url.path])
             } else { run("sim-use", ["screenshot", "--device", id, "--output", url.path]) }
         case "record":
             if DeviceRecording.isRecording(id) { DeviceRecording.stop(id); return }
-            guard let url = save("保存录屏", type: .mpeg4Movie, suffix: ".mp4") else { return }
+            guard let url = save(L("保存录屏"), type: .mpeg4Movie, suffix: ".mp4") else { return }
             do {
-                if tile?.foldable == true && tile?.activeDisplayID == nil { throw DeviceTools.failure("请等待设备画面加载后重试") }
+                if tile?.foldable == true && tile?.activeDisplayID == nil { throw DeviceTools.failure(L("请等待设备画面加载后重试")) }
                 _ = try DeviceRecording(id: id, android: android, displayID: tile?.activeDisplayID, destination: url) { [weak self] result in
                     self?.tile?.recordingChanged(false)
                     if case let .failure(error) = result { self?.tile?.presentError(error) }
@@ -317,22 +350,22 @@ final class DeviceMenu: NSObject {
             do {
                 let task = try android ? DeviceTools.process("adb", ["-s", id, "logcat", "-T", "1"]) :
                     DeviceTools.process("xcrun", ["simctl", "spawn", id, "log", "stream", "--style", "compact", "--level", "info"])
-                try DeviceReport(title: name + " · 日志").stream(task)
+                try DeviceReport(title: name + L(" · 日志")).stream(task)
             } catch { tile?.presentError(error) }
         case "crashes": run("adb", ["-s", id, "logcat", "-b", "crash", "-d", "-t", "500"], report: sender.title)
         case "diagnose":
-            if let url = file("选择诊断包输出目录", directory: true) {
-                run("xcrun", ["simctl", "diagnose", "-b", "--udid=" + id, "--output=" + url.path], report: "诊断包")
+            if let url = file(L("选择诊断包输出目录"), directory: true) {
+                run("xcrun", ["simctl", "diagnose", "-b", "--udid=" + id, "--output=" + url.path], report: L("诊断包"))
             }
         case "url":
-            if let url = ask("打开网址或深层链接", value: "https://") {
+            if let url = ask(L("打开网址或深层链接"), value: "https://") {
                 if android { run("adb", shell(["am", "start", "-a", "android.intent.action.VIEW", "-d", url]), write: true) }
                 else { simctl(["openurl", url]) }
             }
         case "install":
             let types: [UTType] = android ? [UTType(filenameExtension: "apk") ?? .data] : [.applicationBundle]
-            guard let url = file("安装应用", types: types) else { return }
-            if android { run("adb", ["-s", id, "install", "-r", url.path], report: "安装应用", write: true) }
+            guard let url = file(L("安装应用"), types: types) else { return }
+            if android { run("adb", ["-s", id, "install", "-r", url.path], report: L("安装应用"), write: true) }
             else { simctl(["install", url.path]) }
         case "launch", "terminate", "uninstall", "breakpoint": appAction(key, title: sender.title)
         case "dark", "light":
@@ -340,19 +373,19 @@ final class DeviceMenu: NSObject {
             else { simctl(["ui", "appearance", key]) }
         case "larger", "smaller": simctl(["ui", "content_size", key == "larger" ? "increment" : "decrement"])
         case "location":
-            guard let raw = ask("设置 GPS 位置", hint: "纬度,经度", value: "31.2304,121.4737") else { return }
+            guard let raw = ask(L("设置 GPS 位置"), hint: L("纬度,经度"), value: "31.2304,121.4737") else { return }
             let numbers = raw.split(separator: ",", omittingEmptySubsequences: false).compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
             guard numbers.count == 2, (-90...90).contains(numbers[0]), (-180...180).contains(numbers[1]),
-                  raw.filter({ $0 == "," }).count == 1 else { tile?.presentError(DeviceTools.failure("请输入有效的纬度、经度")); return }
+                  raw.filter({ $0 == "," }).count == 1 else { tile?.presentError(DeviceTools.failure(L("请输入有效的纬度、经度"))); return }
             if android {
                 run("adb", ["-s", id, "emu", "geo", "fix", String(numbers[1]), String(numbers[0])], report: sender.title, write: true)
             } else { simctl(["location", "set", "\(numbers[0]),\(numbers[1])"]) }
         case "clearGPS": simctl(["location", "clear"])
         case "media":
-            if let url = file("导入照片或视频", types: [.image, .movie]) { simctl(["addmedia", url.path]) }
+            if let url = file(L("导入照片或视频"), types: [.image, .movie]) { simctl(["addmedia", url.path]) }
         case "push":
-            if let url = file("选择通知负载", types: [.json, UTType(filenameExtension: "apns") ?? .data]),
-               let bundle = ask("目标 App 的 Bundle ID") { simctl(["push", bundle, url.path]) }
+            if let url = file(L("选择通知负载"), types: [.json, UTType(filenameExtension: "apns") ?? .data]),
+               let bundle = ask(L("目标 App 的 Bundle ID")) { simctl(["push", bundle, url.path]) }
         case "memory": tile?.measureMemory()
         case "slim": tile?.slimDevice()
         case "restore": tile?.restoreDevice()
@@ -361,10 +394,10 @@ final class DeviceMenu: NSObject {
             let action: AndroidDevice.ResourceAction
             switch key {
             case "androidSlim":
-                guard confirm("精简后台服务", detail: "avdslim 会停用此模拟器的部分后台组件。可通过同一菜单恢复。") else { return }
+                guard confirm(L("精简后台服务"), detail: L("avdslim 会停用此模拟器的部分后台组件。可通过同一菜单恢复。")) else { return }
                 action = .slim
             case "androidRestore":
-                guard confirm("恢复精简设置", detail: "恢复 avdslim 为此模拟器记录的精简设置。") else { return }
+                guard confirm(L("恢复精简设置"), detail: L("恢复 avdslim 为此模拟器记录的精简设置。")) else { return }
                 action = .restore
             default: action = .measure
             }
@@ -374,9 +407,9 @@ final class DeviceMenu: NSObject {
         case "processes": run("simslim", ["top", id, "--json"], report: sender.title)
         case "categories": run("simslim", ["profiles"], report: sender.title)
         case "profile", "verify":
-            guard let url = file("选择精简配置", types: [.json]) else { return }
+            guard let url = file(L("选择精简配置"), types: [.json]) else { return }
             if key == "profile" {
-                guard confirm("应用配置", detail: "将在线停用配置中指定的后台服务。") else { return }
+                guard confirm(L("应用配置"), detail: L("将在线停用配置中指定的后台服务。")) else { return }
                 run("simslim", ["on", id, "--no-reboot", "--profile", url.path], report: sender.title, write: true)
             } else { run("simslim", ["verify", id, "--profile", url.path], report: sender.title) }
         case "doctor":
@@ -392,17 +425,17 @@ final class DeviceMenu: NSObject {
         case "enable", "disable", "disk-clean": selectCategory(key, title: sender.title)
         case "size", "disk-plan": run("simslim", [key, id], report: sender.title)
         case "rename", "clone":
-            if let value = ask(sender.title, value: name + (key == "clone" ? " 副本" : "")) {
+            if let value = ask(sender.title, value: name + (key == "clone" ? L(" 副本") : "")) {
                 run("simslim", [key, id, value], report: sender.title, write: true, refresh: true)
             }
         case "erase", "delete":
-            let action = key == "delete" ? "删除模拟器" : "抹掉设备内容"
-            guard confirm(action, detail: "这将永久删除该模拟器的 App、数据和设置。") else { return }
+            let action = key == "delete" ? L("删除模拟器") : L("抹掉设备内容")
+            guard confirm(action, detail: L("这将永久删除该模拟器的 App、数据和设置。")) else { return }
             run("simslim", [key, id], report: action, write: true, refresh: true)
         case "shutdown":
             shutdownSimulator()
         case "reboot":
-            if confirm(sender.title, detail: "这台模拟器上运行的 App 将停止。") { simctl([key], refresh: true) }
+            if confirm(sender.title, detail: L("这台模拟器上运行的 App 将停止。")) { simctl([key], refresh: true) }
         default: break
         }
     }
@@ -410,8 +443,8 @@ final class DeviceMenu: NSObject {
     private func shutdownSimulator() {
         guard let tile, tile.canShutDown, !shuttingDown else { return }
         let recording = DeviceRecording.isRecording(id)
-        let detail = recording ? "会先保存当前录屏，再关闭这台模拟器。" : "这台模拟器上运行的 App 将停止。"
-        guard confirm("关闭模拟器", detail: detail) else { return }
+        let detail = recording ? L("会先保存当前录屏，再关闭这台模拟器。") : L("这台模拟器上运行的 App 将停止。")
+        guard confirm(L("关闭模拟器"), detail: detail) else { return }
         shuttingDown = true
         tile.showShuttingDown(true)
         let reset = { [weak self] in
@@ -445,13 +478,13 @@ final class DeviceMenu: NSObject {
         }) { apps in
             guard let bundle = self.choose(title, values: apps) else { return }
             if key == "breakpoint" {
-                guard let source = self.file("选择与 Debug 构建匹配的源码"),
-                      let raw = self.ask("设置源码断点", hint: source.lastPathComponent + " · 行号", value: "1"),
+                guard let source = self.file(L("选择与 Debug 构建匹配的源码")),
+                      let raw = self.ask(L("设置源码断点"), hint: source.lastPathComponent + L(" · 行号"), value: "1"),
                       let line = Int(raw), line > 0 else { return }
                 self.startBreakpoint(bundle: bundle, source: source, line: line)
                 return
             }
-            if key == "uninstall" && !self.confirm("卸载应用", detail: bundle + " 的本地数据也将删除。") { return }
+            if key == "uninstall" && !self.confirm(L("卸载应用"), detail: bundle + L(" 的本地数据也将删除。")) { return }
             if self.android && key == "launch" {
                 self.job(write: true, {
                     let intent = ["-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"]
@@ -460,7 +493,7 @@ final class DeviceMenu: NSObject {
                         .trimmingCharacters(in: .whitespaces) ?? ""
                     guard component.hasPrefix(bundle + "/"),
                           component.dropFirst(bundle.count + 1).range(of: #"^[A-Za-z0-9_.$]+$"#, options: .regularExpression) != nil else {
-                        throw DeviceTools.failure(bundle + " 没有可启动的 Activity")
+                        throw DeviceTools.failure(bundle + L(" 没有可启动的 Activity"))
                     }
                     return try DeviceTools.run("adb", self.shell(["am", "start"] + intent + ["-n", component]))
                 }) { data in
@@ -475,13 +508,13 @@ final class DeviceMenu: NSObject {
 
     func startXcodeBuild(usingMake: Bool = false) {
         let types = ["xcodeproj", "xcworkspace"].compactMap { UTType(filenameExtension: $0) }
-        guard let project = file("选择 Xcode 工程", types: types),
-              let scheme = ask("选择构建 Scheme", hint: project.lastPathComponent,
+        guard let project = file(L("选择 Xcode 工程"), types: types),
+              let scheme = ask(L("选择构建 Scheme"), hint: project.lastPathComponent,
                                value: project.deletingPathExtension().lastPathComponent) else { return }
-        let root = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        let root = DeviceTools.projectRoot()
         let python = root.appendingPathComponent("build/agent-venv/bin/python")
         guard FileManager.default.isExecutableFile(atPath: python.path) else {
-            tile?.presentError(DeviceTools.failure("请先在 DeviceLoomAI 项目目录运行 ./scripts/setup.sh。"))
+            tile?.presentError(DeviceTools.failure(L("请先在 DeviceLoomAI 项目目录运行 ./scripts/setup.sh。")))
             return
         }
         let process = Process()
@@ -489,14 +522,14 @@ final class DeviceMenu: NSObject {
         var arguments = [root.appendingPathComponent("agent/ci.py").path, "build",
                          "--device", id, "--project", project.path, "--scheme", scheme]
         if usingMake {
-            guard let app = ask("Make 构建产物", hint: project.lastPathComponent, value: scheme + ".app") else { return }
+            guard let app = ask(L("Make 构建产物"), hint: project.lastPathComponent, value: scheme + ".app") else { return }
             arguments += ["--make-app", app]
         }
         process.arguments = arguments
         do {
-            let report = DeviceReport(title: name + " · 构建并启动",
-                body: "正在构建 \(scheme)。iOS 模拟器的 Debug 构建会自动尝试启用热更新。\n\n")
-            try report.stream(process, status: "构建并启动")
+            let report = DeviceReport(title: name + L(" · 构建并启动"),
+                body: L("正在构建 \(scheme)。iOS 模拟器的 Debug 构建会自动尝试启用热更新。\n\n"))
+            try report.stream(process, status: L("构建并启动"))
         } catch { tile?.presentError(error) }
     }
 
@@ -508,7 +541,7 @@ final class DeviceMenu: NSObject {
         }) { lease, debugger in
             self.tile?.debuggerLease = lease
             do {
-                let report = DeviceReport(title: self.name + " · 源码断点")
+                let report = DeviceReport(title: self.name + L(" · 源码断点"))
                 try report.stream(debugger, status: source.lastPathComponent + " · " + String(line), interruptOnClose: true) {
                     withExtendedLifetime(lease) {}
                 }
@@ -531,8 +564,8 @@ final class DeviceMenu: NSObject {
             guard let chosen = self.choose(title, values: categories.map { ($0.name + " · " + $0.id, $0.id) }),
                   let entry = categories.first(where: { $0.id == chosen }) else { return }
             if cleaning || key == "disable" {
-                let message = (cleaning ? "此操作会永久删除所选类别的数据。\n" : "") + (entry.downside ?? entry.name)
-                guard self.confirm(cleaning ? "永久清理" : "停用服务", detail: message) else { return }
+                let message = (cleaning ? L("此操作会永久删除所选类别的数据。\n") : "") + (entry.downside ?? entry.name)
+                guard self.confirm(cleaning ? L("永久清理") : L("停用服务"), detail: message) else { return }
             }
             let args = cleaning ? [key, self.id, "--categories", chosen, "--confirm", "--preserve-boot-state"] : [key, self.id, chosen]
             self.run("simslim", args, report: title, write: true, refresh: cleaning)
@@ -545,8 +578,8 @@ final class DeviceMenu: NSObject {
             return try JSONDecoder().decode([Category].self, from: data)
         }) { categories in
             let alert = NSAlert()
-            alert.messageText = "保存精简配置"
-            alert.informativeText = "勾选需要保留的后台服务类别。"
+            alert.messageText = L("保存精简配置")
+            alert.informativeText = L("勾选需要保留的后台服务类别。")
             let stack = NSStackView()
             stack.orientation = .vertical
             stack.alignment = .leading
@@ -558,10 +591,10 @@ final class DeviceMenu: NSObject {
             scroll.documentView = stack
             scroll.hasVerticalScroller = true
             alert.accessoryView = scroll
-            alert.addButton(withTitle: "选择保存位置…")
-            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: L("选择保存位置…"))
+            alert.addButton(withTitle: L("取消"))
             guard alert.runModal() == .alertFirstButtonReturn,
-                  let url = self.save("保存精简配置", type: .json, suffix: "-profile.json") else { return }
+                  let url = self.save(L("保存精简配置"), type: .json, suffix: "-profile.json") else { return }
             let retained = zip(categories, toggles).compactMap { $0.1.state == .on ? $0.0.id : nil }
             do {
                 let data = try JSONSerialization.data(withJSONObject: ["name": url.deletingPathExtension().lastPathComponent,

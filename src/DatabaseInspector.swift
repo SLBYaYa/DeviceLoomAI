@@ -20,21 +20,21 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
     private let search = NSSearchField()
     private let grid = NSTableView()
     private let dataScroll = NSScrollView()
-    private let status = NSTextField(wrappingLabelWithString: "选择设备和应用，或打开本机数据库。")
-    private lazy var refresh = WorkbenchButton(symbol: "arrow.clockwise", label: "刷新数据库", target: self, action: #selector(reload))
-    private lazy var unlock = WorkbenchButton(symbol: "lock", title: "使用 SQLCipher 密钥", label: "使用 SQLCipher 密钥",
+    private let status = NSTextField(wrappingLabelWithString: L("选择设备和应用，或打开本机数据库。"))
+    private lazy var refresh = WorkbenchButton(symbol: "arrow.clockwise", label: L("刷新数据库"), target: self, action: #selector(reload))
+    private lazy var unlock = WorkbenchButton(symbol: "lock", title: L("使用 SQLCipher 密钥"), label: L("使用 SQLCipher 密钥"),
                                              target: self, action: #selector(unlockDatabase))
-    private lazy var previous = WorkbenchButton(symbol: "chevron.left", label: "上一页", target: self, action: #selector(previousPage))
-    private lazy var next = WorkbenchButton(symbol: "chevron.right", label: "下一页", target: self, action: #selector(nextPage))
+    private lazy var previous = WorkbenchButton(symbol: "chevron.left", label: L("上一页"), target: self, action: #selector(previousPage))
+    private lazy var next = WorkbenchButton(symbol: "chevron.right", label: L("下一页"), target: self, action: #selector(nextPage))
     private let pageLabel = NSTextField(labelWithString: "")
     var onClose: (() -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        let heading = NSTextField(labelWithString: "数据库")
+        let heading = NSTextField(labelWithString: L("数据库"))
         heading.font = .systemFont(ofSize: 18, weight: .semibold)
-        let open = WorkbenchButton(symbol: "folder", title: "打开文件", label: "打开本机数据库", target: self, action: #selector(openLocal))
-        let close = WorkbenchButton(symbol: "xmark", label: "关闭数据库面板", target: self, action: #selector(closePanel))
+        let open = WorkbenchButton(symbol: "folder", title: L("打开文件"), label: L("打开本机数据库"), target: self, action: #selector(openLocal))
+        let close = WorkbenchButton(symbol: "xmark", label: L("关闭数据库面板"), target: self, action: #selector(closePanel))
         let tools = WorkbenchChrome.group([open, refresh, close], height: 32)
         for button in [open, refresh, close] { button.heightAnchor.constraint(equalToConstant: 24).isActive = true }
         for button in [refresh, close] { button.widthAnchor.constraint(equalToConstant: 27).isActive = true }
@@ -42,8 +42,8 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
         header.alignment = .centerY
         header.spacing = 8
 
-        let pickers = [(device, "设备", #selector(selectDevice)), (application, "应用", #selector(selectApplication)),
-                       (file, "数据库文件", #selector(selectFile)), (table, "数据表", #selector(selectTable))]
+        let pickers = [(device, L("设备"), #selector(selectDevice)), (application, L("应用"), #selector(selectApplication)),
+                       (file, L("数据库文件"), #selector(selectFile)), (table, L("数据表"), #selector(selectTable))]
         for (picker, label, action) in pickers {
             picker.target = self
             picker.action = action
@@ -52,18 +52,20 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
             picker.cell?.lineBreakMode = .byTruncatingMiddle
             picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        search.placeholderString = "筛选当前表，按回车"
-        search.setAccessibilityLabel("筛选当前表")
+        search.placeholderString = L("筛选当前表，按回车")
+        search.setAccessibilityLabel(L("筛选当前表"))
         search.target = self
         search.action = #selector(applyFilter)
-        let selectors = pickers.map { picker, label, _ -> NSView in
-            let caption = NSTextField(labelWithString: label)
+        let captions = pickers.map { NSTextField(labelWithString: $0.1) }
+        let captionWidth = max(68, captions.map { $0.fittingSize.width }.max() ?? 0)
+        let selectors = zip(pickers, captions).map { entry, caption -> NSView in
+            let picker = entry.0
             caption.textColor = WorkbenchChrome.muted
-            caption.widthAnchor.constraint(equalToConstant: 68).isActive = true
+            caption.widthAnchor.constraint(equalToConstant: captionWidth).isActive = true
             let row = NSStackView(views: [caption, picker])
             row.alignment = .centerY
             row.spacing = 6
-            picker.widthAnchor.constraint(equalTo: row.widthAnchor, constant: -74).isActive = true
+            picker.widthAnchor.constraint(equalTo: row.widthAnchor, constant: -(captionWidth + 6)).isActive = true
             return row
         }
 
@@ -88,7 +90,7 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
         grid.gridStyleMask = [.solidVerticalGridLineMask]
         grid.dataSource = self
         grid.delegate = self
-        grid.setAccessibilityLabel("数据库记录")
+        grid.setAccessibilityLabel(L("数据库记录"))
 
         status.textColor = WorkbenchChrome.muted
         status.font = .systemFont(ofSize: 12)
@@ -116,8 +118,8 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
             content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
             dataScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 40),
         ] + ([header] + selectors + [search, status, dataScroll, footer]).map { $0.widthAnchor.constraint(equalTo: content.widthAnchor) })
-        populate(device, [], placeholder: "选择设备")
-        populate(application, [], placeholder: "选择应用")
+        populate(device, [], placeholder: L("选择设备"))
+        populate(application, [], placeholder: L("选择应用"))
         resetFiles()
         refreshColors()
     }
@@ -141,7 +143,7 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
         let selected = selectedDevice?.id
         guard devices != list || (preferred != nil && selected != preferred) else { return }
         devices = list
-        populate(device, list.map(\.name), placeholder: "选择设备")
+        populate(device, list.map(\.name), placeholder: L("选择设备"))
         if let index = list.firstIndex(where: { $0.id == (preferred ?? selected) }) {
             device.selectItem(at: index + 1)
         }
@@ -172,7 +174,7 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
 
     private func resetFiles() {
         files = []
-        populate(file, [], placeholder: "选择文件")
+        populate(file, [], placeholder: L("选择文件"))
         resetDatabase()
     }
 
@@ -180,7 +182,7 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
         currentFile = nil
         session = nil
         unlock.isHidden = true
-        populate(table, [], placeholder: "选择数据表")
+        populate(table, [], placeholder: L("选择数据表"))
         search.isEnabled = false
         search.stringValue = ""
         filter = ""
@@ -214,24 +216,24 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
     @objc private func selectDevice() {
         generation = UUID()
         applications = []
-        populate(application, [], placeholder: "选择应用")
+        populate(application, [], placeholder: L("选择应用"))
         resetFiles()
         guard let selectedDevice else {
-            status.stringValue = "选择设备和应用，或打开本机数据库。"
+            status.stringValue = L("选择设备和应用，或打开本机数据库。")
             return
         }
         if selectedDevice.connection == .exportOnly {
-            status.stringValue = "可用「打开文件」查看从 iPhone 或 iPad 应用导出的 SQLite 数据库。"
+            status.stringValue = L("可用「打开文件」查看从 iPhone 或 iPad 应用导出的 SQLite 数据库。")
             return
         }
-        status.stringValue = "正在读取应用列表…"
+        status.stringValue = L("正在读取应用列表…")
         perform({ try AppDatabase.applications(selectedDevice) }) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let applications):
                 self.applications = applications
-                self.populate(self.application, applications.map(\.name), placeholder: "选择应用")
-                self.status.stringValue = applications.isEmpty ? "这台设备没有可列出的应用。" : "选择要检查的应用。"
+                self.populate(self.application, applications.map(\.name), placeholder: L("选择应用"))
+                self.status.stringValue = applications.isEmpty ? L("这台设备没有可列出的应用。") : L("选择要检查的应用。")
             case .failure(let error): self.status.stringValue = error.localizedDescription
             }
         }
@@ -241,17 +243,17 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
         generation = UUID()
         resetFiles()
         guard let selectedDevice, let selectedApplication else {
-            status.stringValue = "选择要检查的应用。"
+            status.stringValue = L("选择要检查的应用。")
             return
         }
-        status.stringValue = "正在查找数据库文件…"
+        status.stringValue = L("正在查找数据库文件…")
         perform({ try AppDatabase.databases(selectedApplication, on: selectedDevice) }) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let files):
                 self.files = files
-                self.populate(self.file, files.map(\.title), placeholder: "选择文件")
-                self.status.stringValue = files.isEmpty ? "应用目录中没有找到数据库。也可以打开本机导出的文件。" : "选择要预览的数据库文件。"
+                self.populate(self.file, files.map(\.title), placeholder: L("选择文件"))
+                self.status.stringValue = files.isEmpty ? L("应用目录中没有找到数据库。也可以打开本机导出的文件。") : L("选择要预览的数据库文件。")
             case .failure(let error): self.status.stringValue = error.localizedDescription
             }
         }
@@ -262,7 +264,7 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
         resetDatabase()
         let index = file.indexOfSelectedItem - 1
         guard files.indices.contains(index) else {
-            status.stringValue = "选择要预览的数据库文件。"
+            status.stringValue = L("选择要预览的数据库文件。")
             return
         }
         open(files[index])
@@ -270,7 +272,7 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
 
     @objc private func openLocal() {
         let panel = NSOpenPanel()
-        panel.message = "打开 SQLite 或 SQLCipher 文件"
+        panel.message = L("打开 SQLite 或 SQLCipher 文件")
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         guard let window else { return }
@@ -287,21 +289,21 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
         currentFile = file
         session = nil
         unlock.isHidden = true
-        populate(table, [], placeholder: "选择数据表")
+        populate(table, [], placeholder: L("选择数据表"))
         search.isEnabled = false
         clearRows()
-        status.stringValue = "正在打开 \(file.title)…"
+        status.stringValue = L("正在打开 \(file.title)…")
         perform({ try AppDatabase.Session(file: file, key: key, compatibility: compatibility) }) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let session):
                 self.session = session
-                self.populate(self.table, session.tables, placeholder: "选择数据表")
+                self.populate(self.table, session.tables, placeholder: L("选择数据表"))
                 if let previousTable, let tableIndex = session.tables.firstIndex(of: previousTable) {
                     self.table.selectItem(at: tableIndex + 1)
                     self.selectTable()
                 } else {
-                    self.status.stringValue = session.tables.isEmpty ? "数据库中没有可预览的数据表。" : "\(file.title) · \(session.tables.count) 张表 · 只读"
+                    self.status.stringValue = session.tables.isEmpty ? L("数据库中没有可预览的数据表。") : L("\(file.title) · \(session.tables.count) 张表 · 只读")
                 }
             case .failure(let error):
                 self.status.stringValue = error.localizedDescription
@@ -313,10 +315,10 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
     @objc private func unlockDatabase() {
         guard let currentFile, let window else { return }
         let alert = NSAlert()
-        alert.messageText = "打开 SQLCipher 数据库"
-        alert.informativeText = "请输入应用提供的开发密钥。保留 32 字节明文文件头的库需要选择 SQLCipher 4，并输入包含盐值的完整 x'…' 密钥。密钥仅用于本次预览。"
+        alert.messageText = L("打开 SQLCipher 数据库")
+        alert.informativeText = L("请输入应用提供的开发密钥。保留 32 字节明文文件头的库需要选择 SQLCipher 4，并输入包含盐值的完整 x'…' 密钥。密钥仅用于本次预览。")
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 34, width: 290, height: 26))
-        field.placeholderString = "开发密钥"
+        field.placeholderString = L("开发密钥")
         let version = NSPopUpButton(frame: NSRect(x: 0, y: 2, width: 290, height: 26))
         version.addItems(withTitles: ["SQLCipher 4", "SQLCipher 3"])
         let form = NSView(frame: NSRect(x: 0, y: 0, width: 290, height: 62))
@@ -324,8 +326,8 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
         form.addSubview(version)
         alert.accessoryView = form
         alert.window.initialFirstResponder = field
-        alert.addButton(withTitle: "打开")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: L("打开"))
+        alert.addButton(withTitle: L("取消"))
         alert.beginSheetModal(for: window) { [weak self] result in
             guard result == .alertFirstButtonReturn else { return }
             self?.open(currentFile, key: field.stringValue, compatibility: version.indexOfSelectedItem == 0 ? 4 : 3)
@@ -348,7 +350,7 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
         search.isEnabled = table.indexOfSelectedItem > 0
         offset = 0
         clearRows()
-        if search.isEnabled { loadPage() } else { status.stringValue = "选择要查看的数据表。" }
+        if search.isEnabled { loadPage() } else { status.stringValue = L("选择要查看的数据表。") }
     }
 
     @objc private func applyFilter() {
@@ -371,7 +373,7 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
         guard let session, table.indexOfSelectedItem > 0, let name = table.titleOfSelectedItem else { return }
         let offset = offset
         let filter = filter
-        status.stringValue = "正在读取 \(name)…"
+        status.stringValue = L("正在读取 \(name)…")
         previous.isEnabled = false
         next.isEnabled = false
         perform({ try session.page(table: name, offset: offset, filter: filter) }) { [weak self] result in
@@ -393,7 +395,7 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
                 self.grid.usesAlternatingRowBackgroundColors = !page.rows.isEmpty
                 self.grid.reloadData()
                 if !page.rows.isEmpty { self.grid.scrollRowToVisible(0) }
-                self.status.stringValue = page.rows.isEmpty ? "\(name) · 没有匹配的记录" : "\(name) · 只读"
+                self.status.stringValue = page.rows.isEmpty ? L("\(name) · 没有匹配的记录") : L("\(name) · 只读")
             case .failure(let error):
                 self.clearRows()
                 self.status.stringValue = error.localizedDescription
@@ -405,7 +407,7 @@ final class DatabaseInspector: NSView, NSTableViewDataSource, NSTableViewDelegat
     private func updatePagination() {
         previous.isEnabled = session != nil && offset > 0
         next.isEnabled = hasMore
-        pageLabel.stringValue = rows.isEmpty ? "" : "第 \(offset + 1)–\(offset + rows.count) 条"
+        pageLabel.stringValue = rows.isEmpty ? "" : L("第 \(offset + 1)–\(offset + rows.count) 条")
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }

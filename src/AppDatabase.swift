@@ -36,10 +36,10 @@ enum AppDatabase {
 
         var errorDescription: String? {
             switch self {
-            case .unreadable: return "数据库可能已加密或格式不兼容。SQLCipher 可用应用提供的开发密钥打开。"
-            case .cipherUnavailable: return "读取 SQLCipher 需要本机安装 SQLCipher CLI（brew install sqlcipher）。"
-            case .cipherSaltRequired: return "此文件保留了明文文件头。请使用 SQLCipher 4，并输入包含原始密钥和盐值的完整 x'…' 密钥（96 位十六进制）。"
-            case .cipherRejected: return "无法用该密钥读取数据库，请核对密钥、盐值和 SQLCipher 版本。"
+            case .unreadable: return L("数据库可能已加密或格式不兼容。SQLCipher 可用应用提供的开发密钥打开。")
+            case .cipherUnavailable: return L("读取 SQLCipher 需要本机安装 SQLCipher CLI（brew install sqlcipher）。")
+            case .cipherSaltRequired: return L("此文件保留了明文文件头。请使用 SQLCipher 4，并输入包含原始密钥和盐值的完整 x'…' 密钥（96 位十六进制）。")
+            case .cipherRejected: return L("无法用该密钥读取数据库，请核对密钥、盐值和 SQLCipher 版本。")
             }
         }
     }
@@ -62,7 +62,7 @@ enum AppDatabase {
             return try DeviceTools.simulatorApps(id).compactMap { bundle, details -> Application? in
                 guard details["ApplicationType"] as? String == "User",
                       let data = details["DataContainer"] as? String else { return nil }
-                let folders = [("应用", containerURL(data))] +
+                let folders = [(L("应用"), containerURL(data))] +
                     (details["GroupContainers"] as? [String: String] ?? [:]).sorted { $0.key < $1.key }
                         .map { ($0.key, containerURL($0.value)) }
                 return Application(id: bundle, name: (details["CFBundleDisplayName"] as? String)
@@ -112,7 +112,7 @@ enum AppDatabase {
             do {
                 _ = try DeviceTools.run("adb", androidArgs(serial, application.id, ["pwd"]))
             } catch {
-                throw DeviceTools.failure("无法读取此 Android 应用的数据。请选择开启调试的构建，或导入应用导出的 SQLite 文件。")
+                throw DeviceTools.failure(L("无法读取此 Android 应用的数据。请选择开启调试的构建，或导入应用导出的 SQLite 文件。"))
             }
             let args = ["find", ".", "-maxdepth", "6", "-type", "f", "-print0"]
             let paths = try DeviceTools.run("adb", androidArgs(serial, application.id, args))
@@ -187,7 +187,7 @@ enum AppDatabase {
         }
 
         func page(table: String, offset: Int, filter: String) throws -> Page {
-            guard tables.contains(table) else { throw DeviceTools.failure("请先选择数据表。") }
+            guard tables.contains(table) else { throw DeviceTools.failure(L("请先选择数据表。")) }
             let columns = try query("SELECT name AS c0, pk AS c1 FROM pragma_table_xinfo(\(Self.literal(table))) WHERE hidden <> 1 ORDER BY cid")
             guard !columns.isEmpty else { return Page(columns: [], rows: [], hasMore: false) }
             let names = columns.compactMap(\.first)
@@ -217,10 +217,10 @@ enum AppDatabase {
                 }
             }
             let before = metadata()
-            guard before[0] != nil else { throw DeviceTools.failure("该数据库已移除或不可读取，请刷新文件列表。") }
+            guard before[0] != nil else { throw DeviceTools.failure(L("该数据库已移除或不可读取，请刷新文件列表。")) }
             for (index, item) in contents.enumerated() where before[index] != nil {
                 guard FileManager.default.createFile(atPath: item.1.path, contents: nil) else {
-                    throw DeviceTools.failure("无法创建临时数据库副本。")
+                    throw DeviceTools.failure(L("无法创建临时数据库副本。"))
                 }
                 let output = try FileHandle(forWritingTo: item.1)
                 defer { try? output.close() }
@@ -230,9 +230,9 @@ enum AppDatabase {
                 process.standardOutput = output
                 try process.run()
                 process.waitUntilExit()
-                guard process.terminationStatus == 0 else { throw DeviceTools.failure("数据库文件读取失败，请刷新重试。") }
+                guard process.terminationStatus == 0 else { throw DeviceTools.failure(L("数据库文件读取失败，请刷新重试。")) }
             }
-            guard before == metadata() else { throw DeviceTools.failure("复制期间数据库仍在写入，请点刷新重试。") }
+            guard before == metadata() else { throw DeviceTools.failure(L("复制期间数据库仍在写入，请点刷新重试。")) }
             return local
         }
 
@@ -250,12 +250,12 @@ enum AppDatabase {
 
         private static func query(_ url: URL, key: String?, compatibility: Int, sql: String) throws -> [[String]] {
             if let key { return try cipherQuery(url, key: key, compatibility: compatibility, sql: sql) }
-            guard let path = realpath(url.path, nil) else { throw DeviceTools.failure("找不到数据库文件。") }
+            guard let path = realpath(url.path, nil) else { throw DeviceTools.failure(L("找不到数据库文件。")) }
             defer { free(path) }
             var database: OpaquePointer?
             let status = sqlite3_open_v2(path, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, nil)
             defer { sqlite3_close(database) }
-            guard status == SQLITE_OK, let database else { throw DeviceTools.failure("无法以只读方式打开数据库。") }
+            guard status == SQLITE_OK, let database else { throw DeviceTools.failure(L("无法以只读方式打开数据库。")) }
             sqlite3_busy_timeout(database, 500)
             sqlite3_exec(database, "PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;", nil, nil, nil)
             var milliseconds = DispatchTime.now().uptimeNanoseconds + 2_000_000_000
@@ -287,7 +287,7 @@ enum AppDatabase {
             switch code & 0xff {
             case SQLITE_NOTADB, SQLITE_CORRUPT, SQLITE_FORMAT: return OpenError.unreadable
             case SQLITE_ERROR where message == "unsupported file format": return OpenError.unreadable
-            case SQLITE_INTERRUPT: return DeviceTools.failure("查询耗时过长，请缩小筛选范围。")
+            case SQLITE_INTERRUPT: return DeviceTools.failure(L("查询耗时过长，请缩小筛选范围。"))
             default: return DeviceTools.failure(message)
             }
         }

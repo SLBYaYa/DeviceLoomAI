@@ -43,10 +43,10 @@ enum SwiftUIHotReload {
     }
 
     static func watchProcess(device: String, slot: Slot, sources: [URL], viewType: String,
-                             project: URL = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()) throws -> Process {
+                             project: URL = DeviceTools.projectRoot()) throws -> Process {
         let python = project.appendingPathComponent("build/agent-venv/bin/python")
         guard FileManager.default.isExecutableFile(atPath: python.path) else {
-            throw DeviceTools.failure("请先在 DeviceLoomAI 项目目录执行 ./scripts/setup.sh。")
+            throw DeviceTools.failure(L("请先在 DeviceLoomAI 项目目录执行 ./scripts/setup.sh。"))
         }
         let process = Process()
         process.executableURL = python
@@ -58,41 +58,41 @@ enum SwiftUIHotReload {
 
     static func configure(device: String, name: String, slots: [Slot]) throws {
         guard !slots.isEmpty else {
-            throw DeviceTools.failure("请在这台模拟器打开已接入 SimGridLiveView 的 Debug 页面。")
+            throw DeviceTools.failure(L("请在这台模拟器打开已接入 SimGridLiveView 的 Debug 页面。"))
         }
         let sources = NSOpenPanel()
-        sources.title = "选择要监听的 Swift 源码"
+        sources.title = L("选择要监听的 Swift 源码")
         sources.allowedContentTypes = [.swiftSource]
         sources.allowsMultipleSelection = true
         guard sources.runModal() == .OK, let first = sources.urls.first else { return }
 
         let selection = NSPopUpButton()
         selection.addItems(withTitles: slots.map { "\($0.app) · \($0.name) · \($0.bundle)" })
-        selection.setAccessibilityLabel("运行中的 SwiftUI 组件")
+        selection.setAccessibilityLabel(L("运行中的 SwiftUI 组件"))
         let type = NSTextField(string: first.deletingPathExtension().lastPathComponent)
-        type.setAccessibilityLabel("Swift 类型")
-        let form = NSStackView(views: [NSTextField(labelWithString: "运行中的组件"), selection,
-                                      NSTextField(labelWithString: "Swift 类型"), type])
+        type.setAccessibilityLabel(L("Swift 类型"))
+        let form = NSStackView(views: [NSTextField(labelWithString: L("运行中的组件")), selection,
+                                      NSTextField(labelWithString: L("Swift 类型")), type])
         form.orientation = .vertical
         form.alignment = .leading
         form.spacing = 6
         for entry in [selection, type] { entry.widthAnchor.constraint(equalToConstant: 410).isActive = true }
         form.frame.size = form.fittingSize
         let alert = NSAlert()
-        alert.messageText = "SwiftUI 热更新 · " + name
-        alert.informativeText = "监听选中的 Swift 文件。保存后更新当前 Debug 页面。"
+        alert.messageText = L("SwiftUI 热更新 · ") + name
+        alert.informativeText = L("监听选中的 Swift 文件。保存后更新当前 Debug 页面。")
         alert.accessoryView = form
-        alert.addButton(withTitle: "开始监听")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: L("开始监听"))
+        alert.addButton(withTitle: L("取消"))
         guard alert.runModal() == .alertFirstButtonReturn, selection.indexOfSelectedItem >= 0 else { return }
         let slot = slots[selection.indexOfSelectedItem]
         let viewType = type.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard viewType.range(of: #"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$"#, options: .regularExpression) != nil else {
-            throw DeviceTools.failure("请输入 Swift 类型名，例如 LiveCard。")
+            throw DeviceTools.failure(L("请输入 Swift 类型名，例如 LiveCard。"))
         }
         let process = try watchProcess(device: device, slot: slot, sources: sources.urls, viewType: viewType)
-        let report = DeviceReport(title: name + " · SwiftUI 热更新",
-                                  body: "\(slot.app) · \(slot.name)\n关闭此窗口停止监听。\n\n")
-        try report.stream(process, status: "监听源码保存", interruptOnClose: true)
+        let report = DeviceReport(title: name + L(" · SwiftUI 热更新"),
+                                  body: L("\(slot.app) · \(slot.name)\n关闭此窗口停止监听。\n\n"))
+        try report.stream(process, status: L("监听源码保存"), interruptOnClose: true)
     }
 }

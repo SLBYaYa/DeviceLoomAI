@@ -36,18 +36,19 @@ final class DeviceShortcuts: NSView {
         supportsHotRefresh = owner.android == nil && owner.wiredIPhone == nil
         supportsShutdown = owner.canShutDown
         super.init(frame: .zero)
-        let home = WorkbenchButton(symbol: "square.grid.2x2", label: "回到主屏幕", target: self, action: #selector(goHome))
+        let home = WorkbenchButton(symbol: "square.grid.2x2", label: L("回到主屏幕"), target: self, action: #selector(goHome))
         home.setAccessibilityIdentifier("deviceHomeShortcut")
-        if supportsHotRefresh { home.toolTip = "回到主屏幕 · 双击打开 App 切换器" }
-        configure(rotate, symbol: "rectangle.portrait.rotate", label: "旋转屏幕", action: #selector(rotateScreen))
+        if supportsHotRefresh { home.toolTip = L("回到主屏幕 · 双击打开 App 切换器") }
+        configure(rotate, symbol: "rectangle.portrait.rotate", label: L("旋转屏幕"), action: #selector(rotateScreen))
+        rotate.setAccessibilityIdentifier("deviceRotate")
         configure(agent, symbol: "ellipsis.bubble", label: "Agent", action: #selector(openAgentMenu))
         agent.setAccessibilityIdentifier("deviceAgentShortcut")
-        configure(hotRefresh, symbol: "bolt", label: "热刷新", action: #selector(refreshCode))
+        configure(hotRefresh, symbol: "bolt", label: L("热刷新"), action: #selector(refreshCode))
         hotRefresh.setAccessibilityIdentifier("nativeHotRefresh")
         preview.title = ""
-        configure(preview, symbol: "eye", label: "暂停画面", action: #selector(togglePreview))
+        configure(preview, symbol: "eye", label: L("暂停画面"), action: #selector(togglePreview))
         preview.setAccessibilityIdentifier("devicePreviewVisibility")
-        configure(shutdown, symbol: "power", label: "关闭模拟器", action: #selector(shutDownDevice))
+        configure(shutdown, symbol: "power", label: L("关闭模拟器"), action: #selector(shutDownDevice))
         shutdown.isDangerous = true
         shutdown.setAccessibilityIdentifier("deviceShutdown")
         shutdown.isHidden = !supportsShutdown
@@ -95,18 +96,22 @@ final class DeviceShortcuts: NSView {
     func showShuttingDown(_ pending: Bool) {
         shutdown.isEnabled = !pending
         shutdown.image = WorkbenchChrome.icon(pending ? "hourglass" : "power")
-        shutdown.toolTip = pending ? "正在关闭模拟器" : "关闭模拟器"
+        shutdown.toolTip = pending ? L("正在关闭模拟器") : L("关闭模拟器")
         shutdown.setAccessibilityLabel(shutdown.toolTip)
+    }
+
+    func showGeometryPending(_ pending: Bool) {
+        rotate.isEnabled = !pending
     }
 
     func showAnnotationMode(_ active: Bool) {
         agent.isAccent = active
         agent.showsAccentBackground = active
-        agent.toolTip = active ? "点设备画面标注问题" : "Agent · 问题标注与问题清单"
+        agent.toolTip = active ? L("点设备画面标注问题") : L("Agent · 问题标注与问题清单")
     }
 
     func showPreviewHidden(_ hidden: Bool) {
-        let label = hidden ? "恢复画面" : "暂停画面"
+        let label = hidden ? L("恢复画面") : L("暂停画面")
         preview.image = WorkbenchChrome.icon(hidden ? "eye.slash" : "eye")
         preview.setAccessibilityLabel(label)
         preview.toolTip = label
@@ -155,17 +160,17 @@ final class DeviceShortcuts: NSView {
 
     @objc private func refreshCode() {
         guard let owner, hotRefresh.isEnabled else { return }
-        let root = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        let root = DeviceTools.projectRoot()
         let python = root.appendingPathComponent("build/agent-venv/bin/python")
         let script = root.appendingPathComponent("agent/ci.py")
         guard FileManager.default.isExecutableFile(atPath: python.path) else {
-            owner.presentError(DeviceTools.failure("请先在 DeviceLoomAI 项目目录运行 ./scripts/setup.sh。"))
+            owner.presentError(DeviceTools.failure(L("请先在 DeviceLoomAI 项目目录运行 ./scripts/setup.sh。")))
             return
         }
         let device = owner.udid
         hotRefresh.isEnabled = false
         hotRefresh.image = WorkbenchChrome.icon("hourglass")
-        hotRefresh.toolTip = "正在刷新"
+        hotRefresh.toolTip = L("正在刷新")
         DispatchQueue.global(qos: .userInitiated).async { [weak self, weak owner] in
             let result = Result {
                 let data = try DeviceTools.run(python.path, [script.path, "refresh", "--device", device])
@@ -177,22 +182,22 @@ final class DeviceShortcuts: NSView {
                 self.hotRefresh.image = WorkbenchChrome.icon("bolt")
                 switch result {
                 case .failure(let error):
-                    self.hotRefresh.toolTip = "热刷新失败"
+                    self.hotRefresh.toolTip = L("热刷新失败")
                     owner.presentError(error)
                 case .success(let result):
-                    let duration = result.duration_ms.map { " · " + String(format: "%.1f 秒", Double($0) / 1000) } ?? ""
+                    let duration = result.duration_ms.map { " · " + String(format: L("%.1f 秒"), Double($0) / 1000) } ?? ""
                     switch result.mode {
-                    case "hot_reload": self.hotRefresh.toolTip = "已热更新 · App 继续运行" + duration
-                    case "layout_refresh": self.hotRefresh.toolTip = "已刷新当前界面" + duration
-                    case "incremental_build": self.hotRefresh.toolTip = "已增量构建并启动 App" + duration
-                    case "superseded": self.hotRefresh.toolTip = "检测到新的保存 · 点击刷新最新版本"
+                    case "hot_reload": self.hotRefresh.toolTip = L("已热更新 · App 继续运行") + duration
+                    case "layout_refresh": self.hotRefresh.toolTip = L("已刷新当前界面") + duration
+                    case "incremental_build": self.hotRefresh.toolTip = L("已增量构建并启动 App") + duration
+                    case "superseded": self.hotRefresh.toolTip = L("检测到新的保存 · 点击刷新最新版本")
                     case "setup":
-                        self.hotRefresh.toolTip = "先构建并启动 Xcode 工程"
+                        self.hotRefresh.toolTip = L("先构建并启动 Xcode 工程")
                         owner.setupNativeRefresh()
                     default:
-                        self.hotRefresh.toolTip = "需要重新构建"
-                        let detail = result.custom_build == true ? "当前 App 由项目自己的构建命令启动，请使用同一流程重新构建。" :
-                            (result.reason ?? "热刷新未完成")
+                        self.hotRefresh.toolTip = L("需要重新构建")
+                        let detail = result.custom_build == true ? L("当前 App 由项目自己的构建命令启动，请使用同一流程重新构建。") :
+                            (result.reason ?? L("热刷新未完成"))
                         owner.presentError(DeviceTools.failure(detail))
                     }
                 }
@@ -215,10 +220,10 @@ final class DeviceShortcuts: NSView {
         guard let owner else { return }
         let panel = IssuePanelSurface()
         let active = owner.isAnnotatingIssue
-        let mark = ActionRow(title: active ? "退出标注模式" : "标注问题",
+        let mark = ActionRow(title: active ? L("退出标注模式") : L("标注问题"),
                              symbol: active ? "xmark.circle" : "mappin.circle",
                              target: self, action: #selector(toggleAnnotation))
-        let all = ActionRow(title: "查看全部问题", symbol: "list.bullet.rectangle",
+        let all = ActionRow(title: L("查看全部问题"), symbol: "list.bullet.rectangle",
                             target: self, action: #selector(openIssueList))
         for row in [all, mark] { panel.addSubview(row) }
         agentActions = panel

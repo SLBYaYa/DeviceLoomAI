@@ -48,7 +48,7 @@ private final class IssueNoteView: NSTextView {
         if string.isEmpty {
             let origin = textContainerOrigin
             let padding = textContainer?.lineFragmentPadding ?? 0
-            "描述这里的问题…".draw(at: CGPoint(x: origin.x + padding, y: origin.y), withAttributes: [
+            L("描述这里的问题…").draw(at: CGPoint(x: origin.x + padding, y: origin.y), withAttributes: [
                 .font: font ?? .systemFont(ofSize: 13), .foregroundColor: NSColor.placeholderTextColor
             ])
         }
@@ -70,12 +70,12 @@ private final class IssueNoteView: NSTextView {
 
 final class IssueAnnotationEditor: NSView, NSTextViewDelegate {
     private let surface = IssuePanelSurface()
-    private let title = NSTextField(labelWithString: "标注问题")
+    private let title = NSTextField(labelWithString: L("标注问题"))
     private let icon = NSImageView()
     private let note = IssueNoteView()
     private let field = NSScrollView()
     private let confirm = NSButton()
-    private lazy var cancel = NSButton(title: "取消", target: self, action: #selector(close))
+    private lazy var cancel = NSButton(title: L("取消"), target: self, action: #selector(close))
     private let status = NSTextField(labelWithString: "")
     private var viewport = CGRect.zero
     private var anchor = CGPoint.zero
@@ -87,7 +87,7 @@ final class IssueAnnotationEditor: NSView, NSTextViewDelegate {
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         icon.image = WorkbenchChrome.icon("ellipsis.bubble")
         icon.contentTintColor = IssuePanelSurface.color(0x2150E0, 0xADC0FF)
-        note.setAccessibilityLabel("问题说明")
+        note.setAccessibilityLabel(L("问题说明"))
         note.delegate = self
         note.font = .systemFont(ofSize: 13)
         note.textColor = .labelColor
@@ -112,8 +112,8 @@ final class IssueAnnotationEditor: NSView, NSTextViewDelegate {
         confirm.imagePosition = .imageLeft
         confirm.imageHugsTitle = true
         confirm.isBordered = false
-        confirm.setAccessibilityLabel("确认标注")
-        confirm.toolTip = "确认标注"
+        confirm.setAccessibilityLabel(L("确认标注"))
+        confirm.toolTip = L("确认标注")
         confirm.target = self
         confirm.action = #selector(save)
         confirm.wantsLayer = true
@@ -212,7 +212,7 @@ final class IssueAnnotationEditor: NSView, NSTextViewDelegate {
             field.backgroundColor = IssuePanelSurface.color(0xF3F5FA, 0x1A1D25)
             field.layer?.borderColor = IssuePanelSurface.color(0xE5EAF4, 0x3D4351).cgColor
             let tint = confirm.isEnabled ? NSColor.white : NSColor.tertiaryLabelColor
-            confirm.attributedTitle = NSAttributedString(string: "保存", attributes: [
+            confirm.attributedTitle = NSAttributedString(string: L("保存"), attributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: tint
             ])
             confirm.contentTintColor = tint
@@ -225,7 +225,7 @@ final class IssueAnnotationEditor: NSView, NSTextViewDelegate {
         note.isEditable = false
         confirm.isEnabled = false
         cancel.isEnabled = false
-        status.stringValue = "正在保存…"
+        status.stringValue = L("正在保存…")
         updateColors()
     }
 
@@ -233,7 +233,7 @@ final class IssueAnnotationEditor: NSView, NSTextViewDelegate {
         note.isEditable = true
         cancel.isEnabled = true
         updateConfirmation()
-        status.stringValue = "保存失败，请重试"
+        status.stringValue = L("保存失败，请重试")
         status.textColor = .systemRed
         startEditing()
     }

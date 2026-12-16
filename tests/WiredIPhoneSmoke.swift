@@ -77,7 +77,7 @@ import AppKit
         eye.performClick(nil)
         workspace.layoutSubtreeIfNeeded()
         guard tile.isPreviewHidden, !tile.bezel.isHidden, tile.displayView.layer?.contents == nil,
-              eye.title.isEmpty, eye.imagePosition == .imageOnly, eye.toolTip == "恢复画面",
+              eye.title.isEmpty, eye.imagePosition == .imageOnly, eye.toolTip == L("恢复画面"),
               tile.frame == originalFrame, tile.bezel.frame == originalBezel,
               tile.convert(eye.bounds, from: eye) == originalEye else {
             throw DeviceTools.failure("Pausing must black out the screen and leave the card and eye button in place. Frames \([originalFrame, originalBezel, originalEye]) became \([tile.frame, tile.bezel.frame, tile.convert(eye.bounds, from: eye)]). Paused \(tile.isPreviewHidden), bezel hidden \(tile.bezel.isHidden), eye title '\(eye.title)', image position \(eye.imagePosition.rawValue), tooltip \(eye.toolTip ?? "")")

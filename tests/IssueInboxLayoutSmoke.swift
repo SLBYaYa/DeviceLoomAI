@@ -20,7 +20,7 @@ import AppKit
         }
 
         IssueInbox.shared.show()
-        guard let window = app.windows.first(where: { $0.title == "DeviceLoomAI · 问题清单" }),
+        guard let window = app.windows.first(where: { $0.title == L("DeviceLoomAI · 问题清单") }),
               let content = window.contentView,
               let table = views(content).compactMap({ $0 as? NSTableView }).first,
               let scroll = table.enclosingScrollView else {
@@ -47,13 +47,13 @@ import AppKit
         }
 
         try verifyList()
-        guard let deleteButton = views(content).compactMap({ $0 as? NSButton }).first(where: { $0.title == "删除…" }),
+        guard let deleteButton = views(content).compactMap({ $0 as? NSButton }).first(where: { $0.title == L("删除…") }),
               !deleteButton.isEnabled else { throw failure("Deletion must be disabled without a selection") }
         table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         window.setContentSize(CGSize(width: 700, height: 380))
         try verifyList()
         guard let imageView = views(content).compactMap({ $0 as? NSImageView }).first(where: {
-            $0.accessibilityLabel() == "带气泡的截图" && $0.image != nil
+            $0.accessibilityLabel() == L("带气泡的截图") && $0.image != nil
         }) else { throw failure("The selected issue did not load its screenshot") }
         let preview = content.convert(imageView.bounds, from: imageView)
         guard preview.width >= 100, preview.height >= 180, content.bounds.contains(preview) else {

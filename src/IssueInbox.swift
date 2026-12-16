@@ -9,9 +9,9 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
         var title: String {
             switch self {
-            case .pending: return "待处理"
-            case .inProgress: return "处理中"
-            case .done: return "已完成"
+            case .pending: return L("待处理")
+            case .inProgress: return L("处理中")
+            case .done: return L("已完成")
             }
         }
     }
@@ -41,18 +41,18 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     private lazy var previewWindow: NSPanel = {
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 680),
                             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        panel.title = "标注截图"
+        panel.title = L("标注截图")
         panel.isReleasedWhenClosed = false
         panel.minSize = NSSize(width: 260, height: 300)
         largeImage.imageScaling = .scaleProportionallyDown
-        largeImage.setAccessibilityLabel("带气泡的标注原图")
+        largeImage.setAccessibilityLabel(L("带气泡的标注原图"))
         panel.contentView = largeImage
         return panel
     }()
     private let note = NSTextField(wrappingLabelWithString: "")
     private let openImage = NSButton()
     private let deleteButton = NSButton()
-    private let count = NSTextField(labelWithString: "0 条问题")
+    private let count = NSTextField(labelWithString: L("0 条问题"))
     private let thumbnails = NSCache<NSString, NSImage>()
     private let loader = DispatchQueue(label: "DeviceLoom.IssueInbox", qos: .utility)
     private var rows: [Issue] = []
@@ -64,17 +64,17 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     override init() {
         super.init()
-        window.title = "DeviceLoomAI · 问题清单"
+        window.title = L("DeviceLoomAI · 问题清单")
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width: 700, height: 380)
         window.delegate = self
         window.center()
         thumbnails.countLimit = 100
 
-        device.addItem(withTitle: "全部设备")
-        device.setAccessibilityLabel("按设备筛选")
-        status.addItem(withTitle: "全部状态")
-        status.setAccessibilityLabel("按状态筛选")
+        device.addItem(withTitle: L("全部设备"))
+        device.setAccessibilityLabel(L("按设备筛选"))
+        status.addItem(withTitle: L("全部状态"))
+        status.setAccessibilityLabel(L("按状态筛选"))
         for state in [Status.pending, .inProgress, .done] {
             status.addItem(withTitle: state.title)
             status.lastItem?.representedObject = state.rawValue
@@ -98,9 +98,9 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         table.rowHeight = 56
         table.usesAlternatingRowBackgroundColors = true
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        for (id, title, width) in [("image", "截图", 56.0), ("name", "设备", 115.0),
-                                   ("time", "时间", 108.0), ("state", "状态", 60.0),
-                                   ("note", "问题说明", 150.0)] {
+        for (id, title, width) in [("image", L("截图"), 56.0), ("name", L("设备"), 115.0),
+                                   ("time", L("时间"), 108.0), ("state", L("状态"), 60.0),
+                                   ("note", L("问题说明"), 150.0)] {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
             column.title = title
             column.width = width
@@ -111,22 +111,22 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         table.dataSource = self
         table.delegate = self
         detail.imageScaling = .scaleProportionallyDown
-        detail.setAccessibilityLabel("带气泡的截图")
+        detail.setAccessibilityLabel(L("带气泡的截图"))
         detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         detail.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         note.maximumNumberOfLines = 6
         note.setContentCompressionResistancePriority(.required, for: .vertical)
-        openImage.title = "打开原图"
+        openImage.title = L("打开原图")
         openImage.bezelStyle = .rounded
         openImage.target = self
         openImage.action = #selector(showOriginal)
         openImage.isEnabled = false
-        deleteButton.title = "删除…"
+        deleteButton.title = L("删除…")
         deleteButton.bezelStyle = .rounded
         deleteButton.hasDestructiveAction = true
         deleteButton.target = self
         deleteButton.action = #selector(confirmDeletion)
-        deleteButton.toolTip = "将选中的问题和标注截图移到废纸篓"
+        deleteButton.toolTip = L("将选中的问题和标注截图移到废纸篓")
         let inspector = NSView()
         let body = NSView()
         let content = NSView()
@@ -223,7 +223,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         for row in rows.reversed() { names[row.device] = row.name }
         let duplicateNames = Dictionary(grouping: names.keys, by: { names[$0] ?? "" })
         device.removeAllItems()
-        device.addItem(withTitle: "全部设备")
+        device.addItem(withTitle: L("全部设备"))
         for (key, name) in names.sorted(by: { ($0.value, $0.key) < ($1.value, $1.key) }) {
             let title = (duplicateNames[name]?.count ?? 0) > 1 ? "\(name) · \(key.suffix(8))" : name
             device.menu?.addItem(withTitle: title, action: nil, keyEquivalent: "").representedObject = key
@@ -240,7 +240,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let target = device.selectedItem?.representedObject as? String
         let state = status.selectedItem?.representedObject as? String
         visible = rows.filter { (target == nil || $0.device == target) && (state == nil || $0.status.rawValue == state) }
-        count.stringValue = "\(visible.count) 条问题"
+        count.stringValue = L("\(visible.count) 条问题")
         table.deselectAll(nil)
         table.reloadData()
         if let selected, let index = visible.firstIndex(where: { $0.id == selected }) {
@@ -263,8 +263,8 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             let button = NSButton(image: image, target: self, action: #selector(previewScreenshot(_:)))
             button.isBordered = false
             button.imageScaling = .scaleProportionallyDown
-            button.toolTip = "点击查看大图"
-            button.setAccessibilityLabel("预览标注截图")
+            button.toolTip = L("点击查看大图")
+            button.setAccessibilityLabel(L("预览标注截图"))
             button.translatesAutoresizingMaskIntoConstraints = false
             cell.addSubview(button)
             NSLayoutConstraint.activate([
@@ -312,7 +312,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     private func updateDetail() {
         let issue = selectedIssue
-        note.stringValue = issue?.note ?? (rows.isEmpty ? "暂无问题标注" : "选择一条问题查看截图")
+        note.stringValue = issue?.note ?? (rows.isEmpty ? L("暂无问题标注") : L("选择一条问题查看截图"))
         detail.image = issue.flatMap { NSImage(contentsOf: $0.screenshot) }
         openImage.isEnabled = detail.image != nil
         deleteButton.isEnabled = issue != nil && !deleting
@@ -325,10 +325,10 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     @objc private func confirmDeletion() {
         guard let issue = selectedIssue, !deleting, window.attachedSheet == nil else { return }
         let alert = NSAlert()
-        alert.messageText = "删除这条问题？"
-        alert.informativeText = "\(issue.name)\n\(issue.note)\n\n问题和截图将移到废纸篓。"
-        alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "移到废纸篓").hasDestructiveAction = true
+        alert.messageText = L("删除这条问题？")
+        alert.informativeText = L("\(issue.name)\n\(issue.note)\n\n问题和截图将移到废纸篓。")
+        alert.addButton(withTitle: L("取消"))
+        alert.addButton(withTitle: L("移到废纸篓")).hasDestructiveAction = true
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertSecondButtonReturn else { return }
             self?.delete(issue)
@@ -358,7 +358,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                     self.updateDetail()
                     self.refreshIfVisible()
                     let alert = NSAlert(error: error)
-                    alert.messageText = "无法删除问题"
+                    alert.messageText = L("无法删除问题")
                     alert.informativeText = error.localizedDescription
                     alert.beginSheetModal(for: self.window)
                 }
