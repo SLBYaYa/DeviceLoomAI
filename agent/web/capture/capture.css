@@ -60,7 +60,9 @@ header p, .muted { color: var(--muted); font-size: 11px; }
 .actions { display: flex; gap: 5px; flex-wrap: wrap; }
 #record { color: var(--blue); background-color: color-mix(in srgb, var(--selected) 75%, transparent); }
 #alert { padding: 7px; margin-top: 7px; background: var(--failure); color: var(--red); overflow-wrap: anywhere; }
-#connection-status { margin-top: 8px; border-radius: 7px; padding: 6px 8px; background: var(--glass); color: var(--muted); font-size: 11px; }
+#connection-status, #android-trust-notice { margin-top: 8px; border-radius: 7px; padding: 6px 8px; background: var(--glass); color: var(--muted); font-size: 11px; }
+#android-trust-notice { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px; }
+#android-trust-action { color: var(--blue); }
 #authorization { margin-left: 5px; color: var(--blue); }
 .setup { margin: 10px 0; font-size: 11px; color: var(--muted); }
 .setup summary { cursor: pointer; }
@@ -68,6 +70,9 @@ header p, .muted { color: var(--muted); font-size: 11px; }
 .setup-row input, .filters input { flex: 1; min-width: 0; }
 .setup-row { margin: 3px 0; }
 .setup-row select { min-width: 0; flex: 1; }
+#ios-https-controls { flex: 1; min-width: 0; margin: 0; }
+#android-https-controls { align-items: center; flex-wrap: wrap; }
+#android-https-name { color: var(--ink); overflow-wrap: anywhere; }
 .auto-https-option { display: flex; align-items: center; gap: 5px; width: fit-content; cursor: pointer; }
 .connection-help { margin: 6px 0; }
 #coverage-list { display: grid; gap: 3px; margin-top: 5px; }

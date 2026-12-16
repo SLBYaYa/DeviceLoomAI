@@ -24,6 +24,9 @@
 </header>
 <div id="alert" role="status" hidden></div>
 <div id="connection-status" hidden><span id="connection-note" role="status"></span><button id="authorization" hidden>打开系统授权</button></div>
+<div id="android-trust-notice" hidden>
+  <span id="android-trust-message" role="status"></span><button id="android-trust-action">打开 Android 证书设置</button>
+</div>
 <details class="setup" id="device-coverage">
   <summary>设备抓包状态</summary>
   <div id="coverage-list"></div>
@@ -37,11 +40,11 @@
     <div class="setup-row"><input id="domains" placeholder="api.example.com, *.example.test"><button id="apply-tls">保存域名</button></div>
     <p id="tls-status" role="status">域名设置会在下次抓包时恢复。</p>
   </div>
-  <div class="setup-row"><select id="trust-device" aria-label="安装调试证书的 iOS 模拟器"></select><button id="trust-ios">安装到模拟器</button><button id="ca">查找证书</button></div>
-  <p id="trust-status" role="status">开始抓包时会自动为接入的 iOS 模拟器准备调试证书。</p>
+  <div class="setup-row"><div class="setup-row" id="ios-https-controls" hidden><select id="trust-device" aria-label="安装调试证书的 iOS 模拟器"></select><button id="trust-ios">安装到模拟器</button></div><button id="ca">查找证书</button></div>
+  <p id="trust-status" role="status" hidden>开始抓包时会自动为接入的 iOS 模拟器准备调试证书。</p>
   <div class="setup-row" id="android-https-controls" hidden>
-    <select id="android-https-device" aria-label="设置 HTTPS 的 Android 模拟器"></select>
-    <button id="android-certificate">打开证书设置</button><button id="android-retry-https">重试 HTTPS</button><button id="android-enable-https">暂停此设备自动解密</button>
+    <span id="android-https-name" hidden></span><select id="android-https-device" aria-label="设置 HTTPS 的 Android 模拟器"></select>
+    <button id="android-certificate">打开 Android 证书设置</button><button id="android-retry-https">重试 HTTPS</button><button id="android-enable-https">暂停此设备自动解密</button>
   </div>
   <p id="android-https-status" role="status" hidden></p>
 </details>

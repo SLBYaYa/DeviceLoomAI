@@ -30,6 +30,8 @@ const expanded = new Set();
 const hostActivity = new Map();
 const details = new Map();
 const httpsActions = new Map();
+const attemptedAndroidCertificateSettings = new Set();
+const openingAndroidCertificateSettings = new Set();
 const clock = new Intl.DateTimeFormat(document.documentElement.lang, {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const pulseLength = 1500;
@@ -77,6 +79,14 @@ function certificateFailure(row) {
 function nextHTTPSRequest(row) {
     return items.find(item => item.device === row.device && item.host === row.host && item.startedAt >= row.startedAt
         && item.kind === 'http' && item.url.startsWith('https://'));
+}
+
+function isBuiltInAndroid(device) {
+    return /^DeviceLoomAI_Android_16_[0-9a-f]{8}$/.test(device?.avdName ?? '');
+}
+
+function androidCaptureName(device) {
+    return isBuiltInAndroid(device) ? uiText('内置 Android 16') : device.name;
 }
 
 function httpsKey(row) { return row.device + '/' + row.host; }
@@ -173,10 +183,9 @@ function renderConnection(content, row) {
         }
         return;
     }
-    const builtInAndroid = /^DeviceLoomAI_Android_16_[0-9a-f]{8}$/.test(device?.avdName ?? '');
-    if (live && builtInAndroid && automatic === 'passthrough' && !rejected) {
+    if (live && isBuiltInAndroid(device) && automatic === 'passthrough' && !rejected) {
         help(uiText('内置 Android 将在后续新连接上自动重试。首次调试时，请在 Android 设置中信任调试证书。'));
-        click(content, uiText('设置 Android HTTPS'), () => selectAndroidHTTPS(device.udid));
+        click(content, uiText('打开 Android 证书设置'), () => void openAndroidCertificateSettings(device));
         return;
     }
     if (live && device.avdName && rejected) {
@@ -184,7 +193,7 @@ function renderConnection(content, row) {
         const staged = certificate?.avd === device.avdName && certificate.status === 'ready';
         help(staged ? uiText('Android 未接受调试证书。证书已放到模拟器下载目录，可在系统设置中安装。')
             : uiText('Android App 未接受调试证书。请检查模拟器证书和 App 的 Debug 信任设置。'));
-        click(content, uiText('设置 Android HTTPS'), () => selectAndroidHTTPS(device.udid));
+        click(content, uiText('打开 Android 证书设置'), () => void openAndroidCertificateSettings(device));
         return;
     }
     if (!configured && automatic === 'passthrough') {
@@ -667,11 +676,54 @@ function refreshNetworkControls() {
     profile.disabled = !active;
 }
 
-function selectAndroidHTTPS(device) {
+async function openAndroidCertificateSettings(device) {
+    if (!device?.avdName || openingAndroidCertificateSettings.has(device.avdName)) return;
+    const key = device.udid;
+    openingAndroidCertificateSettings.add(device.avdName);
+    attemptedAndroidCertificateSettings.add(device.avdName);
     byId('tls-settings').open = true;
-    byId('android-https-device').value = device;
+    byId('android-https-device').value = key;
     updateAndroidHTTPSControls();
-    byId('android-certificate').focus();
+    try {
+        await rpc('prepareAndroidCertificate', {device: key});
+        if (byId('android-https-device').value === key) {
+            byId('android-https-status').textContent = uiText('在 Android 中打开更多安全和隐私设置 → 加密与凭据 → 安装证书 → CA 证书。确认后点击文件选择器左上角菜单，切到 Downloads 并选择 DeviceLoomAI-Capture.crt。');
+        }
+    } catch (error) { showError(error); }
+    finally {
+        openingAndroidCertificateSettings.delete(device.avdName);
+        updateAndroidHTTPSControls();
+    }
+}
+
+function updateAndroidCertificateNotice(devices) {
+    const {running, stopping, automaticHTTPS, state} = snapshot;
+    const android = running && !stopping ? devices.filter(device => device.avdName && device.state === 'active') : [];
+    const readHTTPS = new Map();
+    const readingDevices = new Set();
+    for (const row of items) {
+        if (row.kind !== 'http' || !row.url.startsWith('https://')) continue;
+        const key = httpsKey(row);
+        readHTTPS.set(key, Math.max(row.startedAt, readHTTPS.get(key) ?? 0));
+        readingDevices.add(row.device);
+    }
+    const unresolved = items.filter(row => (readHTTPS.get(httpsKey(row)) ?? 0) < row.startedAt);
+    const rejections = unresolved.filter(certificateFailure);
+    const needsCertificate = android.filter(device => rejections.some(row => row.device === device.udid)
+        || (isBuiltInAndroid(device) && !readingDevices.has(device.udid)
+            && unresolved.some(row => row.device === device.udid && row.kind === 'tunnel' && row.diagnostic === 'auto_tls_passthrough')));
+    const selectedDevice = byId('android-https-device').value;
+    const target = needsCertificate.find(device => device.udid === selectedDevice) ?? needsCertificate[0];
+    byId('android-trust-notice').hidden = !target;
+    byId('android-trust-message').textContent = rejections.some(row => row.device === target?.udid)
+        ? uiText('Android App 未接受调试证书。') : uiText('Android HTTPS 仍在加密透传。');
+    byId('android-trust-action').onclick = () => void openAndroidCertificateSettings(target);
+    const fresh = Date.now() / 1000 - 15;
+    const automaticTarget = automaticHTTPS && needsCertificate.find(device => isBuiltInAndroid(device)
+        && state.automaticHTTPS?.androidDisabled?.[device.udid] !== device.avdName
+        && !attemptedAndroidCertificateSettings.has(device.avdName) && !readingDevices.has(device.udid)
+        && rejections.some(row => row.device === device.udid && row.startedAt >= fresh));
+    if (automaticTarget) void openAndroidCertificateSettings(automaticTarget);
 }
 
 function updateAndroidHTTPSControls() {
@@ -683,7 +735,7 @@ function updateAndroidHTTPSControls() {
     const button = byId('android-enable-https');
     button.textContent = enabled ? uiText('暂停此设备自动解密') : uiText('恢复此设备自动解密');
     button.disabled = !automatic;
-    byId('android-certificate').disabled = !active;
+    byId('android-certificate').disabled = !active || openingAndroidCertificateSettings.has(device.avdName);
     byId('android-retry-https').disabled = !automatic;
     const help = byId('android-https-status');
     if (help.dataset.device !== key || help.dataset.enabled !== String(enabled)) {
@@ -805,11 +857,17 @@ function update(state) {
         const ios = devices.filter(d => d.platform === 'ios' && d.state === 'active');
         byId('trust-device').replaceChildren(new Option(uiText('选择 iOS 模拟器'), ''), ...ios.map(d => new Option(d.name, d.udid)));
         if (ios.some(d => d.udid === oldTrust)) byId('trust-device').value = oldTrust;
+        byId('ios-https-controls').hidden = !ios.length;
+        byId('trust-status').hidden = !ios.length;
         const android = devices.filter(d => d.avdName && d.state === 'active');
         const androidSelect = byId('android-https-device');
         const androidPrevious = androidSelect.value;
-        androidSelect.replaceChildren(...android.map(d => new Option(d.name, d.udid)));
+        androidSelect.replaceChildren(...android.map(d => new Option(androidCaptureName(d), d.udid)));
         if (android.some(d => d.udid === androidPrevious)) androidSelect.value = androidPrevious;
+        androidSelect.hidden = android.length === 1;
+        const androidName = byId('android-https-name');
+        androidName.hidden = android.length !== 1;
+        androidName.textContent = android.length === 1 ? androidCaptureName(android[0]) : '';
         byId('android-https-controls').hidden = !android.length;
         byId('android-https-status').hidden = !android.length;
         const connectedDevices = devices.filter(d => d.state === 'active');
@@ -832,6 +890,7 @@ function update(state) {
     byId('connection-note').textContent = notices.join(' ');
     byId('authorization').hidden = !awaitingApproval;
     showError(state.error);
+    updateAndroidCertificateNotice(devices);
     if (first && state.showResponse && items.some(isRequest)) {
         const row = items.find(item => isRequest(item) && accepts(item));
         if (row) {
@@ -962,12 +1021,9 @@ byId('auto-https').onchange = async event => {
     }
 };
 byId('android-https-device').onchange = updateAndroidHTTPSControls;
-byId('android-certificate').onclick = async () => {
-    const device = byId('android-https-device').value;
-    try {
-        await rpc('prepareAndroidCertificate', {device});
-        byId('android-https-status').textContent = uiText('已将 DeviceLoomAI-Capture.crt 复制到下载目录。请在模拟器的安全设置中选择安装 CA 证书。');
-    } catch (error) { showError(error); }
+byId('android-certificate').onclick = () => {
+    const device = snapshot?.state.devices?.find(item => item.udid === byId('android-https-device').value);
+    void openAndroidCertificateSettings(device);
 };
 byId('android-retry-https').onclick = async () => {
     try {

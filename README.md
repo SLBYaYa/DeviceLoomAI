@@ -8,9 +8,13 @@ When the same screen behaves differently on iOS and Android, compare requests, r
 
 ![DeviceLoomAI with an iPhone simulator, an unfolded iPhone Duo, built-in Android 16, a screen annotation, and network capture](docs/screenshots/workspace-dark.png)
 
+## What's new in v0.3.2
+
+- **Android HTTPS setup in the capture panel.** The panel identifies the built-in emulator, shows when HTTPS remains encrypted, and links directly to Android certificate settings. The [setup guide](#android-https-setup) covers first-time certificate trust and how to verify a new request.
+
 ## What's new in v0.3.1
 
-- **Built-in Android HTTPS recovery.** A new capture retries HTTPS domains that previously fell back to encrypted passthrough. The workbench prepares the debug certificate in Android Downloads and retries failed handshakes on later connections. Android app debug builds must trust the capture certificate. [Android debug certificate configuration](https://developer.android.com/privacy-and-security/security-config#debug-overrides)
+- **Built-in Android HTTPS recovery.** A new capture retries HTTPS domains that previously fell back to encrypted passthrough. The workbench prepares the debug certificate in Android Downloads. HTTPS capture runs automatically when the app already trusts that certificate. [Android HTTPS setup](#android-https-setup)
 
 [Download the latest release for macOS on Apple silicon](https://github.com/SLBYaYa/DeviceLoomAI/releases/latest)
 
@@ -33,10 +37,24 @@ When the same screen behaves differently on iOS and Android, compare requests, r
 
 ### Network capture and API comparison
 
-- Start capture for running iOS and Android simulators with one click. DeviceLoomAI attempts to decrypt new HTTPS connections and remembers domains that decrypt successfully. It prepares the debug certificate on iOS simulators. If an Android app rejects the certificate, the workbench prepares it and provides device-level setup controls. Failed handshakes fall back to encrypted passthrough and show the reason in the request details.
+- Start capture for running iOS and Android simulators with one click. DeviceLoomAI attempts to decrypt new HTTPS connections and remembers domains that decrypt successfully. It prepares the debug certificate on iOS simulators and offers [Android HTTPS setup](#android-https-setup) when needed. Failed handshakes fall back to encrypted passthrough and show the reason in the request details.
 - Expand requests by domain or switch to a timeline. Filter by device, method, status, or keyword. Domains briefly highlight as new requests arrive. Inspect headers, bodies, HTTP status, failure reasons, and timing by phase. View WebSocket and server-sent event (SSE) messages as they arrive.
 - Copy redacted cURL, Fetch, Swift, or Python snippets. Pin requests, take notes, and link requests to issue annotations. Import and export HAR files, save capture sessions, and compare endpoints, response fields, failures, and timings across two devices.
 - Edit and resend requests manually, simulate slow networks per device, set up local mock responses, and use request or response breakpoints. [Network capture guide](docs/DESKTOP.md#网络抓包)
+
+#### Android HTTPS setup
+
+DeviceLoomAI sets up the proxy and attempts HTTPS decryption for new connections automatically. Domains are handled as the app connects. The built-in emulator has its own data disk, so certificates installed on another emulator stay with that emulator.
+
+On Android 11 and later, adding a CA to the emulator's user trust store requires confirmation in Android Settings. Do this once per emulator for the current capture certificate if your debug build trusts user-added CAs. [Android certificate installation](https://developer.android.com/reference/android/security/KeyChain#createInstallIntent())
+
+1. Start capture and click **Open Android Certificate Settings** for the emulator. In Android, open **More security & privacy → Encryption & credentials → Install a certificate → CA certificate**, then confirm the system prompt.
+2. In the file picker, tap the menu in the top-left, choose **Downloads**, and select **`DeviceLoomAI-Capture.crt`**. The picker can open at an empty **Recent** view even when the file has been prepared.
+3. Return to the app and make a new request. A decrypted request shows its method, path, and HTTP status. Earlier TLS entries stay in the capture history. If new requests still tunnel after installation, click **Retry HTTPS** for the emulator and relaunch the debug app to establish fresh connections.
+
+For a debug build you control, you can skip the emulator-wide certificate installation by bundling the capture CA in that build's [Network Security Configuration](https://developer.android.com/privacy-and-security/security-config#debug-overrides). In **Capture → HTTPS Decryption**, use **Show Certificate** to locate the public CA, then reference it under `debug-overrides` in the debug variant. Use `overridePins="false"` to preserve any configured certificate pins. If the capture CA changes, update the debug build's bundled certificate.
+
+An app's separate HTTP or WebSocket client can use its own trust store or certificate pins. If that client rejects the capture CA, DeviceLoomAI can show the encrypted connection while the app continues to use its own trust policy. [Android certificate trust and pinning](https://developer.android.com/privacy-and-security/security-config#CertificatePinning)
 
 ### Database inspection
 
