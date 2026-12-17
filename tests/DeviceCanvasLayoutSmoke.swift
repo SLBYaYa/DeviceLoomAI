@@ -3,6 +3,7 @@ import IOSurface
 
 @main struct DeviceCanvasLayoutSmoke {
     static func main() throws {
+        _ = NSApplication.shared
         let previews = zip([0.46, 0.46, 0.69, 0.56] as [CGFloat],
                            [BezelView.DeviceStyle.iphone, .iphone, .duoCover, .android]).map {
             DeviceCanvasLayout.Preview(aspect: $0.0, style: $0.1)
@@ -30,24 +31,18 @@ import IOSurface
             throw DeviceTools.failure("Fit All must respect different device shapes")
         }
         let tile = SimTile(device: nil, name: "Layout Test", udid: UUID().uuidString, index: 1)
-        tile.appearance = NSAppearance(named: .aqua)
         tile.frame = NSRect(x: 0, y: 0, width: 302, height: 750)
         guard let screen = IOSurface(properties: [.width: 390, .height: 844, .bytesPerElement: 4]) else {
             throw DeviceTools.failure("Cannot create layout test framebuffer")
         }
         tile.setSurfaceAspect(screen)
         tile.layoutSubtreeIfNeeded()
-        guard let cardSurface = tile.layer?.sublayers?.first as? CAGradientLayer,
-              cardSurface.name == "deviceCardSurface", cardSurface.frame == tile.bounds,
-              cardSurface.cornerRadius == tile.layer?.cornerRadius,
-              let stops = cardSurface.colors as? [CGColor], stops.count == 2,
-              stops.allSatisfy({ $0.alpha > 0 && $0.alpha <= 1 }),
-              stops.allSatisfy({ ($0.alpha == 1) == NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }) else {
-            throw DeviceTools.failure("The card surface must cover the tile behind its controls and respect reduced transparency")
-        }
-        tile.appearance = NSAppearance(named: .darkAqua)
-        guard let darkStops = cardSurface.colors as? [CGColor], darkStops != stops else {
-            throw DeviceTools.failure("The card surface must update its tint in dark appearance")
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            tile.appearance = NSAppearance(named: appearance)
+            guard let layer = tile.layer, (layer.backgroundColor?.alpha ?? 0) == 0, layer.borderWidth == 0,
+                  layer.sublayers?.contains(where: { $0.name == "deviceCardSurface" }) != true else {
+                throw DeviceTools.failure("The workspace must show through behind the device in \(appearance.rawValue)")
+            }
         }
         guard let shortcuts = tile.subviews.compactMap({ $0 as? DeviceShortcuts }).first else {
             throw DeviceTools.failure("Cannot find shortcut bar")
@@ -57,38 +52,37 @@ import IOSurface
             return view.subviews.flatMap(shortcutButtons)
         }
         let buttons = shortcutButtons(in: shortcuts)
-        let headerIDs = ["deviceCardMini", "deviceCardFocus"]
-        let headerButtons = shortcutButtons(in: tile).filter { button in
-            headerIDs.contains { $0 == button.accessibilityIdentifier() }
+        let dockIDs = ["deviceHomeShortcut", "deviceRotate", "devicePreviewVisibility", "deviceCardActions", "deviceShutdown"]
+        guard shortcutButtons(in: tile) == buttons,
+              buttons.sorted(by: { $0.frame.minX < $1.frame.minX }).compactMap({ $0.accessibilityIdentifier() }) == dockIDs,
+              buttons.first?.image === WorkbenchChrome.icon("house") else {
+            throw DeviceTools.failure("The bottom dock must contain Home, rotate, preview, menu, and power, in that order")
         }
-        guard headerButtons.count == 2, Set(headerButtons.map(\.frame.size)) == [CGSize(width: 26, height: 26)],
-              headerButtons.allSatisfy({ $0.image?.size == WorkbenchChrome.iconBox }) else {
-            throw DeviceTools.failure("The device header must contain the focus and floating-window controls")
+        func menuItems(in menu: NSMenu?) -> [NSMenuItem] {
+            menu?.items.flatMap { [$0] + menuItems(in: $0.submenu) } ?? []
         }
-        guard let actionGroup = headerButtons[0].superview?.superview,
-              actionGroup.identifier?.rawValue == "deviceCardActionGroup",
-              let glass = actionGroup.subviews.compactMap({ $0 as? WorkbenchGlass }).first,
-              actionGroup.bounds == glass.frame else {
-            throw DeviceTools.failure("The header controls must share a glass background")
-        }
-        guard let focusButton = headerButtons.first(where: { $0.accessibilityIdentifier() == "deviceCardFocus" }) else {
-            throw DeviceTools.failure("Cannot find the header focus control")
+        let menu = menuItems(in: tile.menu)
+        let menuKeys = Set(menu.compactMap { $0.representedObject as? String })
+        guard Set(["focusPreview", "floatPreview", "hotRefresh", "annotateIssue", "issueList", "record", "screenshot"]).isSubset(of: menuKeys),
+              let focus = menu.first(where: { $0.representedObject as? String == "focusPreview" }),
+              let target = focus.target as? DeviceMenu, let action = focus.action else {
+            throw DeviceTools.failure("View modes, debugging, annotation, and media actions must remain in the device menu")
         }
         tile.onFocus = { [weak tile] in tile?.isFocused.toggle() }
-        focusButton.performClick(nil)
-        guard tile.isFocused, focusButton.toolTip == L("返回所有设备") else {
-            throw DeviceTools.failure("The header focus control did not switch to the restore action")
+        guard NSApp.sendAction(action, to: target, from: focus), tile.isFocused,
+              target.validateMenuItem(focus), focus.title == L("返回所有设备") else {
+            throw DeviceTools.failure("The focus menu item did not switch to the restore action")
         }
-        focusButton.performClick(nil)
-        guard !tile.isFocused, focusButton.toolTip == L("放大设备") else {
-            throw DeviceTools.failure("The header focus control did not restore the device grid")
+        guard NSApp.sendAction(action, to: target, from: focus), !tile.isFocused,
+              target.validateMenuItem(focus), focus.title == L("放大设备") else {
+            throw DeviceTools.failure("The focus menu item did not restore the device grid")
         }
-        let dockIDs = Set(buttons.compactMap { $0.accessibilityIdentifier() })
-        guard !dockIDs.contains("deviceCardFocus"), dockIDs.contains("deviceCardActions"),
-              !dockIDs.contains("deviceRecording"), !dockIDs.contains("deviceScreenshot"),
-              tile.menu?.items.contains(where: { $0.representedObject as? String == "record" }) == true,
-              tile.menu?.items.contains(where: { $0.representedObject as? String == "screenshot" }) == true else {
-            throw DeviceTools.failure("The device menu must be in the dock, with screenshot and recording inside the menu")
+        let duo = SimTile(device: nil, name: "Duo", udid: UUID().uuidString, index: 2, foldable: true)
+        duo.updateFoldPose("half-open", angle: 90)
+        let poses = menuItems(in: duo.menu).filter { ["closed", "half-open", "open"].contains($0.representedObject as? String ?? "") }
+        guard poses.count == 3, let halfOpen = poses.first(where: { $0.representedObject as? String == "half-open" }),
+              let foldMenu = halfOpen.target as? DeviceMenu, foldMenu.validateMenuItem(halfOpen), halfOpen.state == .on else {
+            throw DeviceTools.failure("The Duo menu must expose and identify the active folding posture")
         }
         for available in [680.0, 1000.0, 2000.0, 3000.0] {
             let minimum = WorkspaceDivider.width(0, available: available)
@@ -98,7 +92,7 @@ import IOSurface
                 throw DeviceTools.failure("Resizing the sidebar must leave room for the device canvas")
             }
         }
-        guard buttons.count == 7, Set(buttons.map(\.frame.size)).count == 1,
+        guard Set(buttons.map(\.frame.size)).count == 1,
               buttons.allSatisfy({ $0.imagePosition == .imageOnly && $0.title.isEmpty && $0.image?.size == WorkbenchChrome.iconBox }),
               buttons.allSatisfy({ shortcuts.bounds.contains(shortcuts.convert($0.bounds, from: $0)) }) else {
             throw DeviceTools.failure("The shortcut bar must align its icon buttons and keep them within the dock")
@@ -125,12 +119,8 @@ import IOSurface
         }
         tile.frame.size.width = DeviceCanvasLayout.minimumWidth
         tile.layoutSubtreeIfNeeded()
-        let headerFrames = headerButtons.map { tile.convert($0.bounds, from: $0) }
-        guard cardSurface.frame == tile.bounds, headerFrames.allSatisfy(tile.bounds.contains),
-              zip(headerFrames, headerFrames.dropFirst()).allSatisfy({ !$0.intersects($1) }) else {
-            throw DeviceTools.failure("Device header buttons must remain distinct and inside a narrow card")
-        }
-        guard buttons.allSatisfy({ $0.imagePosition == .imageOnly && shortcuts.bounds.contains(shortcuts.convert($0.bounds, from: $0)) }) else {
+        guard buttons.allSatisfy({ $0.imagePosition == .imageOnly && shortcuts.bounds.contains(shortcuts.convert($0.bounds, from: $0)) }),
+              zip(buttons, buttons.dropFirst()).allSatisfy({ !$0.frame.intersects($1.frame) }) else {
             throw DeviceTools.failure("The narrow dock must retain every shortcut as an icon")
         }
         guard let power = shortcuts.subviews.compactMap({ $0 as? NSButton }).first(where: {
@@ -157,6 +147,6 @@ import IOSurface
         guard !tile.isPreviewHidden, blackout.isHidden, eye.title.isEmpty else {
             throw DeviceTools.failure("Resuming must reveal the screen and keep the button icon-only")
         }
-        print("Verified sidebar width, light and dark card surfaces, dock controls, and stable previews during rotation and pause.")
+        print("Verified transparent device backgrounds, five dock controls, menu actions, and stable previews during rotation and pause.")
     }
 }

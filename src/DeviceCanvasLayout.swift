@@ -6,7 +6,7 @@ struct DeviceCanvasLayout {
     static let maximumWidth: CGFloat = 546
     static let gap: CGFloat = 12
     static let sideInset: CGFloat = 12
-    static let previewTopInset: CGFloat = 39
+    static let previewTopInset: CGFloat = 32
     static let dockBottomInset: CGFloat = 9
 
     struct Preview {

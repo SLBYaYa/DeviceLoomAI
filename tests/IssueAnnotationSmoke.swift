@@ -65,6 +65,9 @@ import Cocoa
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         func views(_ parent: NSView) -> [NSView] { [parent] + parent.subviews.flatMap(views) }
+        func menuItems(_ menu: NSMenu?) -> [NSMenuItem] {
+            menu?.items.flatMap { [$0] + menuItems($0.submenu) } ?? []
+        }
         func editorViews() -> [NSView] { app.windows.compactMap(\.contentView).flatMap(views) }
         func capture(_ view: NSView, as name: String) throws {
             guard let directory = ProcessInfo.processInfo.environment["SIMGRID_TEST_ISSUE_PREVIEWS"],
@@ -85,33 +88,21 @@ import Cocoa
             window.contentView = tile
             window.makeKeyAndOrderFront(nil)
             tile.layoutSubtreeIfNeeded()
-            let refresh = views(tile).compactMap { $0 as? NSButton }.first {
-                $0.accessibilityIdentifier() == "nativeHotRefresh"
-            }
-            if phone == nil {
-                guard let refresh, !refresh.isHidden, refresh.bounds.width > 18,
-                      tile.bounds.contains(tile.convert(refresh.bounds, from: refresh)) else {
-                    throw DeviceTools.failure("Native refresh must fit in the simulator's shortcut row")
-                }
-            } else if refresh != nil {
-                throw DeviceTools.failure("Native refresh must be limited to simulators")
+            let entries = menuItems(tile.menu)
+            guard entries.contains(where: { $0.representedObject as? String == "hotRefresh" }) == (phone == nil) else {
+                throw DeviceTools.failure("Native refresh must be in the iOS simulator menu")
             }
             let devicePoint = CGPoint(x: tile.displayView.bounds.width * corner.x, y: tile.displayView.bounds.height * corner.y)
             let event = NSEvent.mouseEvent(with: .leftMouseDown, location: tile.displayView.convert(devicePoint, to: nil),
                                            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                                            context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-            guard let agent = views(tile).compactMap({ $0 as? NSButton }).first(where: { $0.accessibilityLabel() == "Agent" })
-            else { throw DeviceTools.failure("Missing Agent button") }
-            agent.performClick(nil)
-            guard let mark = views(tile).compactMap({ $0 as? NSButton }).first(where: { $0.title == L("标注问题") }),
-                  tile.bounds.contains(tile.convert(mark.bounds, from: mark)) else {
-                throw DeviceTools.failure("Agent actions extend outside the device card")
+            guard let mark = entries.first(where: { $0.representedObject as? String == "annotateIssue" }),
+                  let action = mark.action, app.sendAction(action, to: mark.target, from: mark), tile.isAnnotatingIssue,
+                  let menuButton = views(tile).compactMap({ $0 as? WorkbenchButton }).first(where: {
+                      $0.accessibilityIdentifier() == "deviceCardActions"
+                  }), menuButton.isAccent else {
+                throw DeviceTools.failure("The Agent menu did not activate annotation and highlight the menu button")
             }
-            guard window.firstResponder !== mark else {
-                throw DeviceTools.failure("Opening Agent actions with the pointer shows an unsolicited focus ring")
-            }
-            if theme == .aqua, save { try capture(tile, as: "agent-menu") }
-            mark.performClick(nil)
             tile.mouseDown(with: event)
             guard let field = try await waitFor({ editorViews().compactMap { $0 as? NSTextView }
                 .first { $0.accessibilityLabel() == L("问题说明") && $0.window?.isVisible == true } }) else {

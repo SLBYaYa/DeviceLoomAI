@@ -1,7 +1,7 @@
 import Cocoa
 import UniformTypeIdentifiers
 
-final class DeviceMenu: NSObject {
+final class DeviceMenu: NSObject, NSMenuItemValidation {
     private weak var tile: SimTile?
     private let jobs = DispatchQueue(label: "SimGrid.device.actions", qos: .userInitiated)
     private let id: String
@@ -9,6 +9,8 @@ final class DeviceMenu: NSObject {
     private let android: Bool
     private var captureItems: [NSMenuItem] = []
     private var shuttingDown = false
+    private var refreshingCode = false
+    private var refreshFeedback: String?
 
     init(tile: SimTile) {
         self.tile = tile
@@ -39,6 +41,13 @@ final class DeviceMenu: NSObject {
     }
 
     func populate(_ menu: NSMenu) {
+        item(L("放大设备"), "focusPreview", in: menu)
+        item(L("缩为悬浮小窗"), "floatPreview", in: menu)
+        if tile?.supportsFolding == true {
+            group(L("折叠姿态"), [(L("合上"), "closed"), (L("半开"), "half-open"), (L("展开"), "open")], in: menu)
+        }
+        group("Agent", [(L("标注问题"), "annotateIssue"), (L("查看全部问题"), "issueList")], in: menu)
+        menu.addItem(.separator())
         item(L("查看数据库…"), "database", in: menu)
         if tile?.wiredIPhone != nil {
             item(L("保存截图…"), "screenshot", in: menu)
@@ -59,7 +68,7 @@ final class DeviceMenu: NSObject {
         captureItems.append(capture)
         item(L("添加文字断言…"), "captureAssertion", in: recorder)
         group(L("查看与调试"), [(L("实时设备日志"), "logs"), (L("读取 UI 树"), "tree"), (L("运行中的应用"), "runningApps")] +
-            (android ? [(L("崩溃日志"), "crashes")] : [(L("构建并启动 Xcode 工程…"), "xcodeBuild"),
+            (android ? [(L("崩溃日志"), "crashes")] : [(L("热刷新"), "hotRefresh"), (L("构建并启动 Xcode 工程…"), "xcodeBuild"),
                 (L("使用项目 Make 构建并启动…"), "makeBuild"), (L("SwiftUI 热更新…"), "swiftUIReload"),
              (L("记录源码断点调用栈…"), "breakpoint"), (L("导出诊断包…"), "diagnose")]), in: menu)
         group(L("应用"), [(L("打开网址或深层链接…"), "url"), (L("安装应用…"), "install"), (L("启动应用…"), "launch"),
@@ -68,9 +77,6 @@ final class DeviceMenu: NSObject {
               (android ? [(L("返回"), "back"), (L("最近任务"), "recents")] :
                 [(L("设置 GPS 位置…"), "location"), (L("清除 GPS 位置"), "clearGPS"), (L("导入照片或视频…"), "media"),
                  (L("推送通知…"), "push"), (L("增大系统字号"), "larger"), (L("减小系统字号"), "smaller")]), in: menu)
-        if tile?.supportsFolding == true {
-            group(L("折叠姿态"), [(L("合上"), "closed"), (L("半开"), "half-open"), (L("展开"), "open")], in: menu)
-        }
         if android {
             let emulator = id.hasPrefix("emulator-")
             group(L("Android 调试"), [(L("初始化 UI 桥接…"), "androidInit"), (L("固定为竖屏"), "portrait"),
@@ -97,6 +103,29 @@ final class DeviceMenu: NSObject {
         menu.addItem(.separator())
         AppAppearance.shared.addSubmenu(to: menu)
         item(L("复制设备 ID"), "copy", in: menu)
+    }
+
+    func validateMenuItem(_ entry: NSMenuItem) -> Bool {
+        guard let tile, let key = entry.representedObject as? String else { return false }
+        switch key {
+        case "focusPreview":
+            entry.title = tile.isFocused ? L("返回所有设备") : L("放大设备")
+            return !tile.isMini && tile.onFocus != nil
+        case "floatPreview":
+            return !tile.isMini && tile.onMini != nil
+        case "annotateIssue":
+            entry.title = tile.isAnnotatingIssue ? L("退出标注模式") : L("标注问题")
+        case "hotRefresh":
+            entry.title = refreshingCode ? L("正在刷新") : L("热刷新")
+            entry.toolTip = refreshFeedback
+            return !refreshingCode
+        case "closed", "half-open", "open":
+            entry.state = tile.foldPose == key ? .on : .off
+            entry.toolTip = entry.state == .on ? tile.hingeAngle.map { String(format: L("设备回读 %.1f°"), $0) } : nil
+            return !tile.geometryAction
+        default: break
+        }
+        return true
     }
 
     private func ask(_ label: String, hint: String = "", value: String = "") -> String? {
@@ -249,6 +278,11 @@ final class DeviceMenu: NSObject {
     @objc private func performAction(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String else { return }
         switch key {
+        case "focusPreview": tile?.onFocus?()
+        case "floatPreview": tile?.onMini?()
+        case "annotateIssue": tile?.toggleIssueAnnotation()
+        case "issueList": IssueInbox.shared.show()
+        case "hotRefresh": refreshCode()
         case "database": tile?.onDatabase?()
         case "closed", "half-open", "open":
             changePosture([key], sender: sender)
@@ -506,7 +540,53 @@ final class DeviceMenu: NSObject {
         }
     }
 
-    func startXcodeBuild(usingMake: Bool = false) {
+    private struct RefreshResult: Decodable {
+        let mode: String
+        let reason: String?
+        let custom_build: Bool?
+        let duration_ms: Int?
+    }
+
+    private func refreshCode() {
+        guard !refreshingCode else { return }
+        let root = DeviceTools.projectRoot()
+        let python = root.appendingPathComponent("build/agent-venv/bin/python")
+        let script = root.appendingPathComponent("agent/ci.py")
+        guard FileManager.default.isExecutableFile(atPath: python.path) else {
+            tile?.presentError(DeviceTools.failure(L("请先在 DeviceLoomAI 项目目录运行 ./scripts/setup.sh。")))
+            return
+        }
+        refreshingCode = true
+        refreshFeedback = nil
+        let device = id
+        job(onFailure: { [weak self] in
+            self?.refreshingCode = false
+            self?.refreshFeedback = L("热刷新失败")
+        }, {
+            let data = try DeviceTools.run(python.path, [script.path, "refresh", "--device", device])
+            return try JSONDecoder().decode(RefreshResult.self, from: data)
+        }) { [weak self] result in
+            guard let self else { return }
+            self.refreshingCode = false
+            let duration = result.duration_ms.map { " · " + String(format: L("%.1f 秒"), Double($0) / 1000) } ?? ""
+            switch result.mode {
+            case "hot_reload": self.refreshFeedback = L("已热更新 · App 继续运行") + duration
+            case "layout_refresh": self.refreshFeedback = L("已刷新当前界面") + duration
+            case "incremental_build": self.refreshFeedback = L("已增量构建并启动 App") + duration
+            case "superseded": self.refreshFeedback = L("检测到新的保存 · 点击刷新最新版本")
+            case "setup":
+                self.refreshFeedback = L("先构建并启动 Xcode 工程")
+                self.startXcodeBuild()
+            default:
+                self.refreshFeedback = L("需要重新构建")
+                let detail = result.custom_build == true ? L("当前 App 由项目自己的构建命令启动，请使用同一流程重新构建。") :
+                    (result.reason ?? L("热刷新未完成"))
+                self.tile?.presentError(DeviceTools.failure(detail))
+            }
+        }
+    }
+
+    private func startXcodeBuild(usingMake: Bool = false) {
         let types = ["xcodeproj", "xcworkspace"].compactMap { UTType(filenameExtension: $0) }
         guard let project = file(L("选择 Xcode 工程"), types: types),
               let scheme = ask(L("选择构建 Scheme"), hint: project.lastPathComponent,

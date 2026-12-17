@@ -8,22 +8,15 @@ import ObjectiveC
 @_silgen_name("SGFetchBooted") func SGFetchBooted() -> NSArray?
 @_silgen_name("SGFrameForSize") func SGFrameForSize(_ dev: AnyObject, _ width: Int32, _ height: Int32) -> AnyObject?
 
-// MARK: - Tile (card with phone bezel + live IOSurface)
+// MARK: - Device preview
 
 final class SimTile: NSView {
-    private static let cardHighlight = IssuePanelSurface.color(0xFCFCFD, 0x313337)
-    private static let cardTint = IssuePanelSurface.color(0xF2F4F7, 0x222427)
     let displayView = NSView(frame: .zero)
     let bezel = BezelView()
-    private let cardSurface = CAGradientLayer()
     private let rotatedScreen = CALayer()
     private let previewBlackout = CALayer()
     private let contact = CALayer()
     private let resources = WorkbenchButton(symbol: "ellipsis.circle", label: L("设备操作"))
-    private lazy var focusButton = WorkbenchButton(symbol: "arrow.up.left.and.arrow.down.right", label: L("放大设备"),
-                                                   target: self, action: #selector(focusDevice))
-    private lazy var foldButton = WorkbenchButton(symbol: "rectangle.portrait.on.rectangle.portrait",
-                                                   label: L("展开设备"), target: self, action: #selector(toggleFold))
     private let resourcesMenu = NSMenu()
     var device: AnyObject?
     var deviceName = "?"
@@ -48,7 +41,6 @@ final class SimTile: NSView {
     var pendingWorkflowSnapshot: DispatchWorkItem?
     private lazy var deviceMenu = DeviceMenu(tile: self)
     private lazy var shortcuts = DeviceShortcuts(owner: self, resources: resources)
-    func setupNativeRefresh() { deviceMenu.startXcodeBuild() }
     private var issueEditor: IssueAnnotationEditor?
     private let issuePin = CALayer()
     private var issuePoint: CGPoint?
@@ -94,17 +86,7 @@ final class SimTile: NSView {
     var canShutDown: Bool { wiredIPhone == nil && (android?.supportsResourceTuning ?? true) }
     var onFocus: (() -> Void)?
     var onDatabase: (() -> Void)?
-    var isFocused = false {
-        didSet {
-            guard isFocused != oldValue else { return }
-            let label = isFocused ? L("返回所有设备") : L("放大设备")
-            let symbol = isFocused ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-            focusButton.image = WorkbenchChrome.icon(symbol)
-            focusButton.setAccessibilityLabel(label)
-            focusButton.toolTip = label
-            focusButton.isAccent = isFocused
-        }
-    }
+    var isFocused = false
     var onMini: (() -> Void)?
     var onRefresh: (() -> Void)?
     var isMini = false {
@@ -134,7 +116,7 @@ final class SimTile: NSView {
     private var panelIdentity: String?
     private var panelIsCover = true
     private var awaitingPanelFrame = false
-    private var geometryAction = false
+    private(set) var geometryAction = false
     private var androidTransition: (turns: Int?, deadline: TimeInterval)?
     private var nextPanelCheck: TimeInterval = 0
     private var fastPanelChecksUntil: TimeInterval = 0
@@ -176,25 +158,6 @@ final class SimTile: NSView {
         return android == nil ? udid : "android:" + udid
     }
 
-    fileprivate func refreshChromeColors() {
-        let opaque = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            cardSurface.colors = [
-                Self.cardHighlight.withAlphaComponent(opaque ? 1 : 0.67).cgColor,
-                Self.cardTint.withAlphaComponent(opaque ? 1 : 0.48).cgColor,
-            ]
-            layer?.borderColor = NSColor.separatorColor.cgColor
-        }
-        CATransaction.commit()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        refreshChromeColors()
-    }
-
     init(device: AnyObject?, name: String, udid: String, index: Int, android: AndroidDevice? = nil,
          wiredIPhone: WiredIPhone? = nil, foldable: Bool = false) {
         self.udid = udid
@@ -211,17 +174,8 @@ final class SimTile: NSView {
         self.device = device
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 10
-        layer?.borderWidth = 0.6
-        cardSurface.name = "deviceCardSurface"
-        cardSurface.cornerRadius = 10
-        cardSurface.masksToBounds = true
-        cardSurface.startPoint = CGPoint(x: 0.5, y: 1)
-        cardSurface.endPoint = CGPoint(x: 0.5, y: 0)
-        layer?.insertSublayer(cardSurface, at: 0)
-        refreshChromeColors()
 
-        // header: index + name + icon
+        // The title row also serves as the drag handle in the device grid.
         let idx = indexLabel
         idx.stringValue = String(index)
         idx.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
@@ -238,7 +192,6 @@ final class SimTile: NSView {
         resources.action = #selector(openDeviceResources)
         resources.setAccessibilityRole(.menuButton)
         resources.setAccessibilityIdentifier("deviceCardActions")
-        resources.toolTip = L("设备操作 · ") + name
         deviceMenu.populate(resourcesMenu)
         let contextMenu = NSMenu()
         deviceMenu.populate(contextMenu)
@@ -246,17 +199,6 @@ final class SimTile: NSView {
         if wiredIPhone == nil {
             recordingChanged(DeviceRecording.isRecording(udid))
         }
-        let mini = WorkbenchButton(symbol: "pip.enter", label: L("缩为悬浮小窗"), target: self, action: #selector(openMini))
-        mini.setAccessibilityIdentifier("deviceCardMini")
-        focusButton.setAccessibilityIdentifier("deviceCardFocus")
-        let headerActions = (supportsFolding ? [foldButton] : []) + [mini, focusButton]
-        if supportsFolding { foldButton.setAccessibilityIdentifier("deviceFoldPosture") }
-        for button in headerActions {
-            button.widthAnchor.constraint(equalToConstant: 26).isActive = true
-            button.heightAnchor.constraint(equalToConstant: 26).isActive = true
-        }
-        let actions = WorkbenchChrome.group(headerActions, height: 32)
-        actions.identifier = NSUserInterfaceItemIdentifier("deviceCardActionGroup")
         dragGrip.image = WorkbenchChrome.icon("grip")
         dragGrip.imageScaling = .scaleNone
         dragGrip.setAccessibilityLabel(L("拖动排序"))
@@ -265,7 +207,7 @@ final class SimTile: NSView {
         dragGrip.toolTip = L("拖动卡片调整顺序")
         dragGrip.isHidden = true
         dragGrip.widthAnchor.constraint(equalToConstant: 18).isActive = true
-        header = NSStackView(views: [dragGrip, idx, tl, NSView(), actions])
+        header = NSStackView(views: [dragGrip, idx, tl, NSView()])
         header.orientation = .horizontal
         header.alignment = .centerY
         header.spacing = 4
@@ -296,7 +238,7 @@ final class SimTile: NSView {
             header.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            header.heightAnchor.constraint(equalToConstant: 32)
+            header.heightAnchor.constraint(equalToConstant: 24)
         ])
         displayView.layer?.masksToBounds = true
         displayView.layer?.addSublayer(rotatedScreen)
@@ -329,10 +271,6 @@ final class SimTile: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func openMini() { onMini?() }
-    @objc private func focusDevice() { onFocus?() }
-    private var shouldExpandFold: Bool { foldPose.map { $0 == "closed" } ?? (!foldable || panelIsCover) }
-    @objc private func toggleFold() { invokeDeviceShortcut(shouldExpandFold ? "open" : "closed") }
     func invokeDeviceShortcut(_ key: String) { deviceMenu.invokeShortcut(key) }
     func showShuttingDown(_ pending: Bool) { shortcuts.showShuttingDown(pending) }
 
@@ -394,7 +332,6 @@ final class SimTile: NSView {
     }
 
     func recordingChanged(_ active: Bool) {
-        resources.image = WorkbenchChrome.icon(active ? "record.circle" : "ellipsis.circle")
         resources.statusTintColor = active ? WorkbenchChrome.danger : nil
         resources.setAccessibilityValue(active ? L("正在录屏") : nil)
         let menus: [NSMenu?] = [resourcesMenu, menu]
@@ -406,7 +343,7 @@ final class SimTile: NSView {
     @objc private func openDeviceResources() {
         let y = resources.isFlipped ? resources.bounds.maxY + 2 : resources.bounds.minY - 2
         resources.showsAccentBackground = true
-        defer { resources.showsAccentBackground = false }
+        defer { resources.showsAccentBackground = isAnnotatingIssue }
         resourcesMenu.popUp(positioning: nil, at: NSPoint(x: resources.bounds.minX, y: y), in: resources)
     }
 
@@ -474,14 +411,12 @@ final class SimTile: NSView {
         cancelContact()
         prioritizeGeometry()
         shortcuts.showGeometryPending(true)
-        if supportsFolding { foldButton.isEnabled = false }
         return true
     }
 
     func endGeometryAction() {
         geometryAction = false
         shortcuts.showGeometryPending(false)
-        if supportsFolding { foldButton.isEnabled = true }
     }
 
     private func prioritizeGeometry() {
@@ -495,12 +430,6 @@ final class SimTile: NSView {
     func updateFoldPose(_ pose: String?, angle: Double?) {
         foldPose = pose
         hingeAngle = angle
-        let expands = shouldExpandFold
-        let label = expands ? L("展开设备") : L("合上设备")
-        foldButton.image = WorkbenchChrome.icon(expands ? "rectangle.portrait.on.rectangle.portrait" : "rectangle.split.2x1")
-        foldButton.setAccessibilityLabel(label)
-        foldButton.toolTip = angle.map { String(format: "%@ · %.0f°", label, $0) } ?? label
-        foldButton.setAccessibilityValue(["closed": L("已合上"), "half-open": L("半开"), "open": L("已展开")][pose ?? ""])
     }
 
     func showPanel(_ panel: Panel, clearPreviewRotation: Bool = false, requestedTurns: Int? = nil) {
@@ -1106,7 +1035,6 @@ final class SimTile: NSView {
         let screen = displayView.bounds
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if cardSurface.frame != bounds { cardSurface.frame = bounds }
         previewBlackout.frame = displayView.bounds
         if device != nil {
             rotatedScreen.position = CGPoint(x: screen.midX, y: screen.midY)
@@ -1116,7 +1044,6 @@ final class SimTile: NSView {
         }
         CATransaction.commit()
         updateIssuePin()
-        shortcuts.placeAgentActions()
         layoutIssueEditor()
     }
 
@@ -1442,7 +1369,6 @@ final class SimTile: NSView {
     override func viewDidHide() {
         super.viewDidHide()
         cancelContact()
-        shortcuts.hideAgentActions()
         if isAnnotatingIssue { toggleIssueAnnotation() }
         if window?.firstResponder === self { window?.makeFirstResponder(nil) }
     }
@@ -1452,7 +1378,6 @@ final class SimTile: NSView {
             pausePreviews(now: ProcessInfo.processInfo.systemUptime, immediately: true)
             NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
             cancelContact()
-            shortcuts.hideAgentActions()
             if isAnnotatingIssue { toggleIssueAnnotation() }
         }
         if let newWindow {
@@ -1571,7 +1496,6 @@ final class Workspace: NSView {
 
     @objc private func updateTransparency() {
         canvasBackdrop.isHidden = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        for tile in tiles { tile.refreshChromeColors() }
         capturePane?.applyWorkspaceAppearance()
     }
 

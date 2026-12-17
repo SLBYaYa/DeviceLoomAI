@@ -108,14 +108,14 @@ Once connected, ask your agent to run the same login test on an iPhone simulator
 ## Native iOS hot refresh
 
 1. Open the target simulator's device menu. Under debugging, choose the option to build and launch an Xcode project. For projects that use Make, choose the option to build and launch with the project Makefile.
-2. Save your Swift changes and click the hot refresh button at the bottom of the device card. Changes to existing method bodies and layouts can update in the running process. Changes to type structure, resources, or dependencies require an incremental build.
+2. Save your Swift changes and select **Device Actions → Inspect and Debug → Hot Reload** under the device. Changes to existing method bodies and layouts can update in the running process. Changes to type structure, resources, or dependencies require an incremental build.
 3. An MCP client can call `refresh_native_preview` to verify the target screen. It can also limit the operation to a hot refresh to preserve the running process.
 
 Hot refresh was verified on an iOS simulator. [Test results](docs/NATIVE_DEBUG.md#实测)
 
 ## Issue annotations and agent workflow
 
-1. Open **Agent** below a device and select the issue annotation action. Click the affected spot on the preview, write a description, and save it.
+1. Open **Device Actions → Agent → Annotate Issue** below the device. Click the affected spot on the preview, write a description, and save it.
 2. Open the issue list from the top toolbar. Filter by device or status and click a thumbnail to view the annotated screenshot. Deleting a selected issue moves its record and screenshot to the Trash.
 3. Have your MCP-connected agent read and claim open issues. Each claim generates temporary Markdown with a screenshot. After the agent resolves and verifies the batch, DeviceLoomAI cleans up the temporary documents and screenshot copies. The issue list retains the records and original screenshots. [MCP tool guide](docs/DESKTOP.md#问题标注)
 

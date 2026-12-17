@@ -1,7 +1,7 @@
 import AppKit
 
 enum WorkbenchGlyph: String {
-    case home = "square.grid.2x2", bolt, record = "record.circle", stop = "stop.circle.fill"
+    case home = "house", bolt, record = "record.circle", stop = "stop.circle.fill"
     case camera, rotate = "rectangle.portrait.rotate", eye, eyeOff = "eye.slash"
     case chat = "ellipsis.bubble", power, more = "ellipsis.circle", grip, pip = "pip.enter"
     case focus = "arrow.up.left.and.arrow.down.right", terminal, waveform, list = "list.bullet.rectangle"
@@ -15,7 +15,11 @@ enum WorkbenchGlyph: String {
         context.setLineJoin(.round)
 
         switch self {
-        case .home, .fit:
+        case .home:
+            line(context, [(2.4, 9.8), (10, 16.7), (17.6, 9.8)])
+            line(context, [(4.6, 11.6), (4.6, 3.5), (8, 3.5), (8, 7.7), (12, 7.7),
+                           (12, 3.5), (15.4, 3.5), (15.4, 11.6)])
+        case .fit:
             for x: CGFloat in [3.2, 11.5] {
                 for y: CGFloat in [3.2, 11.5] {
                     rounded(context, CGRect(x: x, y: y, width: 5.3, height: 5.3), radius: 1.1)
