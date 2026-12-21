@@ -96,9 +96,18 @@ import AppKit
         let simulator = SimTile(device: nil, name: "Shortcut QA", udid: UUID().uuidString, index: 1)
         simulator.frame = NSRect(x: 0, y: 0, width: 302, height: 660)
         simulator.layoutSubtreeIfNeeded()
-        guard let record = button("deviceRecording", in: simulator), let screenshot = button("deviceScreenshot", in: simulator),
-              simulator.convert(record.bounds, from: record).midX < simulator.convert(screenshot.bounds, from: screenshot).midX else {
-            throw DeviceTools.failure("The recording shortcut must precede the screenshot shortcut")
+        let mediaActions = simulator.menu?.items.compactMap { $0.representedObject as? String } ?? []
+        guard mediaActions.contains("record"), mediaActions.contains("screenshot"),
+              button("deviceRecording", in: simulator) == nil, button("deviceScreenshot", in: simulator) == nil else {
+            throw DeviceTools.failure("Recording and screenshot actions must stay in the simulator menu")
+        }
+        for card in [tile, simulator] {
+            guard let preview = button("devicePreviewVisibility", in: card),
+                  let annotate = button("deviceAnnotateIssue", in: card),
+                  let menu = button("deviceCardActions", in: card),
+                  preview.frame.maxX <= annotate.frame.minX, annotate.frame.maxX <= menu.frame.minX else {
+                throw DeviceTools.failure("The annotation shortcut must sit between preview and menu")
+            }
         }
 
         func writeInventory(_ ids: [String]) throws {
@@ -134,7 +143,7 @@ import AppKit
         try Data(#"{"result":{"devices":[]}}"#.utf8).write(to: fixture)
         workspace.refreshDevices()
         try await wait { !tiles(in: workspace).contains { $0.inventoryKey == "iphone:" + id } }
-        print("Preview hide stops capture, the eye restores it, and the recording shortcut precedes screenshot.")
+        print("Preview hide stops capture, the eye restores it, and annotation is available in both toolbars.")
         print("Card drops update the order, and the card reconnects with its saved position and preview state.")
     }
 }

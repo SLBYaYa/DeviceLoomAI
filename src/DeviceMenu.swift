@@ -115,6 +115,7 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
             return !tile.isMini && tile.onMini != nil
         case "annotateIssue":
             entry.title = tile.isAnnotatingIssue ? L("退出标注模式") : L("标注问题")
+            return !tile.isPreviewHidden
         case "hotRefresh":
             entry.title = refreshingCode ? L("正在刷新") : L("热刷新")
             entry.toolTip = refreshFeedback
@@ -182,7 +183,7 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
         return values[picker.indexOfSelectedItem].1
     }
 
-    private func job<T>(write: Bool = false, onFailure: (() -> Void)? = nil,
+    private func job<T>(write: Bool = false, onFailure: (() -> Void)? = nil, onError: ((Error) -> Void)? = nil,
                         _ body: @escaping () throws -> T, finished: @escaping (T) -> Void) {
         jobs.async {
             do {
@@ -192,7 +193,7 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
             } catch {
                 DispatchQueue.main.async {
                     onFailure?()
-                    self.tile?.presentError(error)
+                    if let onError { onError(error) } else { self.tile?.presentError(error) }
                 }
             }
         }
@@ -219,15 +220,36 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
         ["-s", id, "shell"] + args.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
     }
 
-    private func changePosture(_ arguments: [String], sender: NSMenuItem, requestedTurns: Int? = nil) {
-        guard let tile, tile.beginGeometryAction() else { return }
+    // Manual actions and the test runner share the same verified guest commands.
+    func geometry(_ key: String, sender: NSMenuItem? = nil, completion: ((Error?) -> Void)? = nil) {
+        guard let tile, !tile.geometryAction else {
+            completion?(DeviceTools.failure(L("设备正在切换屏幕")))
+            return
+        }
+        let finish: (Error?) -> Void = { [weak tile] error in
+            tile?.endGeometryAction()
+            if let completion { completion(error) }
+            else if let error { tile?.presentError(error) }
+            else { tile?.onLabInput?(.geometry(key)) }
+        }
+        if LabHinge.keys.contains(key) {
+            changePosture([key], sender: sender, finish: finish)
+        } else {
+            rotate(key, sender: sender, finish: finish)
+        }
+    }
+
+    private func changePosture(_ arguments: [String], sender: NSMenuItem?, requestedTurns: Int? = nil,
+                               finish: @escaping (Error?) -> Void) {
+        let posture = arguments.first(where: LabHinge.keys.contains)
+        guard let tile, tile.beginGeometryAction(posture: posture) else { return }
         let runtime = CaptureRuntime()
         let target = android ? "android:" + id : id
         let helper = Bundle.main.url(forResource: "simgrid-fold", withExtension: nil)
         let environment = helper.map { ["DEVICELOOM_FOLD_HELPER": $0.path] } ?? [:]
         // The shared CLI acquires the same device lease as MCP.
         struct Verified: Decodable { let pose: String?; let angleDegrees: Double?; let activePanel: SimTile.Panel? }
-        job(onFailure: { [weak tile] in tile?.endGeometryAction() }, {
+        job(onError: finish, {
             let script = try runtime.script("fold_device.py")
             let data = try DeviceTools.run("python3", ["-B", script.path, "--device", target] + arguments, environment: environment)
             return try JSONDecoder().decode(Verified.self, from: data)
@@ -236,41 +258,50 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
                 tile?.showPanel(panel, clearPreviewRotation: true, requestedTurns: requestedTurns)
             }
             if let pose = verified.pose { tile?.updateFoldPose(pose, angle: verified.angleDegrees) }
-            if self.android { tile?.refreshAndroidOrientation() }
-            if let angle = verified.angleDegrees { sender.toolTip = String(format: L("设备回读 %.1f°"), angle) }
-            tile?.endGeometryAction()
+            if self.android { tile?.refreshAndroidOrientation(posture: verified.pose) }
+            if let angle = verified.angleDegrees { sender?.toolTip = String(format: L("设备回读 %.1f°"), angle) }
+            finish(nil)
         }
     }
 
-    private func rotate(_ orientation: String, sender: NSMenuItem) {
+    private func rotate(_ orientation: String, sender: NSMenuItem?, finish: @escaping (Error?) -> Void) {
         let iOSTurns = ["portrait": 0, "landscapeLeft": 3, "landscapeRight": 1][orientation] ?? 0
         if tile?.foldable == true {
             let direction = ["portrait": "portrait", "landscapeLeft": "landscape-left", "landscapeRight": "landscape-right"]
             if let direction = direction[orientation] {
-                changePosture(["--orientation", direction], sender: sender, requestedTurns: iOSTurns)
-            }
+                changePosture(["--orientation", direction], sender: sender, requestedTurns: iOSTurns, finish: finish)
+            } else { finish(DeviceTools.failure(L("不支持此方向"))) }
             return
         }
         guard let tile, tile.beginGeometryAction() else { return }
-        let failure: () -> Void = { [weak tile] in tile?.endGeometryAction() }
         if android {
-            let turns = ["portrait": 0, "landscapeLeft": 1, "landscapeRight": 3][orientation]
+            let rotations = tile.androidNaturallyLandscape
+                ? ["portrait": 1, "landscapeLeft": 0, "landscapeRight": 2]
+                : ["portrait": 0, "landscapeLeft": 1, "landscapeRight": 3]
+            let turns = rotations[orientation]
             let arguments = turns.map { ["lock", String($0)] } ?? ["free"]
-            job(write: true, onFailure: failure, {
-                try DeviceTools.run("adb", self.shell(["wm", "user-rotation"] + arguments))
+            let foldableEmulator = tile.supportsFolding
+            job(write: true, onError: finish, {
+                // Android 16 can restore auto-rotation per posture just after accepting a lock.
+                // Rotate the virtual device too, so the sensor and requested orientation agree.
+                if foldableEmulator, let turns {
+                    let gravity = ["0:9.81:0", "9.81:0:0", "0:-9.81:0", "-9.81:0:0"][turns]
+                    _ = try DeviceTools.run("adb", ["-s", self.id, "emu", "sensor", "set", "acceleration", gravity])
+                }
+                _ = try DeviceTools.run("adb", self.shell(["wm", "user-rotation"] + arguments))
             }) { [weak tile] _ in
                 tile?.refreshAndroidOrientation(expect: turns)
-                tile?.endGeometryAction()
+                finish(nil)
             }
         } else {
-            job(write: true, onFailure: failure, {
+            job(write: true, onError: finish, {
                 _ = try DeviceTools.run("xcrun", ["devicectl", "device", "orientation", "set", "--device", self.id,
                                                  orientation, "--timeout", "5"])
                 return try? SimTile.readSimulatorPanel(self.id, foldable: false)
             }) { [weak tile] panel in
                 if let panel { tile?.showPanel(panel, clearPreviewRotation: true, requestedTurns: iOSTurns) }
                 else { tile?.refreshSimulatorOrientation(fallback: iOSTurns) }
-                tile?.endGeometryAction()
+                finish(nil)
             }
         }
     }
@@ -285,7 +316,7 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
         case "hotRefresh": refreshCode()
         case "database": tile?.onDatabase?()
         case "closed", "half-open", "open":
-            changePosture([key], sender: sender)
+            geometry(key, sender: sender)
         case "androidInit":
             if confirm(L("初始化 UI 桥接"), detail: L("sim-use 将向所选 Android 设备安装用于 UI 检查的桥接组件。")) {
                 run("sim-use", ["android", "init", "--device", id], report: sender.title, write: true)
@@ -297,7 +328,7 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
             run("xcrun", ["devicectl", "device", "simulate", "biometrics", "--device", id,
                 key == "biometricSuccess" ? "--success" : "--failure"], report: sender.title, write: true)
         case "portrait", "landscapeLeft", "landscapeRight", "freeRotation":
-            rotate(key, sender: sender)
+            geometry(key, sender: sender)
         case "rotatePreview": tile?.togglePreviewRotation()
         case "volumeUp", "volumeDown":
             if android {
@@ -308,6 +339,7 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
                tile?.pressSimulatorHome(count: key == "recents" ? 2 : 1) == true { return }
             let observedRevision = tile?.workflowCapture.revision
             let remember = { [weak tile] in
+                if key == "home" || key == "recents" { tile?.onLabInput?(.navigation(key)) }
                 guard let tile, tile.workflowCapture.active, tile.workflowCapture.revision == observedRevision else { return }
                 tile.workflowCapture.button(key)
                 tile.refreshWorkflowSnapshot()
@@ -354,8 +386,8 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
             guard let url = save(L("保存截图"), type: .png, suffix: ".png") else { return }
             if let phone = tile?.wiredIPhone {
                 job({ try phone.screenshot().write(to: url, options: .atomic) }) { }
-            } else if android {
-                job({ try DeviceTools.run("adb", ["-s", self.id, "exec-out", "screencap", "-p"]).write(to: url, options: .atomic) }) { }
+            } else if let device = tile?.android {
+                job({ try device.capturePNG().write(to: url, options: .atomic) }) { }
             } else if let tile, tile.foldable {
                 guard let display = tile.activeDisplayID else { tile.presentError(DeviceTools.failure(L("请等待设备画面加载后重试"))); return }
                 run("xcrun", ["simctl", "io", id, "screenshot", "--display=\(display)", url.path])

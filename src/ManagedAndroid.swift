@@ -2,7 +2,114 @@ import CryptoKit
 import Foundation
 
 enum ManagedAndroid {
-    static let title = L("内置 Android 16")
+    enum Profile: String, CaseIterable {
+        case phone, tablet, fold
+
+        var title: String {
+            switch self {
+            case .phone: return L("内置 Android 16")
+            case .tablet: return L("内置 Pixel Tablet")
+            case .fold: return L("内置 Pixel 9 Pro Fold")
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .phone: return "iphone"
+            case .tablet: return "ipad.landscape"
+            case .fold: return "rectangle.split.2x1"
+            }
+        }
+
+        // Keep the original phone ID so upgrades reuse its existing data partition.
+        var avdName: String {
+            let variant = self == .phone ? "" : rawValue + "_"
+            return "DeviceLoomAI_Android_16_" + variant + ManagedAndroid.rootID
+        }
+
+        static func matching(_ name: String) -> Self? {
+            // Recognize devices launched from another workspace, but only reuse an exact AVD name.
+            let prefix = "DeviceLoomAI_Android_16_"
+            guard name.hasPrefix(prefix) else { return nil }
+            let suffix = name.dropFirst(prefix.count)
+            guard suffix.count >= 8, suffix.suffix(8).allSatisfy({ $0.isHexDigit }) else { return nil }
+            switch suffix.dropLast(8) {
+            case "": return .phone
+            case "tablet_": return .tablet
+            case "fold_": return .fold
+            default: return nil
+            }
+        }
+
+        // Hardware properties from the SDK's Pixel Tablet and Pixel 9 Pro Fold profiles.
+        var hardware: String {
+            switch self {
+            case .phone:
+                return """
+                hw.lcd.width=1080
+                hw.lcd.height=2400
+                hw.lcd.density=420
+                """
+            case .tablet:
+                return """
+                hw.device.name=pixel_tablet
+                hw.device.manufacturer=Google
+                hw.lcd.width=2560
+                hw.lcd.height=1600
+                hw.lcd.density=320
+                hw.sensor.hinge=no
+                hw.sensors.orientation=yes
+                vm.heapSize=192M
+                """
+            case .fold:
+                return """
+                hw.device.name=pixel_9_pro_fold
+                hw.device.manufacturer=Google
+                hw.lcd.width=2076
+                hw.lcd.height=2152
+                hw.lcd.density=390
+                hw.displayRegion.0.1.width=1080
+                hw.displayRegion.0.1.height=2424
+                hw.displayRegion.0.1.xOffset=0
+                hw.displayRegion.0.1.yOffset=0
+                hw.sensors.orientation=yes
+                hw.sensor.hinge=yes
+                hw.sensor.hinge.count=1
+                hw.sensor.hinge.type=1
+                hw.sensor.hinge.sub_type=1
+                hw.sensor.hinge.areas=1038-0-0-2152
+                hw.sensor.hinge.defaults=180
+                hw.sensor.hinge.ranges=0-180
+                hw.sensor.hinge.resizable.config=1
+                hw.sensor.hinge.fold_to_displayRegion.0.1_at_posture=1
+                hw.sensor.hinge_angles_posture_definitions=0-30, 30-150, 150-180
+                hw.sensor.posture_list=1, 2, 3
+                vm.heapSize=288M
+                """
+            }
+        }
+    }
+
+    struct Request {
+        let profile: Profile
+        let setup: Bool
+
+        init?(url: URL) {
+            guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  parts.scheme == "deviceloomai", parts.host == "android",
+                  parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil,
+                  ["/setup", "/show"].contains(parts.path) else { return nil }
+            setup = parts.path == "/setup"
+            if let query = parts.queryItems {
+                guard query.count == 1, query[0].name == "profile", let name = query[0].value,
+                      let selected = Profile(rawValue: name) else { return nil }
+                profile = selected
+            } else {
+                profile = .phone
+            }
+        }
+    }
+
     static let terms = URL(string: "https://developer.android.com/studio/terms")!
     private static let files = FileManager.default
     private static var root: URL { DeviceTools.managedAndroidRoot }
@@ -48,12 +155,10 @@ enum ManagedAndroid {
                  status: L("正在下载 Android 16 系统镜像（约 1.9 GB）…"))]
     }()
 
-    static var avdName: String {
+    private static var rootID: String {
         let digest = SHA256.hash(data: Data(root.standardizedFileURL.path.utf8))
-        return "DeviceLoomAI_Android_16_" + digest.prefix(4).map { String(format: "%02x", $0) }.joined()
+        return digest.prefix(4).map { String(format: "%02x", $0) }.joined()
     }
-
-    private static var deviceFolder: URL { avds.appendingPathComponent(avdName + ".avd", isDirectory: true) }
 
     private static var installedSDK: URL? {
         DeviceTools.androidSDKRoots.first { candidate in
@@ -69,17 +174,18 @@ enum ManagedAndroid {
         try Data().write(to: approval, options: .atomic)
     }
 
-    static func start(report: @escaping (String) -> Void = { _ in }) throws -> AndroidDevice {
+    static func start(_ profile: Profile = .phone, report: @escaping (String) -> Void = { _ in }) throws -> AndroidDevice {
+        let avdName = profile.avdName
         let lease = try DeviceTools.Lease("start", directory: root, wait: true)
         return try withExtendedLifetime(lease) {
             if try AndroidDevice.connected().contains(where: { $0.name == avdName }) {
                 return try AndroidDevice.waitForAVD(named: avdName)
             }
             let engine = try installedSDK ?? downloadSDK(report: report)
-            try prepareAVD()
+            try prepareAVD(profile)
             let executable = engine.appendingPathComponent("emulator/emulator").path
             let environment = ["ANDROID_HOME": engine.path, "ANDROID_SDK_ROOT": engine.path, "ANDROID_AVD_HOME": avds.path]
-            report(L("正在启动 Android 16…"))
+            report(L("正在启动 \(profile.title)…"))
             // Start from the persistent disks so an incompatible Quick Boot snapshot cannot crash the emulator.
             return try AndroidDevice.bootStockAVD(avdName, executable: executable,
                                                   options: ["-accel", "on", "-gpu", "host", "-no-snapshot"],
@@ -147,14 +253,16 @@ enum ManagedAndroid {
                                                 "--output", zip.path, archive.url])
     }
 
-    private static func prepareAVD() throws {
+    private static func prepareAVD(_ profile: Profile) throws {
+        let avdName = profile.avdName
+        let deviceFolder = avds.appendingPathComponent(avdName + ".avd", isDirectory: true)
         try files.createDirectory(at: deviceFolder, withIntermediateDirectories: true)
         let config = deviceFolder.appendingPathComponent("config.ini")
         if !files.fileExists(atPath: config.path) {
             let values = """
             avd.ini.encoding=UTF-8
             AvdId=\(avdName)
-            avd.ini.displayname=DeviceLoomAI Android 16
+            avd.ini.displayname=DeviceLoomAI Android 16 \(profile.rawValue)
             abi.type=\(abi)
             hw.cpu.arch=\(appleSilicon ? "arm64" : "x86_64")
             hw.cpu.ncore=4
@@ -163,9 +271,7 @@ enum ManagedAndroid {
             hw.gpu.mode=host
             hw.keyboard=yes
             hw.mainKeys=no
-            hw.lcd.width=1080
-            hw.lcd.height=2400
-            hw.lcd.density=420
+            \(profile.hardware)
             hw.initialOrientation=Portrait
             disk.dataPartition.size=6G
             fastboot.forceFastBoot=yes

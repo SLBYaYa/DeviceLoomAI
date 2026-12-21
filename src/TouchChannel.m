@@ -116,7 +116,8 @@ static void sendKeyboardReport(xpc_connection_t channel, const uint8_t report[31
     if (_displayUUID == displayUUID || [_displayUUID isEqualToString:displayUUID]) return;
     if (_contact) [self endAt:_lastPoint];
     _displayUUID = [displayUUID copy];
-    _targets = nil;
+    // connectedServices returns both Duo touchscreens. Reuse their UUID mappings
+    // across hinge changes instead of re-enumerating HID during each transition.
     _nextTargetQuery = 0;
 }
 
@@ -195,6 +196,8 @@ static void sendKeyboardReport(xpc_connection_t channel, const uint8_t report[31
             if (owner && owner->_generation == generation) {
                 owner->_ready = nil;
                 owner->_contact = nil;
+                owner->_targets = nil;
+                owner->_nextTargetQuery = 0;
                 ++owner->_generation;
             }
         });

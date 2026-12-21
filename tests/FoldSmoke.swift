@@ -40,6 +40,9 @@ import Foundation
             } while (tile.surfW != CGFloat(result.activePanel.nativeSize[0]) || tile.surfH != CGFloat(result.activePanel.nativeSize[1]) || !tile.readyForTouch) && Date() < deadline
             guard tile.surfW == CGFloat(result.activePanel.nativeSize[0]), tile.surfH == CGFloat(result.activePanel.nativeSize[1]),
                   tile.readyForTouch, tile.displayedScreenContents != nil else { throw DeviceTools.failure("Wrong card framebuffer for " + pose) }
+            guard tile.cardPreview.span == (pose == "closed" ? 1 : 2) else {
+                throw DeviceTools.failure("Wrong device grid width for " + pose)
+            }
             tile.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(700))
             let bounds = tile.displayView.bounds

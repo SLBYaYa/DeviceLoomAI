@@ -30,6 +30,51 @@ import IOSurface
         guard mixed.frames.allSatisfy(CGRect(origin: .zero, size: inspectorOpen).contains) else {
             throw DeviceTools.failure("Fit All must respect different device shapes")
         }
+        typealias Preview = DeviceCanvasLayout.Preview
+        let phone = previews[0]
+        let cover = Preview(aspect: 1080.0 / 2424, style: .android)
+        let inner = Preview(aspect: 2076.0 / 2152, style: .android)
+        let duoInner = Preview(aspect: 1.4, style: .duoInner)
+        let tablet = Preview(aspect: 1.6, style: .android)
+        let pad = Preview(aspect: 0.75, style: .iphone)
+        let rotatedPhone = Preview(aspect: 2.12, style: .iphone, turns: 1)
+        guard [phone, cover, previews[2], rotatedPhone].allSatisfy({ $0.span == 1 }),
+              [inner, duoInner, tablet, pad, Preview(aspect: 1 / 1.6, style: .android, turns: 1)]
+                .allSatisfy({ $0.span == 2 }) else {
+            throw DeviceTools.failure("Only tablets and unfolded screens should take two columns")
+        }
+        let threeAcross = CGSize(width: 1380, height: 850)
+        let lineup = [phone, phone, phone, cover, tablet]
+        let gallery = DeviceCanvasLayout.arrange(in: threeAcross, previews: lineup, zoom: 1.4)
+        let single = gallery.cardWidth
+        let gap = DeviceCanvasLayout.gap
+        guard gallery.columns == 3, gallery.frames[3].width == single,
+              gallery.frames[4].width == 2 * single + gap,
+              gallery.frames[3].minY == gallery.frames[4].minY,
+              gallery.frames[0].minX == gallery.frames[3].minX,
+              gallery.frames[2].maxX == gallery.frames[4].maxX else {
+            throw DeviceTools.failure("A folded phone and a tablet must fill the same row as three phones")
+        }
+        let wideDevices = [phone, inner, duoInner, tablet, pad, cover]
+        for width in [295.0, 460, 780, 1380, 1920] {
+            let viewport = CGSize(width: width, height: 920)
+            for zoom in [nil, 0.7, 1.25, 1.8] as [CGFloat?] {
+                let result = DeviceCanvasLayout.arrange(in: viewport, previews: wideDevices, zoom: zoom)
+                for (index, frame) in result.frames.enumerated() {
+                    let expected = min(width - 2 * gap, wideDevices[index].span == 2 ? 2 * result.cardWidth + gap : result.cardWidth)
+                    guard frame.width == expected, frame.minX >= 0, frame.maxX <= width,
+                          result.frames.prefix(index).allSatisfy({ !$0.intersects(frame) }),
+                          zoom != nil || frame.maxY <= viewport.height else {
+                        throw DeviceTools.failure("A mixed-width preview clipped or overlapped at width \(width)")
+                    }
+                }
+            }
+        }
+        let portraitTablet = AndroidDevice.Viewport(size: CGSize(width: 1600, height: 2560), rotation: 1,
+                                              matchesPhysicalDisplay: true, displayID: nil)
+        guard portraitTablet.naturallyLandscape == true else {
+            throw DeviceTools.failure("Rotated Pixel Tablet lost its landscape-native orientation")
+        }
         let tile = SimTile(device: nil, name: "Layout Test", udid: UUID().uuidString, index: 1)
         tile.frame = NSRect(x: 0, y: 0, width: 302, height: 750)
         guard let screen = IOSurface(properties: [.width: 390, .height: 844, .bytesPerElement: 4]) else {
@@ -52,11 +97,11 @@ import IOSurface
             return view.subviews.flatMap(shortcutButtons)
         }
         let buttons = shortcutButtons(in: shortcuts)
-        let dockIDs = ["deviceHomeShortcut", "deviceRotate", "devicePreviewVisibility", "deviceCardActions", "deviceShutdown"]
+        let dockIDs = ["deviceHomeShortcut", "deviceRotate", "devicePreviewVisibility", "deviceAnnotateIssue", "deviceCardActions", "deviceShutdown"]
         guard shortcutButtons(in: tile) == buttons,
               buttons.sorted(by: { $0.frame.minX < $1.frame.minX }).compactMap({ $0.accessibilityIdentifier() }) == dockIDs,
               buttons.first?.image === WorkbenchChrome.icon("house") else {
-            throw DeviceTools.failure("The bottom dock must contain Home, rotate, preview, menu, and power, in that order")
+            throw DeviceTools.failure("The bottom dock must contain Home, rotate, preview, annotate, menu and power, in that order")
         }
         func menuItems(in menu: NSMenu?) -> [NSMenuItem] {
             menu?.items.flatMap { [$0] + menuItems(in: $0.submenu) } ?? []
@@ -134,9 +179,12 @@ import IOSurface
             throw DeviceTools.failure("Cannot find the preview toggle or black screen layer")
         }
         let frames = [tile.frame, tile.bezel.frame, shortcuts.frame, power.frame, eye.frame]
+        guard let annotate = buttons.first(where: { $0.accessibilityIdentifier() == "deviceAnnotateIssue" }) else {
+            throw DeviceTools.failure("Missing annotation button")
+        }
         eye.performClick(nil)
         tile.layoutSubtreeIfNeeded()
-        guard tile.isPreviewHidden, !tile.bezel.isHidden, !blackout.isHidden, blackout.frame == tile.displayView.bounds else {
+        guard tile.isPreviewHidden, !annotate.isEnabled, !tile.bezel.isHidden, !blackout.isHidden, blackout.frame == tile.displayView.bounds else {
             throw DeviceTools.failure("Pausing must cover the complete display with black and preserve the bezel")
         }
         guard !power.isHidden, eye.title.isEmpty, eye.imagePosition == .imageOnly,
@@ -144,9 +192,18 @@ import IOSurface
             throw DeviceTools.failure("Pausing must leave the card and icon buttons in place. Frames \(frames) became \([tile.frame, tile.bezel.frame, shortcuts.frame, power.frame, eye.frame]). Power hidden \(power.isHidden), eye title '\(eye.title)', image position \(eye.imagePosition.rawValue)")
         }
         eye.performClick(nil)
-        guard !tile.isPreviewHidden, blackout.isHidden, eye.title.isEmpty else {
+        guard !tile.isPreviewHidden, annotate.isEnabled, blackout.isHidden, eye.title.isEmpty else {
             throw DeviceTools.failure("Resuming must reveal the screen and keep the button icon-only")
         }
-        print("Verified transparent device backgrounds, five dock controls, menu actions, and stable previews during rotation and pause.")
+        let android = AndroidDevice(serial: "emulator-5554", name: "Toolbar QA")
+        let androidTile = SimTile(device: nil, name: android.name, udid: android.serial, index: 3, android: android)
+        guard let mark = shortcutButtons(in: androidTile).first(where: { $0.accessibilityIdentifier() == "deviceAnnotateIssue" }) else {
+            throw DeviceTools.failure("Missing Android annotation shortcut")
+        }
+        mark.performClick(nil)
+        guard androidTile.isAnnotatingIssue, mark.isAccent else { throw DeviceTools.failure("Android annotation did not start") }
+        mark.performClick(nil)
+        guard !androidTile.isAnnotatingIssue, !mark.isAccent else { throw DeviceTools.failure("Android annotation did not stop") }
+        print("Verified transparent device backgrounds, six dock controls, annotation, menu actions, rotation and pause.")
     }
 }

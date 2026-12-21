@@ -5,8 +5,8 @@
 #import <math.h>
 #import <objc/message.h>
 
-// Private simulator HID entry points. `set`, `rotate`, and `home` only dispatch; `hinge` and
-// `panels` only observe, so the host verifies a pose with a separate process that never sends HID.
+// Simulator HID entry points. fold-apply subscribes to CoreMotion before dispatch
+// so a short hinge update cannot be lost between two simctl launches.
 extern CFDataRef IOCFSerialize(CFTypeRef object, CFOptionFlags options);
 extern CFTypeRef IOHIDEventCreateVendorDefinedEvent(CFAllocatorRef allocator, uint64_t timestamp,
     uint32_t usagePage, uint32_t usage, uint32_t version, const uint8_t *data,
@@ -323,7 +323,7 @@ static int startFold(NSString *pose) {
   return 3;
 }
 
-static int confirmFold(NSString *pose) {
+static int confirmFold(NSString *pose, BOOL apply) {
   if (!validPose(pose)) return 2;
   if (!duoDisplays()) {
     fprintf(stderr, "This simulator does not report both an outer and an inner integrated display\n");
@@ -360,13 +360,16 @@ static int confirmFold(NSString *pose) {
   };
   ((void (*)(id, SEL, NSOperationQueue *, id))objc_msgSend)(manager, start, queue, observe);
 
+  int status = apply ? runSet(pose) : 0;
   BOOL closed = [pose isEqualToString:@"closed"];
   BOOL open = [pose isEqualToString:@"open"];
-  NSTimeInterval settleWindow = closed || open ? 0.24 : 0.5;
+  NSTimeInterval settleWindow = closed || open ? 0.12 : 0.20;
   NSDictionary *result = nil;
+  NSNumber *coverID = nil;
+  NSTimeInterval coverSince = 0;
   NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 3;
   double measured = NAN;
-  while (NSProcessInfo.processInfo.systemUptime < deadline) {
+  while (!status && NSProcessInfo.processInfo.systemUptime < deadline) {
     @autoreleasepool {
       double quietFor;
       @synchronized(lock) {
@@ -375,19 +378,41 @@ static int confirmFold(NSString *pose) {
       }
       BOOL within = closed ? measured <= 1 : open ? measured >= 179 : measured >= 115 && measured <= 145;
       if (within && quietFor >= settleWindow) {
-        NSDictionary *active = litPanel(duoDisplays());
+        NSArray *panels = duoDisplays();
+        NSDictionary *active = litPanel(panels);
+        // Duo keeps the outgoing inner panel lit for several seconds. With
+        // a settled 0° sensor, verify the same fully lit cover over multiple
+        // samples instead of waiting for the inner backlight to time out.
+        if (!active && closed) {
+          NSDictionary *cover = nil;
+          for (NSDictionary *panel in panels) {
+            if ([panel[@"primary"] boolValue] && [panel[@"backlightState"] isEqual:@"activeOn"]) cover = panel;
+          }
+          NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+          if (![coverID isEqual:cover[@"displayId"]]) {
+            coverID = cover[@"displayId"];
+            coverSince = now;
+          } else if (now - coverSince >= 0.16) {
+            active = cover;
+          }
+        } else {
+          coverID = nil;
+        }
         if (active[@"displayId"] && [active[@"primary"] boolValue] == closed) {
           result = @{@"pose": pose, @"angleDegrees": @(measured), @"activePanel": active};
           break;
         }
+      } else {
+        coverID = nil;
       }
-      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.06]];
+      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.04]];
     }
   }
   if (responds(manager, @selector(stopAngleUpdates))) {
     ((void (*)(id, SEL))objc_msgSend)(manager, @selector(stopAngleUpdates));
   }
   [queue waitUntilAllOperationsAreFinished];
+  if (status) return status;
   if (result) return printJSON(result) ? 0 : 1;
   fprintf(stderr, "Hinge change dispatched, but angle and lit panel did not settle in %s; last angle %.1f\n",
           pose.UTF8String, measured);
@@ -434,10 +459,11 @@ int main(int argc, const char *argv[]) {
       return panels && printJSON(panels) ? 0 : 1;
     }
     if ([mode isEqualToString:@"fold-start"] && argc == 3) return startFold(@(argv[2]));
-    if ([mode isEqualToString:@"fold-confirm"] && argc == 3) return confirmFold(@(argv[2]));
+    if ([mode isEqualToString:@"fold-apply"] && argc == 3) return confirmFold(@(argv[2]), YES);
+    if ([mode isEqualToString:@"fold-confirm"] && argc == 3) return confirmFold(@(argv[2]), NO);
     if ([mode isEqualToString:@"orient"] && argc == 3) return confirmOrientation(@(argv[2]));
     fprintf(stderr,
-        "Usage: fold-helper set <pose|keyframes-json> | fold-start <pose> | fold-confirm <pose> | rotate <orientation> | orient <orientation> | home <1|2> | hinge [window-ms] | panels\n");
+        "Usage: fold-helper set <pose|keyframes-json> | fold-apply <pose> | fold-start <pose> | fold-confirm <pose> | rotate <orientation> | orient <orientation> | home <1|2> | hinge [window-ms] | panels\n");
     return 2;
   }
 }

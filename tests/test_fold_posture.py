@@ -17,6 +17,53 @@ def panel(outer, state):
 
 
 class FoldPostureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_combined_hinge_action_never_redispatches_on_ambiguous_failure(self):
+        verified = {"pose": "half-open", "angleDegrees": 130, "activePanel": panel(False, "activeOn")}
+        with patch.object(fold_device, "guest", new=AsyncMock(return_value=json.dumps(verified))) as command:
+            self.assertEqual(await fold_device.ios_fold(DUO, "half-open"), {"device": DUO, **verified})
+            command.assert_awaited_once_with(DUO, "fold-apply", "half-open")
+        with patch.object(fold_device, "guest", new=AsyncMock(side_effect=ValueError("interrupted"))) as command:
+            with self.assertRaisesRegex(ValueError, "interrupted"):
+                await fold_device.ios_fold(DUO, "open")
+            command.assert_awaited_once_with(DUO, "fold-apply", "open")
+
+    async def test_older_helper_falls_back_only_on_usage_error(self):
+        old_helper = ValueError("Usage: fold-helper set ...")
+        with patch.object(fold_device, "guest", new=AsyncMock(side_effect=[old_helper, ""])) as command, \
+             patch.object(fold_device, "panels", new=AsyncMock()), \
+             patch.object(fold_device, "confirm_fold", new=AsyncMock()) as confirm:
+            await fold_device.ios_fold(DUO, "open")
+            self.assertEqual([call.args for call in command.await_args_list],
+                             [(DUO, "fold-apply", "open"), (DUO, "set", "open")])
+            confirm.assert_awaited_once_with(DUO, "open", 14)
+
+    async def test_missing_hinge_sample_retries_read_only(self):
+        missing = ValueError("CMAngleManager delivered no hinge sample within 3 seconds")
+        with patch.object(fold_device, "HELPER", Path(__file__)), patch.object(
+            fold_device, "output", new=AsyncMock(side_effect=[missing, "reading", missing])
+        ) as command:
+            self.assertEqual(await fold_device.guest(DUO, "hinge", "180"), "reading")
+            with self.assertRaisesRegex(ValueError, "delivered no hinge sample"):
+                await fold_device.guest(DUO, "set", "closed")
+            self.assertEqual(command.await_count, 3)
+
+    async def test_missing_angle_requires_a_stable_cover(self):
+        outer = [panel(True, "activeOn"), panel(False, "off")]
+        inner = [panel(True, "off"), panel(False, "activeOn")]
+        no_angle = ValueError("Hinge change dispatched, but angle and lit panel did not settle in closed; last angle nan")
+        missing = ValueError("CMAngleManager delivered no hinge sample within 3 seconds")
+        for second in (outer, inner):
+            with patch.object(fold_device, "guest", new=AsyncMock(side_effect=[no_angle, missing])) as command, \
+                 patch.object(fold_device, "panels", new=AsyncMock(side_effect=[outer, second])):
+                if second == outer:
+                    result = await fold_device.ios_fold(DUO, "closed")
+                    self.assertEqual(result["activePanel"], outer[0])
+                    self.assertNotIn("angleDegrees", result)
+                    command.assert_awaited_once_with(DUO, "fold-apply", "closed")
+                else:
+                    with self.assertRaisesRegex(ValueError, "delivered no hinge sample"):
+                        await fold_device.ios_fold(DUO, "closed")
+
     async def test_closed_hinge_with_inner_display_retries_from_open(self):
         operations = []
         outer_on, inner_on = panel(True, "activeOn"), panel(False, "activeOn")
@@ -27,7 +74,7 @@ class FoldPostureTests(unittest.IsolatedAsyncioTestCase):
         async def guest(device, *args):
             nonlocal reopened, closed
             operations.append(args)
-            if args == ("fold-confirm", "closed"):
+            if args == ("fold-apply", "closed"):
                 raise ValueError("Hinge change dispatched, but angle and lit panel did not settle in closed; last angle 0.0")
             if args == ("set", "open"):
                 reopened = True

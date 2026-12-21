@@ -166,8 +166,21 @@ struct AndroidDevice {
         }
     }
 
-    func capture() throws -> CGImage {
-        let data = try DeviceTools.run("adb", ["-s", serial, "exec-out", "screencap", "-p"])
+    func capturePNG(displayID: String? = nil) throws -> Data {
+        let command = ["-s", serial, "exec-out", "screencap", "-p"]
+        var data = try DeviceTools.run("adb", command + (displayID.map { ["-d", $0] } ?? []))
+        // On multi-display Android, exec-out can prepend a warning and choose the inactive panel.
+        if data.starts(with: "[Warning] Multiple displays".utf8), let active = try viewport()?.displayID {
+            data = try DeviceTools.run("adb", command + ["-d", active])
+        }
+        guard data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) else {
+            throw DeviceTools.failure(L("无法读取 Android 屏幕。"))
+        }
+        return data
+    }
+
+    func capture(displayID: String? = nil) throws -> CGImage {
+        let data = try capturePNG(displayID: displayID)
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw DeviceTools.failure(L("无法读取 Android 屏幕。"))
@@ -198,12 +211,23 @@ struct AndroidDevice {
         let size: CGSize
         let rotation: Int?
         let matchesPhysicalDisplay: Bool
+        let displayID: String?
+
+        var isCover: Bool {
+            min(size.width, size.height) < max(size.width, size.height) * 0.60
+        }
+
+        // Android measures rotation from the panel's native orientation, which can be landscape.
+        var naturallyLandscape: Bool? {
+            guard let rotation else { return nil }
+            return (size.width > size.height) != (rotation % 2 != 0)
+        }
     }
 
     func viewport() throws -> Viewport? {
         let output = try DeviceTools.run("adb", ["-s", serial, "shell", "dumpsys", "input"])
         for line in String(decoding: output, as: UTF8.self).split(whereSeparator: \.isNewline)
-            where line.contains("Viewport INTERNAL") && line.contains("displayId=0") {
+            where line.contains("Viewport INTERNAL") && line.contains("displayId=0") && !line.contains("isActive=[0]") {
             func frame(_ name: String) -> [Int] {
                 guard let marker = line.range(of: name + "=["),
                       let end = line[marker.upperBound...].firstIndex(of: "]") else { return [] }
@@ -217,9 +241,13 @@ struct AndroidDevice {
                 Int(line[match.upperBound...].prefix(while: \.isNumber))
             }
             let size = CGSize(width: coordinates[2] - coordinates[0], height: coordinates[3] - coordinates[1])
+            let displayID = line.range(of: "uniqueId=local:").flatMap { match -> String? in
+                let digits = line[match.upperBound...].prefix(while: \.isNumber)
+                return digits.isEmpty ? nil : String(digits)
+            }
             return Viewport(size: size, rotation: rotation,
                             matchesPhysicalDisplay: coordinates[0] == 0 && coordinates[1] == 0 &&
-                                coordinates == frame("physicalFrame"))
+                                coordinates == frame("physicalFrame"), displayID: displayID)
         }
         return nil
     }

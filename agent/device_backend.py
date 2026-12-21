@@ -52,6 +52,11 @@ async def simulators(run):
             for item in items if item["state"] == "Booted" and item.get("isAvailable", True)]
 
 
+def managed_android_profile(avd_name):
+    match = re.fullmatch(r"DeviceLoomAI_Android_16_(?:(tablet|fold)_)?[0-9a-f]{8}", avd_name or "")
+    return (match[1] or "phone") if match else None
+
+
 async def android_devices(run):
     binary = tool_path("adb")
     if not binary:
@@ -144,7 +149,14 @@ async def simulator_display_args(device):
 async def capture(run, device):
     target, kind = target_id(device), device_kind(device)
     if kind == "android":
-        data = await run(adb(), "-s", target, "exec-out", "screencap", "-p")
+        command = (adb(), "-s", target, "exec-out", "screencap", "-p")
+        data = await run(*command)
+        # Multi-display screencap may choose an inactive panel and mix its warning into the PNG.
+        if data.startswith(b"[Warning] Multiple displays"):
+            viewports = await run(adb(), "-s", target, "shell", "dumpsys", "input")
+            active = re.search(rb"Viewport INTERNAL: displayId=0, uniqueId=local:([0-9]+)", viewports)
+            if active:
+                data = await run(*command, "-d", active[1].decode())
     else:
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "screen.png"

@@ -57,6 +57,7 @@ cat > "$contents/Info.plist" <<'PLIST'
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleIconFile</key><string>DeviceLoomAI.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>DeviceLoomManagedAndroidProfiles</key><array><string>phone</string><string>tablet</string><string>fold</string></array>
 <key>CFBundleURLTypes</key><array><dict>
 <key>CFBundleURLName</key><string>run.local.simgrid.android</string>
 <key>CFBundleURLSchemes</key><array><string>deviceloomai</string></array>

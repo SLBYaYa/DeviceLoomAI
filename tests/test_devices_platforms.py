@@ -33,6 +33,15 @@ class DeviceLockContracts(unittest.TestCase):
 
 
 class DeviceAdapters(unittest.IsolatedAsyncioTestCase):
+    async def test_fold_capture_retries_with_the_lit_external_panel(self):
+        image = b"\x89PNG\r\n\x1a\nouter"
+        run = AsyncMock(side_effect=[b"[Warning] Multiple displays were found\n" + image,
+            b"Viewport INTERNAL: displayId=-1, uniqueId=local:100, port=0\n"
+            b"Viewport INTERNAL: displayId=0, uniqueId=local:200, port=1\n", image])
+        with patch("device_backend.tool_path", return_value="/sdk/adb"):
+            self.assertEqual(await capture(run, "android:emulator-5556"), image)
+            run.assert_awaited_with("/sdk/adb", "-s", "emulator-5556", "exec-out", "screencap", "-p", "-d", "200")
+
     async def test_android_discovery_and_targeted_operations(self):
         output = b"""List of devices attached
 emulator-5554 device product:sdk model:Pixel_8 transport_id:1

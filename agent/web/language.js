@@ -448,6 +448,8 @@ const uiText = (() => {
         "自动安装模拟器调试证书失败。": "Could not install the simulator debug certificate automatically.",
         "自动解密握手失败，后续连接保持加密透传。": "The automatic decryption handshake failed. Later connections will pass through encrypted.",
         "内置 Android 16": "Built-in Android 16",
+        "内置 Pixel Tablet": "Built-in Pixel Tablet",
+        "内置 Pixel 9 Pro Fold": "Built-in Pixel 9 Pro Fold",
         "内置 Android 将在后续新连接上自动重试。首次调试时，请在 Android 设置中信任调试证书。": "Built-in Android retries on later connections. Trust the debug certificate in Android Settings on first use.",
         "在 Android 中打开更多安全和隐私设置 → 加密与凭据 → 安装证书 → CA 证书。确认后点击文件选择器左上角菜单，切到 Downloads 并选择 DeviceLoomAI-Capture.crt。": "In Android, go to More security & privacy → Encryption & credentials → Install a certificate → CA certificate. Confirm, open the picker’s top-left menu, and choose DeviceLoomAI-Capture.crt under Downloads.",
         "自动解密握手失败，后续连接将透传": "Automatic decryption failed; later connections will pass through encrypted.",

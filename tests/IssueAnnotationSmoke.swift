@@ -96,12 +96,24 @@ import Cocoa
             let event = NSEvent.mouseEvent(with: .leftMouseDown, location: tile.displayView.convert(devicePoint, to: nil),
                                            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                                            context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-            guard let mark = entries.first(where: { $0.representedObject as? String == "annotateIssue" }),
-                  let action = mark.action, app.sendAction(action, to: mark.target, from: mark), tile.isAnnotatingIssue,
-                  let menuButton = views(tile).compactMap({ $0 as? WorkbenchButton }).first(where: {
-                      $0.accessibilityIdentifier() == "deviceCardActions"
-                  }), menuButton.isAccent else {
-                throw DeviceTools.failure("The Agent menu did not activate annotation and highlight the menu button")
+            let dock = views(tile).compactMap { $0 as? WorkbenchButton }
+            guard let annotate = dock.first(where: { $0.accessibilityIdentifier() == "deviceAnnotateIssue" }),
+                  let menuButton = dock.first(where: { $0.accessibilityIdentifier() == "deviceCardActions" }),
+                  !annotate.isHidden, annotate.image === WorkbenchChrome.icon("ellipsis.bubble"),
+                  annotate.accessibilityLabel() == L("标注问题") else {
+                throw DeviceTools.failure("Missing annotation shortcut")
+            }
+            if save {
+                annotate.performClick(nil)
+            } else {
+                guard let mark = entries.first(where: { $0.representedObject as? String == "annotateIssue" }),
+                      let action = mark.action, app.sendAction(action, to: mark.target, from: mark) else {
+                    throw DeviceTools.failure("The Agent menu could not activate annotation")
+                }
+            }
+            guard tile.isAnnotatingIssue, annotate.isAccent, annotate.showsAccentBackground,
+                  annotate.accessibilityLabel() == L("退出标注模式"), !menuButton.isAccent else {
+                throw DeviceTools.failure("Annotation must highlight its own shortcut")
             }
             tile.mouseDown(with: event)
             guard let field = try await waitFor({ editorViews().compactMap { $0 as? NSTextView }
@@ -131,7 +143,9 @@ import Cocoa
                 }
                 button.performClick(nil)
             }
-            guard try await waitFor({ tile.isAnnotatingIssue ? nil : true }) != nil else {
+            guard try await waitFor({ tile.isAnnotatingIssue ? nil : true }) != nil,
+                  !annotate.isAccent, !annotate.showsAccentBackground,
+                  annotate.accessibilityLabel() == L("标注问题") else {
                 throw DeviceTools.failure("Annotation mode did not end for " + name)
             }
         }

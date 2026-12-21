@@ -10,6 +10,16 @@ When the same screen behaves differently on iOS and Android, compare requests, r
 
 [Download the latest release for macOS on Apple silicon](https://github.com/SLBYaYa/DeviceLoomAI/releases/latest)
 
+## What's new in v0.4.1
+
+Open **Test** in the Mac toolbar. Select the devices you want to use and open the same page on each one.
+
+- **Screen Inspector** captures the active screen on each device. Check portrait and landscape, or test the cover, half-open and unfolded displays. The offline report marks possible text clipping, overlap and blank screens for review.
+- **Sync Control** mirrors taps, long presses, swipes, Home and rotation from one primary preview. Hinge changes go to foldables. Keyboard mirroring is opt-in. Close the test window to stop syncing.
+- **AI Auto Test** turns a description into editable steps when the on-device model is available. Templates and manual steps work offline. Run across devices, inspect app performance, open screenshots for failed assertions and retry just the failures. [Test guide](docs/AI_AUTO_TEST.md)
+- **Issue annotations** are one click away from the speech bubble on each device’s bottom toolbar.
+- **Large screens** include the built-in Pixel Tablet and Pixel 9 Pro Fold. The three icons at the top right of a Fold or iPhone Duo card show the folded, half-open and unfolded positions. Hover over an icon for its label.
+
 ## What's new in v0.4.0
 
 - **Live performance monitoring.** Select an app on each iOS Simulator or Android device to compare CPU, memory, threads and available I/O readings. Flag repeated steps and export an offline HTML or JSON report.
@@ -45,7 +55,9 @@ When the same screen behaves differently on iOS and Android, compare requests, r
 
 - Use touch gestures and the Mac keyboard to operate iOS and Android simulators side by side. Install apps, take screenshots, record the screen, rotate devices, and return to the home screen. Reorder cards, resize the grid, focus on one device, open a floating window, or pause a preview. The translucent interface supports light, dark, and system appearance.
 - Preview and control Android phones over USB after authorizing USB debugging. Preview paired iPhones and iPads over USB and take screenshots through Xcode. Switch between the inner and outer displays and folding postures on the iPhone Duo simulator. Appium can connect physical devices and mobile browsers for testing. [Device setup](docs/DEVICES.md)
-- Launch the built-in Android 16 simulator from the workbench or through MCP. DeviceLoomAI prepares the official runtime on first use, then opens the hardware-accelerated simulator directly in the device grid. [Device setup](docs/DEVICES.md)
+- Choose **Start Device → Android Emulators** to launch an Android 16 phone, Pixel Tablet, or Pixel 9 Pro Fold. The three profiles share one Android runtime and keep separate apps and data. DeviceLoomAI reuses compatible SDK components or downloads them on first use. [Device setup](docs/DEVICES.md)
+- Use the card’s top-right controls or **Device Actions (•••) → Fold Posture** to switch between closed, half-open, and open. In the grid, tablets and unfolded devices use two phone columns when space allows. Folding a Pixel 9 Pro Fold or iPhone Duo to its cover display returns it to one column. Screenshots follow the active display.
+- An MCP agent can call `start_managed_android` with `profile` set to `phone` (default), `tablet`, or `fold`. After claiming the returned device ID, call `set_fold_posture` with `closed`, `half-open`, or `open` to test layout changes.
 - Launch iOS simulators with SimSlim or use avdslim for low-memory Android launches and background resource reduction. Inspect memory usage and restore defaults on both platforms. Measured memory usage on one iOS 18.6 simulator fell from 2.48 GiB to 1.27 GiB, a reduction of about 49%. [Benchmark conditions](STATUS.md)
 
 ### Network capture and API comparison
@@ -96,7 +108,6 @@ Open **Performance** and select an app on each iOS Simulator or Android device. 
 
 ## Roadmap
 
-- [AI Auto Test](docs/AI_AUTO_TEST.md) will connect multi-device workflows to step-by-step performance data, failure evidence, and an offline report.
 - Expand OCR-based targeting, system dialog handling, and support for complex test scripts.
 - Integrate test status and visual baselines into the device matrix and link failures to screenshots, recordings, logs, and commits.
 - Expand SwiftUI setup and hot reload on physical devices, along with source editing, multi-turn sessions, and worktree management for development agents.
@@ -138,7 +149,7 @@ Hot refresh was verified on an iOS simulator. [Test results](docs/NATIVE_DEBUG.m
 
 ## Issue annotations and agent workflow
 
-1. Open **Device Actions → Agent → Annotate Issue** below the device. Click the affected spot on the preview, write a description, and save it.
+1. Click the **Annotate Issue** speech bubble between the eye and the menu below the device. Click the affected spot on the preview, write a description, and save it. You can also use **Device Actions → Agent → Annotate Issue**.
 2. Open the issue list from the top toolbar. Filter by device or status and click a thumbnail to view the annotated screenshot. Deleting a selected issue moves its record and screenshot to the Trash.
 3. Have your MCP-connected agent read and claim open issues. Each claim generates temporary Markdown with a screenshot. After the agent resolves and verifies the batch, DeviceLoomAI cleans up the temporary documents and screenshot copies. The issue list retains the records and original screenshots. [MCP tool guide](docs/DESKTOP.md#问题标注)
 

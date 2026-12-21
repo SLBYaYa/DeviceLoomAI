@@ -1,11 +1,13 @@
 import asyncio
 import json
 import os
+import plistlib
 import sys
 from collections import defaultdict
 from pathlib import Path
 from contextlib import asynccontextmanager
 import struct
+from typing import Literal
 
 from mcp.server.fastmcp import FastMCP, Image
 
@@ -14,7 +16,7 @@ import capture_workspace
 import issue_annotations
 import network_capture
 from devices import Leases, canonical_device, device_kind, target_id
-from device_backend import adb, app_action, app_id, capture, inventory, local_duo, physical_devices, tool_path
+from device_backend import adb, app_action, app_id, capture, inventory, local_duo, managed_android_profile, physical_devices, tool_path
 from iphone import AppiumSessions
 from fold_device import touch_panel
 from mobile_web import register as register_browser_tools
@@ -105,36 +107,71 @@ async def booted():
     return [dict(d, claimed_here=d["udid"] in leases.files) for d in await inventory(run)]
 
 
+ANDROID_PROFILES = {"phone": "Built-in Android 16", "tablet": "Built-in Pixel Tablet", "fold": "Built-in Pixel 9 Pro Fold"}
+
+
+async def label_android_emulator(device):
+    # All three profiles report the same SDK model in adb devices -l.
+    try:
+        output = await run(adb(), "-s", target_id(device["udid"]), "emu", "avd", "name", timeout=3)
+    except (OSError, TimeoutError, ValueError):
+        return
+    name = output.decode(errors="replace").partition("\n")[0].strip()
+    if profile := managed_android_profile(name):
+        device.update(name=ANDROID_PROFILES[profile], profile=profile)
+
+
 @mcp.tool()
 async def list_devices() -> list[dict]:
     """List booted iOS simulators, connected Android devices/emulators and paired connected iOS devices."""
-    return await booted()
+    devices = await booted()
+    await asyncio.gather(*(label_android_emulator(d) for d in devices if d["kind"] == "emulator"))
+    return devices
 
 
-@mcp.tool()
-async def start_managed_android(show_in_workbench: bool = True) -> dict:
-    """Start DeviceLoomAI's built-in Android 16 emulator on this Mac. The first download requires SDK approval in the workbench."""
-    if sys.platform != "darwin":
-        raise ValueError("The built-in Android emulator starts from the macOS DeviceLoomAI workbench.")
+def managed_android_executable(profile):
     project = Path(__file__).resolve().parents[1]
     bundles = (project / "build/DeviceLoomAI.app", Path("/Applications/DeviceLoomAI.app"),
                Path.home() / "Applications/DeviceLoomAI.app")
     for bundle in bundles:
         executable = bundle / "Contents/MacOS/DeviceLoomAI"
-        if os.access(executable, os.X_OK):
-            break
-    else:
-        raise ValueError("Install or build the current DeviceLoomAI workbench on this Mac first.")
-    response = json.loads(await run(str(executable), "--start-managed-android", timeout=1800))
+        if not os.access(executable, os.X_OK):
+            continue
+        # Older apps ignore the profile argument and would boot the phone.
+        if profile != "phone":
+            try:
+                with (bundle / "Contents/Info.plist").open("rb") as file:
+                    supported = plistlib.load(file).get("DeviceLoomManagedAndroidProfiles", [])
+            except (OSError, plistlib.InvalidFileException, ValueError):
+                continue
+            if profile not in supported:
+                continue
+        return executable
+    raise ValueError(f"Install or build a DeviceLoomAI workbench with {ANDROID_PROFILES[profile]} support on this Mac.")
+
+
+@mcp.tool()
+async def start_managed_android(show_in_workbench: bool = True, profile: Literal["phone", "tablet", "fold"] = "phone") -> dict:
+    """Start or reuse an Android 16 phone, Pixel Tablet or Pixel 9 Pro Fold. First download needs SDK approval in the workbench."""
+    if sys.platform != "darwin":
+        raise ValueError("The built-in Android emulator starts from the macOS DeviceLoomAI workbench.")
+    if profile not in ANDROID_PROFILES:
+        raise ValueError("Select phone, tablet or fold.")
+    executable = managed_android_executable(profile)
+    args = [] if profile == "phone" else [profile]
+    response = json.loads(await run(str(executable), "--start-managed-android", *args, timeout=1800))
+    if response.setdefault("profile", "phone") != profile:
+        raise ValueError("Update DeviceLoomAI to launch the requested Android profile.")
     status = response["status"]
     if show_in_workbench:
         page = "show" if status == "ready" else "setup"
+        query = "" if profile == "phone" else "?profile=" + profile
         try:
-            await run("/usr/bin/open", "-a", str(bundle), "deviceloomai://android/" + page, timeout=15)
+            await run("/usr/bin/open", "-a", str(executable.parents[2]), f"deviceloomai://android/{page}{query}", timeout=15)
         except (OSError, TimeoutError, ValueError) as error:
             response["workbench_error"] = str(error)
     if status == "approval_required":
-        response["message"] = "Open the '内置 Android 16' menu in DeviceLoomAI and approve the SDK to download and start it."
+        response["message"] = f"Select {ANDROID_PROFILES[profile]} under Start Device → Android Emulators and approve the SDK download."
     elif status == "download_required":
         response["message"] = "DeviceLoomAI prepares the runtime in its workbench. Call this tool again after the download finishes."
     return response

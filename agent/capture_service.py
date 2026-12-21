@@ -22,7 +22,7 @@ from mitmproxy.tools.dump import DumpMaster
 
 from capture_rules import ACTION_DIRECTORY, RULE_FILE, public_rule, write_json
 from capture_tls import DebugHTTPSDiscovery, valid_https_host
-from device_backend import android_devices, simulators, tool_path
+from device_backend import android_devices, managed_android_profile, simulators, tool_path
 from devices import canonical_device, target_id
 from network_capture import BODY_LIMIT, ROOT, body, clean_headers, clean_url, encoded, put_requests, put_state, websocket_payload, writer
 
@@ -95,8 +95,7 @@ def android_tls_devices(values):
 
 
 def managed_android(device):
-    return (device and device["kind"] == "emulator" and
-            re.fullmatch(r"DeviceLoomAI_Android_16_[0-9a-f]{8}", device.get("avdName") or ""))
+    return device and device["kind"] == "emulator" and managed_android_profile(device.get("avdName")) is not None
 
 
 class Recorder:

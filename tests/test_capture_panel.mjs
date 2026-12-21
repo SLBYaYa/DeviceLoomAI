@@ -61,3 +61,13 @@ test('empty capture states distinguish waiting from a visible TLS tunnel or fail
     assert.match(evaluate("captureEmptyMessage(state, [{device: 'android', kind: 'error', diagnostic: 'refused', statusText: '上游拒绝连接'}], 'android')"), /上游拒绝连接/);
     assert.match(evaluate("state.state.devices[0].check = 'failed'; captureEmptyMessage(state, [], 'android')"), /自检未通过/);
 });
+
+test('built-in Android profiles have distinct names and share capture support', () => {
+    const evaluate = panel();
+    for (const [prefix, name] of [['', '内置 Android 16'], ['tablet_', '内置 Pixel Tablet'], ['fold_', '内置 Pixel 9 Pro Fold']]) {
+        const device = JSON.stringify({avdName: 'DeviceLoomAI_Android_16_' + prefix + 'abc123de'});
+        assert.equal(evaluate('isBuiltInAndroid(' + device + ')'), true);
+        assert.equal(evaluate('androidCaptureName(' + device + ')'), name);
+    }
+    assert.equal(evaluate("isBuiltInAndroid({avdName:'DeviceLoomAI_Android_16_unknown_abc123de'})"), false);
+});

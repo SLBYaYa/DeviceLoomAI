@@ -38,7 +38,15 @@ async def output(*argv, timeout=12):
 async def guest(device, *args):
     if not HELPER.is_file():
         raise ValueError("Build DeviceLoomAI with ./build.sh to install the iOS Simulator hinge helper")
-    return await output("xcrun", "simctl", "spawn", target_id(device), HELPER, *args)
+    command = ("xcrun", "simctl", "spawn", target_id(device), HELPER, *args)
+    try:
+        return await output(*command)
+    except ValueError as error:
+        # CoreMotion can time out on the first read after a panel switch under load.
+        # Retry only the observation, never send the same hinge change twice.
+        if args[0] not in ("hinge", "fold-confirm") or "delivered no hinge sample" not in str(error):
+            raise
+        return await output(*command)
 
 
 async def panels(device):
@@ -94,28 +102,33 @@ async def touch_panel(device, *points, space):
 async def ios_fold(device, pose):
     fallback_window = 5
     try:
-        await guest(device, "fold-start", pose)
+        result = json.loads(await guest(device, "fold-apply", pose))
+        return {"device": device, **result}
     except ValueError as error:
-        if not str(error).startswith("Usage: fold-helper"):
+        # Only a usage error proves the installed helper did not dispatch the event.
+        if str(error).startswith("Usage: fold-helper"):
+            await panels(device)
+            await guest(device, "set", pose)
+            return await confirm_fold(device, pose, 14)
+        if not str(error).startswith("Hinge change dispatched"):
             raise
-        await panels(device)
-        await guest(device, "set", pose)
-        fallback_window = 14
-    else:
-        try:
-            result = json.loads(await guest(device, "fold-confirm", pose))
-            return {"device": device, **result}
-        except ValueError as error:
-            if not str(error).startswith("Hinge change dispatched"):
-                raise
-            if pose == "closed":
-                sample = json.loads(await guest(device, "hinge", "180"))
-                active = lit_panel(await panels(device))
-                # The hinge sensor can already report 0° while the inner panel stays lit.
-                # Crossing the hinge range again gives the display a new close transition.
-                if sample.get("angleValid") is True and sample["angleDegrees"] <= 1 and active and not active["primary"]:
-                    await guest(device, "set", "open")
-                    await confirm_fold(device, "open", fallback_window)
+        if pose == "closed":
+            # A sustained cover-only display identifies a closed Duo when
+            # CoreMotion has no sample. Do not invent a sensor angle.
+            if str(error).rstrip().endswith("last angle nan"):
+                cover = lit_panel(await panels(device))
+                if cover and cover["primary"]:
+                    await asyncio.sleep(0.25)
+                    active = lit_panel(await panels(device))
+                    if active and active["primary"] and active["displayId"] == cover["displayId"]:
+                        return {"device": device, "pose": pose, "activePanel": active}
+            sample = json.loads(await guest(device, "hinge", "180"))
+            active = lit_panel(await panels(device))
+            # The hinge sensor can already report 0° while the inner panel stays lit.
+            # Crossing the hinge range again gives the display a new close transition.
+            if sample.get("angleValid") is True and sample["angleDegrees"] <= 1 and active and not active["primary"]:
+                await guest(device, "set", "open")
+                await confirm_fold(device, "open", fallback_window)
                 await guest(device, "set", pose)
     return await confirm_fold(device, pose, fallback_window)
 

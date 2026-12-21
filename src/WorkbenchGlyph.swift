@@ -3,6 +3,7 @@ import AppKit
 enum WorkbenchGlyph: String {
     case home = "house", bolt, record = "record.circle", stop = "stop.circle.fill"
     case camera, rotate = "rectangle.portrait.rotate", eye, eyeOff = "eye.slash"
+    case foldClosed, foldHalfOpen, foldOpen
     case chat = "ellipsis.bubble", power, more = "ellipsis.circle", grip, pip = "pip.enter"
     case focus = "arrow.up.left.and.arrow.down.right", terminal, waveform, list = "list.bullet.rectangle"
     case plus, minus, checkmark, fit = "rectangle.grid.2x2", refresh = "arrow.clockwise", appearance = "circle.lefthalf.filled"
@@ -49,6 +50,27 @@ enum WorkbenchGlyph: String {
             context.addPath(path)
             context.strokePath()
             context.strokeEllipse(in: CGRect(x: 7.4, y: 6.5, width: 5.2, height: 5.2))
+        case .foldClosed:
+            rounded(context, CGRect(x: 5.6, y: 2.5, width: 8.8, height: 15), radius: 2)
+            line(context, [(8.8, 5), (11.2, 5)])
+        case .foldHalfOpen:
+            // Two foreshortened panels meeting at the hinge.
+            for side: CGFloat in [-1, 1] {
+                let edge = 10 + side * 6.8
+                let path = CGMutablePath()
+                path.move(to: CGPoint(x: 10, y: 2.8))
+                path.addLine(to: CGPoint(x: edge - side, y: 5))
+                path.addQuadCurve(to: CGPoint(x: edge, y: 6.4), control: CGPoint(x: edge, y: 5.4))
+                path.addLine(to: CGPoint(x: edge, y: 16))
+                path.addQuadCurve(to: CGPoint(x: edge - side * 1.5, y: 17), control: CGPoint(x: edge, y: 17.6))
+                path.addLine(to: CGPoint(x: 10, y: 15))
+                context.addPath(path)
+                context.strokePath()
+            }
+            line(context, [(10, 2.8), (10, 15)])
+        case .foldOpen:
+            rounded(context, CGRect(x: 2, y: 3.5, width: 16, height: 13), radius: 2)
+            line(context, [(10, 3.5), (10, 16.5)])
         case .rotate:
             rounded(context, CGRect(x: 4.1, y: 3.7, width: 7.6, height: 11.2), radius: 1.6)
             context.move(to: CGPoint(x: 13.6, y: 16.9))

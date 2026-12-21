@@ -82,12 +82,22 @@ function nextHTTPSRequest(row) {
         && item.kind === 'http' && item.url.startsWith('https://'));
 }
 
+function builtInAndroidProfile(device) {
+    const match = /^DeviceLoomAI_Android_16_(?:(tablet|fold)_)?[0-9a-f]{8}$/.exec(device?.avdName ?? '');
+    return match ? match[1] || 'phone' : undefined;
+}
+
 function isBuiltInAndroid(device) {
-    return /^DeviceLoomAI_Android_16_[0-9a-f]{8}$/.test(device?.avdName ?? '');
+    return !!builtInAndroidProfile(device);
 }
 
 function androidCaptureName(device) {
-    return isBuiltInAndroid(device) ? uiText('内置 Android 16') : device.name;
+    switch (builtInAndroidProfile(device)) {
+    case 'phone': return uiText('内置 Android 16');
+    case 'tablet': return uiText('内置 Pixel Tablet');
+    case 'fold': return uiText('内置 Pixel 9 Pro Fold');
+    default: return device.name;
+    }
 }
 
 function httpsKey(row) { return row.device + '/' + row.host; }

@@ -79,7 +79,7 @@ final class AndroidPreview {
 
     // The tile calls this on the main thread. Only retain the newest decoded frame
     // so resizing the workbench never queues old frames for rendering.
-    func update(now: TimeInterval, nativeSize: CGSize) -> Frame? {
+    func update(now: TimeInterval, nativeSize: CGSize, takeFrame: Bool = true) -> Frame? {
         guard !Self.shuttingDown else { return nil }
         lastVisible = now
         if let stream, !stream.process.isRunning || (!stream.mailbox.hasFrame && now - stream.started > 2.5) {
@@ -98,7 +98,7 @@ final class AndroidPreview {
         if stream == nil, !starting, now >= retryAt, nativeSize.width > 0, nativeSize.height > 0 {
             startInBackground(nativeSize: nativeSize)
         }
-        return stream?.mailbox.take()
+        return takeFrame ? stream?.mailbox.take() : nil
     }
 
     var isLive: Bool { stream?.mailbox.hasFrame == true }

@@ -1,6 +1,52 @@
-# AI Auto Test 实施计划
+# Device tests in v0.4.1
 
-目标是让开发者用一句话描述回归场景，选择设备后看见每一步的结果、失败证据和性能变化。以下是下一步设计，v0.4.0 已提供 [Performance 性能面板](DESKTOP.md#性能监控)。
+Select **Test** in the top toolbar. Choose iOS Simulators and Android devices, then navigate to the screen you want to test. USB iPhone previews do not accept input. Use a test account and keep purchases, destructive actions and credentials out of test flows.
+
+## Screen Inspector
+
+Choose folded, half-open and unfolded postures for compatible devices. Add portrait and landscape to capture up to six variants on a foldable. Other devices only run supported checks. DeviceLoomAI attempts to restore the starting posture and orientation after a run, including cancellation. An app can lock orientation. Unlock the device first. For an initially unlocked built-in Pixel Fold, the test can dismiss the swipe screen triggered by a hinge change. A secure lock requires your input.
+
+Vision reads rendered Chinese and English text on this Mac. Orange boxes mark candidates for review, including ellipses, text touching an edge, overlapping text boxes and nearly uniform frames. They can include intentional designs. Check the original screenshot before filing a bug. An empty finding list does not guarantee that every view fits.
+
+## Sync Control
+
+Choose a primary device and at least one follower. Align pages before enabling sync. Gestures replay in order at proportional screen positions when you release the pointer in the primary preview. Different layouts can hit different controls. Home, rotation and compatible hinge commands are also forwarded. Typing and pasted text require a separate opt-in. Stop sync or close the test window before entering sensitive information.
+
+## AI Auto Test
+
+Open the app first. Select its running process on each device for performance measurements. Auto-select uses the first entry in the process picker, which may differ from the visible app on iOS. Use a template, enter steps directly or use the on-device model when available. When the model is unavailable, the offline planner accepts comma-separated actions such as `fold, half open, unfold` or `合上，半开，展开` and adds a screen check after each hinge change, rotation or swipe. Review generated steps before clicking **Run Test**.
+
+Each line describes one step. A simple Settings test on an English iOS Simulator could use the following steps.
+
+```text
+expect Settings
+tap General
+wait 0.5
+expect About
+inspect
+```
+
+| Step | Behavior |
+| --- | --- |
+| `tap Label` | Tap a unique full OCR label. Ambiguous labels fail without a tap. |
+| `expect Label` | Look for text containing the label, up to four observations. |
+| `inspect` | Save a screenshot and flag potential layout problems. |
+| `swipe up`, `down`, `left`, `right` | Use one direction per swipe command, for example `swipe left`. |
+| `wait 1`, `home` | Wait 0.1–30 seconds or return to the home screen. |
+| `portrait`, `landscape` | Request an orientation. Follow with `inspect` to check screen dimensions. |
+| `closed`, `half-open`, `open` | Change the posture of a foldable. Use only on supported targets. |
+
+Run 1–40 steps up to 20 times. Each iteration starts where the last one ended. Include navigation back to the starting page for a repeatable loop. Devices run independently. A failing step stops that device. **Retry Failed** uses the original plan on connected failed devices. Return to the starting page first.
+
+## Reports
+
+**Open Report** shows the latest local run. The folder button reveals the files in Finder. Runs live under `~/Library/Application Support/SimGrid/Test Reports/`. Each folder includes `report.html`, `run.json`, available screenshots and per-device performance pages when samples exist. Keep the folder together. Screenshots, labels and app identifiers can contain private data. Delete a run folder when you no longer need it.
+
+Performance monitoring samples the selected process independently of the Performance sidebar. CPU needs two readings from the same process. Missing data is reported separately. On-device analysis uses numeric performance evidence with a rule-based fallback. A CPU spike or rising RSS alone does not prove a regression. For existing `.mob` workflows and CI, see [Workflows](WORKFLOWS.md).
+
+## 后续规划
+
+下面是后续验收目标。当前版本支持上面的步骤格式，已有工作流仍通过原来的运行台执行。
 
 ## 第一条验收场景
 

@@ -12,10 +12,10 @@ def register_extensions(mcp, leases, queues, run):
 
     @mcp.tool()
     async def set_fold_posture(device: str, pose: Literal["closed", "half-open", "open"]) -> dict:
-        """Set and confirm an iPhone Duo simulator's hinge posture."""
+        """Set and confirm the posture of a claimed iPhone Duo simulator or foldable Android emulator."""
         canonical = canonical_device(device)
-        if device_kind(canonical) != "simulator":
-            raise ValueError("Select a claimed iPhone Duo simulator")
+        if device_kind(canonical) not in {"simulator", "android"}:
+            raise ValueError("Select a claimed iPhone Duo simulator or foldable Android emulator")
         async with queues[canonical]:
             return await fold(leases.require(canonical), pose)
 

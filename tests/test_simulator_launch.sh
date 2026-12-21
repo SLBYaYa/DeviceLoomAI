@@ -62,10 +62,36 @@ do {
     precondition(error.localizedDescription == L("关机操作仅适用于 Android 模拟器。"))
 }
 try FileManager.default.removeItem(atPath: marker)
-let managed = try ManagedAndroid.start()
-precondition(managed.name == ManagedAndroid.avdName)
-let reused = try ManagedAndroid.start()
-precondition(reused.serial == managed.serial)
+func request(_ path: String) -> ManagedAndroid.Request? {
+    ManagedAndroid.Request(url: URL(string: "deviceloomai://android/" + path)!)
+}
+precondition(request("setup")?.profile == .phone)
+precondition(request("show?profile=fold")?.setup == false)
+precondition(request("setup?profile=tablet")?.profile == .tablet)
+precondition(request("setup?profile=invalid") == nil)
+precondition(request("setup?profile=tablet&profile=phone") == nil)
+precondition(request("show?other=fold") == nil)
+precondition(request("other") == nil)
+precondition(ManagedAndroid.Profile.matching("DeviceLoomAI_Android_16_tablet_NotAnID0") == nil)
+let phone = try ManagedAndroid.start()
+precondition(phone.name.range(of: #"^DeviceLoomAI_Android_16_[0-9a-f]{8}$"#, options: .regularExpression) != nil)
+var namesSeen = Set<String>()
+for profile in ManagedAndroid.Profile.allCases {
+    let managed = try ManagedAndroid.start(profile)
+    precondition(namesSeen.insert(managed.name).inserted)
+    precondition(managed.name == profile.avdName && ManagedAndroid.Profile.matching(managed.name) == profile)
+    let config = DeviceTools.managedAndroidRoot.appendingPathComponent("avd/\(managed.name).avd/config.ini")
+    let content = try String(contentsOf: config, encoding: .utf8)
+    let width = [ManagedAndroid.Profile.phone: 1080, .fold: 2076, .tablet: 2560][profile]!
+    precondition(content.contains("hw.lcd.width=\(width)\n"))
+    precondition(managed.supportsFolding == (profile == .fold))
+    if profile == .fold { precondition(content.contains("hw.displayRegion.0.1.height=2424")) }
+    let reused = try ManagedAndroid.start(profile)
+    precondition(reused.serial == managed.serial && reused.name == managed.name)
+    try FileManager.default.removeItem(atPath: marker)
+}
+try ManagedAndroid.Profile.allCases.map(\.avdName).joined(separator: "\n").appending("\n")
+    .write(toFile: marker, atomically: true, encoding: .utf8)
 SWIFT
 
 xcrun swiftc src/AppLanguage.swift src/DeviceTools.swift src/CaptureRuntime.swift src/AndroidDevice.swift src/ManagedAndroid.swift "$scratch/main.swift" -o "$scratch/check"
@@ -81,5 +107,7 @@ avdslim on emulator-5568 --skip=animations,bluetooth,bglimit,sync,location,setup
 emulator -avd QA_Stock -no-window
 adb -s emulator-5568 emu kill
 EXPECTED
-printf 'emulator -avd %s -no-window -accel on -gpu host -no-snapshot\n' "$(cat "$scratch/avd")" >> "$scratch/expected"
+while IFS= read -r name; do
+    printf 'emulator -avd %s -no-window -accel on -gpu host -no-snapshot\n' "$name" >> "$scratch/expected"
+done < "$scratch/avd"
 diff -u "$scratch/expected" "$scratch/log"
