@@ -37,12 +37,14 @@ printf '%s  %s\n' 764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc5
     shasum -a 256 -c >/dev/null
 cp "$scrcpy_server" "$contents/Resources/"
 cp src/vendor/scrcpy/LICENSE "$contents/Resources/scrcpy-LICENSE"
-xcrun --sdk macosx clang -O2 -fno-objc-arc -c src/Shim.m -o "$build_dir/Shim.o"
-xcrun --sdk macosx clang -O2 -fobjc-arc -c src/TouchChannel.m -o "$build_dir/TouchChannel.o"
-xcrun --sdk macosx clang -O2 -fobjc-arc src/DuoInput.m "$build_dir/Shim.o" "$build_dir/TouchChannel.o" -framework Cocoa -framework IOSurface \
+# Match LSMinimumSystemVersion even when building on a newer macOS SDK.
+mac_target="$(uname -m)-apple-macosx14.0"
+xcrun --sdk macosx clang -target "$mac_target" -O2 -fno-objc-arc -c src/Shim.m -o "$build_dir/Shim.o"
+xcrun --sdk macosx clang -target "$mac_target" -O2 -fobjc-arc -c src/TouchChannel.m -o "$build_dir/TouchChannel.o"
+xcrun --sdk macosx clang -target "$mac_target" -O2 -fobjc-arc src/DuoInput.m "$build_dir/Shim.o" "$build_dir/TouchChannel.o" -framework Cocoa -framework IOSurface \
     -o "$contents/Resources/simgrid-duo-input"
-xcrun --sdk macosx clang -O2 -fobjc-arc -c src/AndroidVideo.m -o "$build_dir/AndroidVideo.o"
-xcrun --sdk macosx swiftc -parse-as-library -import-objc-header src/TouchChannel.h -O -o "$contents/MacOS/DeviceLoomAI" src/*.swift \
+xcrun --sdk macosx clang -target "$mac_target" -O2 -fobjc-arc -c src/AndroidVideo.m -o "$build_dir/AndroidVideo.o"
+xcrun --sdk macosx swiftc -target "$mac_target" -parse-as-library -import-objc-header src/TouchChannel.h -O -o "$contents/MacOS/DeviceLoomAI" src/*.swift \
     "$build_dir/Shim.o" "$build_dir/TouchChannel.o" "$build_dir/AndroidVideo.o" \
     -framework Cocoa -framework IOSurface -framework VideoToolbox -framework CoreMedia -framework CoreVideo
 cat > "$contents/Info.plist" <<'PLIST'

@@ -28,8 +28,8 @@ enum DeviceTools {
         ]
     }
 
-    static func simulatorApps(_ device: String) throws -> [String: [String: Any]] {
-        let data = try run("xcrun", ["simctl", "listapps", device])
+    static func simulatorApps(_ device: String, timeout: TimeInterval? = nil) throws -> [String: [String: Any]] {
+        let data = try run("xcrun", ["simctl", "listapps", device], timeout: timeout)
         guard let apps = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: [String: Any]] else {
             throw failure(L("无法解析应用清单"))
         }
@@ -62,7 +62,8 @@ enum DeviceTools {
         return task
     }
 
-    static func run(_ tool: String, _ arguments: [String], input: Data? = nil, environment: [String: String] = [:]) throws -> Data {
+    static func run(_ tool: String, _ arguments: [String], input: Data? = nil, environment: [String: String] = [:],
+                    timeout: TimeInterval? = nil) throws -> Data {
         let task = try process(tool, arguments, environment: environment)
         let inputURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { if input != nil { try? FileManager.default.removeItem(at: inputURL) } }
@@ -80,6 +81,15 @@ enum DeviceTools {
         task.standardOutput = output
         task.standardError = log
         try task.run()
+        var deadline: DispatchWorkItem?
+        if let timeout {
+            let item = DispatchWorkItem { [weak task] in
+                if let task, task.isRunning { task.terminate() }
+            }
+            deadline = item
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: item)
+        }
+        defer { deadline?.cancel() }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
         guard task.terminationStatus == 0 else {

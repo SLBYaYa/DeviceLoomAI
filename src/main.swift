@@ -60,6 +60,12 @@ final class SimTile: NSView {
     private let input: DeviceTools.Input
     private var header: NSStackView!
     private let deviceTitle = NSTextField(labelWithString: "")
+    private let performanceLabel = NSTextField(labelWithString: "")
+
+    func showPerformance(_ summary: String?) {
+        performanceLabel.stringValue = summary ?? ""
+        performanceLabel.isHidden = summary == nil || bounds.width < 258
+    }
     private let dragGrip = NSImageView()
     private var dragOrigin: CGPoint?
     let indexLabel = NSTextField(labelWithString: "")
@@ -85,6 +91,7 @@ final class SimTile: NSView {
     }
     var canShutDown: Bool { wiredIPhone == nil && (android?.supportsResourceTuning ?? true) }
     var onFocus: (() -> Void)?
+    var onPerformanceInput: (() -> Void)?
     var onDatabase: (() -> Void)?
     var isFocused = false
     var onMini: (() -> Void)?
@@ -207,7 +214,11 @@ final class SimTile: NSView {
         dragGrip.toolTip = L("拖动卡片调整顺序")
         dragGrip.isHidden = true
         dragGrip.widthAnchor.constraint(equalToConstant: 18).isActive = true
-        header = NSStackView(views: [dragGrip, idx, tl, NSView()])
+        performanceLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+        performanceLabel.textColor = WorkbenchChrome.muted
+        performanceLabel.isHidden = true
+        performanceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        header = NSStackView(views: [dragGrip, idx, tl, NSView(), performanceLabel])
         header.orientation = .horizontal
         header.alignment = .centerY
         header.spacing = 4
@@ -838,6 +849,7 @@ final class SimTile: NSView {
     }
 
     func queueKeyboard(_ action: DeviceKeyboard.Action) {
+        onPerformanceInput?()
         guard wiredIPhone == nil, !isAnnotatingIssue else { return }
         do {
             if gestureLease == nil { gestureLease = try debuggerLease ?? DeviceTools.Lease(inventoryKey) }
@@ -1013,6 +1025,7 @@ final class SimTile: NSView {
     override func layout() {
         super.layout()
         indexLabel.isHidden = bounds.width < 188
+        performanceLabel.isHidden = performanceLabel.stringValue.isEmpty || bounds.width < 258
         let dockWidth = min(shortcuts.preferredWidth, max(1, bounds.width - 10))
         let bottomSpace = isMini ? 4 : DeviceCanvasLayout.dockBottomInset
         shortcuts.frame = NSRect(x: (bounds.width - dockWidth) / 2, y: bottomSpace,
@@ -1203,6 +1216,7 @@ final class SimTile: NSView {
         let location = screenPoint
         let bottomEdge = isBottomEdge(location)
         guard bottomEdge || bezel.containsGlass(location) else { return }
+        onPerformanceInput?()
         if isAnnotatingIssue {
             openIssueEditor(at: location)
             return
@@ -1262,6 +1276,7 @@ final class SimTile: NSView {
     }
 
     override func mouseUp(with e: NSEvent) {
+        onPerformanceInput?()
         dragOrigin = nil
         if let casePress {
             self.casePress = nil
@@ -1439,7 +1454,7 @@ final class Workspace: NSView {
     private var catalog: Catalog?
     private var catalogError: String?
     private let supportsIOS: Bool
-    private var revealManagedAndroid = false
+    private var showManagedAndroidInGrid = false
     private var managedAndroidPrompt = false
     private var androidAVDs: [String] = []
     private var androidCatalogStatus = L("正在读取 Android 设备…")
@@ -1451,6 +1466,7 @@ final class Workspace: NSView {
     private var displayLink: CADisplayLink?
     private let displayTarget = DisplayTarget()
     private var toolbar: NSStackView!
+    private lazy var identity = NSStackView(views: [title, summary])
     private static let toolbarHeight: CGFloat = 62
     private let toolbarBackground = NSVisualEffectView()
     private let toolbarDivider = NSBox()
@@ -1467,6 +1483,14 @@ final class Workspace: NSView {
     private let launch = NSPopUpButton(frame: .zero, pullsDown: true)
     private var capturePane: NetworkCapture?
     private var databasePane: DatabaseInspector?
+    private var performancePane: PerformancePanel?
+    private lazy var performanceButton = WorkbenchButton(symbol: "gauge.with.dots.needle.50percent", title: L("性能"),
+        label: L("性能监控"), target: self, action: #selector(togglePerformance))
+    private lazy var performanceTitleWidth: CGFloat = {
+        let width = (performanceButton.title as NSString).size(withAttributes: [.font: WorkbenchChrome.labelFont]).width
+        return max(68, ceil(width + 38))
+    }()
+    private lazy var performanceButtonWidth = performanceButton.widthAnchor.constraint(equalToConstant: performanceTitleWidth)
     private lazy var captureButton = WorkbenchButton(symbol: "waveform", title: L("抓包"), label: L("全局抓包"),
                                                      target: self, action: #selector(toggleCapture))
     private lazy var databaseButton = WorkbenchButton(symbol: "cylinder.split.1x2", title: L("数据库"), label: L("数据库预览"),
@@ -1535,21 +1559,22 @@ final class Workspace: NSView {
         let issues = WorkbenchButton(symbol: "list.bullet.rectangle", label: L("问题清单"), target: self, action: #selector(openIssueInbox))
         issues.toolTip = L("查看所有设备的问题标注")
         let appearance = AppAppearance.shared.toolbarButton()
-        let identity = NSStackView(views: [title, summary])
         identity.orientation = .vertical
         identity.alignment = .leading
         identity.spacing = 3
         let devices = WorkbenchChrome.group([chooser, launch])
-        let captureTools = WorkbenchChrome.group([captureButton, databaseButton, dashboardButton])
+        let captureTools = WorkbenchChrome.group([captureButton, databaseButton, performanceButton, dashboardButton])
         let utilities = WorkbenchChrome.group([agent, issues, appearance, reload])
-        for control in [chooser, launch, captureButton, databaseButton, dashboardButton, agent, issues, appearance, reload] as [NSView] {
+        for control in [chooser, launch, captureButton, databaseButton, performanceButton, dashboardButton, agent, issues, appearance, reload] as [NSView] {
             control.heightAnchor.constraint(equalToConstant: 32).isActive = true
         }
         for control in [agent, issues, reload] { control.widthAnchor.constraint(equalToConstant: 34).isActive = true }
         appearance.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        chooser.widthAnchor.constraint(lessThanOrEqualToConstant: 160).isActive = true
         launch.widthAnchor.constraint(greaterThanOrEqualToConstant: 94).isActive = true
-        NSLayoutConstraint.activate([captureButtonWidth, databaseButtonWidth, dashboardButtonWidth])
+        NSLayoutConstraint.activate([captureButtonWidth, databaseButtonWidth, performanceButtonWidth, dashboardButtonWidth])
         toolbar = NSStackView(views: [identity, devices, captureTools, utilities, NSView()])
+        toolbar.detachesHiddenViews = true
         toolbar.spacing = 10
         toolbar.alignment = .centerY
         // One compositor backdrop for the canvas, underneath the scroll view and all live previews.
@@ -1642,7 +1667,9 @@ final class Workspace: NSView {
         NotificationCenter.default.addObserver(self, selector: #selector(updatePreviewVisibility),
             name: NSWindow.didChangeOcclusionStateNotification, object: window)
         updatePreviewVisibility()
-        if capturePane == nil && CommandLine.arguments.contains("--resume-network-capture") {
+        if performancePane == nil && CommandLine.arguments.contains("--show-performance") {
+            togglePerformance()
+        } else if capturePane == nil && CommandLine.arguments.contains("--resume-network-capture") {
             showCapture(resume: true)
         }
     }
@@ -1675,6 +1702,7 @@ final class Workspace: NSView {
     @objc private func openIssueInbox() { IssueInbox.shared.show() }
 
     @objc private func toggleCapture() {
+        hidePerformance()
         hideDatabase()
         if let panel = capturePane {
             panel.setPanelVisible(panel.isHidden)
@@ -1711,12 +1739,51 @@ final class Workspace: NSView {
         }
     }
 
+    private var performanceDevices: [PerformanceDevice] {
+        tiles.map { tile in
+            PerformanceDevice(id: tile.inventoryKey, name: tile.deviceName,
+                              kind: tile.android != nil ? .android : tile.wiredIPhone != nil ? .iphone : .simulator,
+                              target: tile.udid)
+        }
+    }
+
+    @objc private func togglePerformance() {
+        if performancePane?.isHidden == false { hidePerformance(); return }
+        hideDatabase()
+        capturePane?.setPanelVisible(false)
+        if performancePane == nil {
+            let pane = PerformancePanel(frame: .zero)
+            pane.monitor.onClose = { [weak self] in self?.hidePerformance() }
+            pane.monitor.onBadges = { [weak self] badges in
+                for tile in self?.tiles ?? [] { tile.showPerformance(badges[tile.inventoryKey]) }
+            }
+            performancePane = pane
+            addSubview(pane, positioned: .below, relativeTo: updateBadge)
+        }
+        performancePane?.isHidden = false
+        performancePane?.monitor.setDevices(performanceDevices, preferred: selected)
+        performancePane?.monitor.start()
+        performanceButton.isAccent = true
+        performanceButton.showsAccentBackground = true
+        needsLayout = true
+    }
+
+    private func hidePerformance() {
+        guard let pane = performancePane, !pane.isHidden else { return }
+        pane.monitor.stop()
+        pane.isHidden = true
+        performanceButton.isAccent = false
+        performanceButton.showsAccentBackground = false
+        needsLayout = true
+    }
+
     @objc private func toggleDatabase() {
         if databasePane?.isHidden == false { hideDatabase() }
         else { showDatabase(device: selected) }
     }
 
     private func showDatabase(device: String?) {
+        hidePerformance()
         if databasePane == nil {
             let pane = DatabaseInspector(frame: .zero)
             pane.onClose = { [weak self] in self?.hideDatabase() }
@@ -1803,10 +1870,13 @@ final class Workspace: NSView {
                 let android = (try? result.get()) ?? self.tiles.compactMap(\.android)
                 let wiredIPhones = (try? wired.get()) ?? self.tiles.compactMap(\.wiredIPhone)
                 self.showDevices(android: android, wiredIPhones: wiredIPhones)
-                if self.revealManagedAndroid,
+                if self.showManagedAndroidInGrid,
                    let tile = self.tiles.first(where: { $0.android?.name == ManagedAndroid.avdName }) {
-                    self.revealManagedAndroid = false
-                    self.focus(tile.inventoryKey)
+                    self.showManagedAndroidInGrid = false
+                    if self.savedWorkspace != nil { self.exitMini() }
+                    if self.selected != nil { self.focus(nil) }
+                    self.layoutSubtreeIfNeeded()
+                    tile.scrollToVisible(tile.bezel.frame)
                 }
                 if case .failure(let error) = result { self.summary.toolTip = error.localizedDescription }
                 else { self.summary.toolTip = nil }
@@ -1870,6 +1940,7 @@ final class Workspace: NSView {
                 if tile.isMini { self.fitMini(tile) }
             }
             tile.onRefresh = { [weak self] in self?.refreshDevices() }
+            tile.onPerformanceInput = { [weak self] in self?.performancePane?.monitor.input(on: key) }
             tile.onFocus = { [weak self] in self?.focus(self?.selected == key ? nil : key) }
             tile.onDatabase = { [weak self] in self?.showDatabase(device: key) }
             tile.onMini = { [weak self] in self?.enterMini(key) }
@@ -1879,6 +1950,7 @@ final class Workspace: NSView {
         for tile in old.values where !tiles.contains(where: { $0 === tile }) { tile.removeFromSuperview() }
         rebuildChooser()
         databasePane?.setDevices(databaseDevices)
+        performancePane?.monitor.setDevices(performanceDevices)
         if launch.isEnabled { summary.stringValue = L("\(tiles.count) 台在线") }
         if savedWorkspace != nil && !tiles.contains(where: { $0.inventoryKey == selected }) { exitMini() }
         focus(tiles.contains(where: { $0.inventoryKey == selected }) ? selected : nil)
@@ -1993,6 +2065,7 @@ final class Workspace: NSView {
 
     private func focus(_ id: String?) {
         selected = id
+        if let id { performancePane?.monitor.selection = id }
         chooser.selectItem(at: id.flatMap { target in tiles.firstIndex(where: { $0.inventoryKey == target }).map { $0 + 1 } } ?? 0)
         for tile in tiles {
             tile.isHidden = id != nil && tile.inventoryKey != id
@@ -2014,6 +2087,7 @@ final class Workspace: NSView {
             updateBadge.frame = .zero
             capturePane?.frame = .zero
             databasePane?.frame = .zero
+            performancePane?.frame = .zero
             sidebarDivider.isHidden = true
             restore.frame = NSRect(x: 6, y: 2, width: bounds.width - 12, height: 24)
             scroll.frame = NSRect(x: 0, y: 28, width: bounds.width, height: max(1, bounds.height - 28))
@@ -2025,20 +2099,23 @@ final class Workspace: NSView {
         }
 
         let header = Self.toolbarHeight
-        let narrow = bounds.width < 840
+        let english = AppLanguage.current == .english
+        let narrow = bounds.width < (english ? 1040 : 910)
+        identity.isHidden = bounds.width < (english ? 815 : 705)
         let captureWidth: CGFloat = narrow ? 34 : 72
         if captureButtonWidth.constant != captureWidth {
             captureButtonWidth.constant = captureWidth
             databaseButtonWidth.constant = narrow ? 34 : 85
+            performanceButtonWidth.constant = narrow ? 34 : performanceTitleWidth
             dashboardButtonWidth.constant = narrow ? 34 : dashboardTitleWidth
-            for button in [captureButton, databaseButton, dashboardButton] {
+            for button in [captureButton, databaseButton, performanceButton, dashboardButton] {
                 button.imagePosition = narrow ? .imageOnly : .imageLeading
             }
         }
         toolbarBackground.frame = NSRect(x: 0, y: 0, width: bounds.width, height: header)
         toolbarDivider.frame = NSRect(x: 0, y: header - 1, width: bounds.width, height: 1)
         toolbar.frame = NSRect(x: 16, y: 10, width: max(1, bounds.width - 32), height: 42)
-        let paneVisible = capturePane?.isHidden == false || databasePane?.isHidden == false
+        let paneVisible = capturePane?.isHidden == false || databasePane?.isHidden == false || performancePane?.isHidden == false
         let paneWidth = paneVisible ? WorkspaceDivider.width(sidebarWidth, available: bounds.width) : 0
         let handleWidth = paneVisible ? WorkspaceDivider.thickness : 0
         let railWidth: CGFloat = 56
@@ -2050,6 +2127,7 @@ final class Workspace: NSView {
         let pane = NSRect(x: sidebarDivider.frame.maxX, y: header, width: paneWidth, height: scroll.frame.height)
         capturePane?.frame = pane
         databasePane?.frame = pane
+        performancePane?.frame = pane
         updateBadge.frame = NSRect(x: bounds.width - 56, y: bounds.height - 56, width: 42, height: 42)
 
         zoomRail.frame = NSRect(x: 10, y: header + 14, width: 38, height: 119)
@@ -2122,7 +2200,7 @@ extension Workspace: NSMenuDelegate {
         }
         let managedName = ManagedAndroid.avdName
         let installedAndroid = Set(androidAVDs).subtracting([managedName])
-        let managedDevice = tiles.first { $0.android?.name == managedName }
+        let managedIsRunning = tiles.contains { $0.android?.name == managedName }
         let activeAVDs = Dictionary(tiles.compactMap { tile -> (String, String)? in
             guard let device = tile.android, device.supportsResourceTuning, device.name != managedName else { return nil }
             return (device.name, tile.inventoryKey)
@@ -2150,12 +2228,11 @@ extension Workspace: NSMenuDelegate {
         addPlatform("iOS · SimSlim", to: menu, choices: iOS, empty: iOSStatus, slim: true)
         let androidMenu = NSMenu()
         menu.addItem(withTitle: L("Android 模拟器"), action: nil, keyEquivalent: "").submenu = androidMenu
-        if let managedDevice {
+        if managedIsRunning {
             let item = androidMenu.addItem(withTitle: ManagedAndroid.title + L(" · 运行中"),
-                                           action: #selector(launchSelection(_:)), keyEquivalent: "")
+                                           action: #selector(showManagedAndroid), keyEquivalent: "")
             item.target = self
             item.image = WorkbenchChrome.icon("iphone")
-            item.representedObject = (LaunchTarget.runningAndroid(managedDevice.inventoryKey), false)
         } else {
             let status = ManagedAndroid.needsDownload ? L(" · 首次下载…") : L(" · 启动")
             let item = androidMenu.addItem(withTitle: ManagedAndroid.title + status,
@@ -2227,14 +2304,14 @@ extension Workspace: NSMenuDelegate {
         }
     }
 
-    func showManagedAndroid() {
-        revealManagedAndroid = true
+    @objc func showManagedAndroid() {
+        showManagedAndroidInGrid = true
         refreshDevices()
     }
 
     private func bootManagedAndroid() {
         startDevice(L("正在准备 Android 16…"), completion: { [weak self] in
-            self?.revealManagedAndroid = true
+            self?.showManagedAndroidInGrid = true
         }) { [weak self] in
             _ = try ManagedAndroid.start { message in
                 DispatchQueue.main.async { self?.summary.stringValue = message }

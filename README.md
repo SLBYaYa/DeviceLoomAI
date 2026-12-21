@@ -8,6 +8,15 @@ When the same screen behaves differently on iOS and Android, compare requests, r
 
 ![DeviceLoomAI with an iPhone simulator, an unfolded iPhone Duo, built-in Android 16, a screen annotation, and network capture](docs/screenshots/workspace-dark.png)
 
+[Download the latest release for macOS on Apple silicon](https://github.com/SLBYaYa/DeviceLoomAI/releases/latest)
+
+## What's new in v0.4.0
+
+- **Live performance monitoring.** Select an app on each iOS Simulator or Android device to compare CPU, memory, threads and available I/O readings. Flag repeated steps and export an offline HTML or JSON report.
+- **Diagnostics.** Review rising memory, sustained CPU use, slow Android frames and available crash events. Start Capture to include device-wide request timing, repeated downloads and large responses. On-device AI can summarize the evidence, with a local rule summary when the model is unavailable.
+- **Launch and media.** Measure Android startup or iOS Simulator launch command time. Optional Debug events add first screen, interactivity, playback stalls and cache hit rate.
+- **Built-in Android.** Starting or selecting the built-in emulator keeps all devices in the tiled view.
+
 ## What's new in v0.3.3
 
 - **Capture connection checks.** Android runs a local request when capture connects and retries a failed check. The built-in emulator recovers an unreachable local proxy left behind by a previous session. iOS reports when traffic routing is ready and waits for the first app request.
@@ -21,8 +30,6 @@ When the same screen behaves differently on iOS and Android, compare requests, r
 ## What's new in v0.3.1
 
 - **Built-in Android HTTPS recovery.** A new capture retries HTTPS domains that previously fell back to encrypted passthrough. The workbench prepares the debug certificate in Android Downloads. HTTPS capture runs automatically when the app already trusts that certificate. [Android HTTPS setup](#android-https-setup)
-
-[Download the latest release for macOS on Apple silicon](https://github.com/SLBYaYa/DeviceLoomAI/releases/latest)
 
 ## What's new in v0.3.0
 
@@ -72,6 +79,15 @@ An app's separate HTTP or WebSocket client can use its own trust store or certif
 - Pin an issue directly on a device preview and save a note with an annotated screenshot. The issue list collects annotations across devices. Filter by device and status, open the full-size screenshot, or delete a record.
 - Use MCP clients such as Codex, Claude Code, or Cursor to control devices, observe UI changes, read annotations and related requests, and compare iOS and Android in one session. When an agent claims an issue, DeviceLoomAI creates a temporary document with the screenshot and cleans up those copies when the batch is complete. [Issue annotations and MCP tools](docs/DESKTOP.md#问题标注)
 
+### Live performance monitoring
+
+Open **Performance** and select an app on each iOS Simulator or Android device. Compare CPU, resident memory and threads as you repeat a workflow. Flag the same point after each run to compare memory levels.
+
+- **Live** shows synchronized charts and Android HWUI frame times. **Findings** highlights rising memory and thread counts, sustained CPU use without workbench input, slow frames and available crash reports. Disk I/O, app storage and battery readings depend on platform permissions.
+- Start **Capture** first to include device-wide traffic. Look for slow responses, repeated downloads, retry loops and large images. Device totals can include other apps.
+- **Launch & media** shows Android launch timing or iOS Simulator launch command time. [Optional Debug events](examples/performance) add first screen, interactivity, playback stalls, cache hits and thumbnail sizing.
+- Request an on-device AI analysis or copy a sanitized prompt. A local rule summary is available when the model cannot respond. Export offline HTML or JSON from the menu. [Metrics and limitations](docs/DESKTOP.md#性能监控)
+
 ### iOS hot refresh and regression testing
 
 - Apply supported native Swift changes to a running iOS debug app while preserving the current screen and scroll position. Use an incremental build for changes to types, resources, or dependencies. The workbench also supports SwiftUI component watching and development workflows for Flutter, React Native, and Expo. [Native hot refresh](docs/NATIVE_DEBUG.md)
@@ -80,6 +96,7 @@ An app's separate HTTP or WebSocket client can use its own trust store or certif
 
 ## Roadmap
 
+- [AI Auto Test](docs/AI_AUTO_TEST.md) will connect multi-device workflows to step-by-step performance data, failure evidence, and an offline report.
 - Expand OCR-based targeting, system dialog handling, and support for complex test scripts.
 - Integrate test status and visual baselines into the device matrix and link failures to screenshots, recordings, logs, and commits.
 - Expand SwiftUI setup and hot reload on physical devices, along with source editing, multi-turn sessions, and worktree management for development agents.
