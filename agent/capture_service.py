@@ -117,6 +117,7 @@ class Recorder:
         self.pending = deque(maxlen=256)
         self.pending_messages = deque(maxlen=256)
         self.connections = {}
+        self.probe_path = "/.deviceloom-capture-check/" + uuid4().hex
 
     def device(self, conn):
         return CAPTURE_DEVICE.get() or (self.ports.get(conn.sockname[1]) if conn.sockname else None)
@@ -342,6 +343,12 @@ class Recorder:
             self.breakpoints.pop(token, None)
 
     async def requestheaders(self, flow: http.HTTPFlow):
+        request = flow.request
+        if request.method == "GET" and request.path == self.probe_path and request.host == "127.0.0.1" \
+                and request.port == 1 and self.device(flow.client_conn):
+            flow.metadata["captureProbe"] = True
+            flow.response = http.Response.make(204)
+            return
         rules = self.rules_for(flow)
         for rule in rules:
             if rule["kind"] == "delay":
@@ -352,6 +359,8 @@ class Recorder:
                 self.apply_fixture(flow, rule["response"])
 
     async def request(self, flow: http.HTTPFlow):
+        if flow.metadata.get("captureProbe"):
+            return
         if flow.response is None and flow.request.raw_content is not None and any(
             rule["kind"] == "requestPause" for rule in self.rules_for(flow)
         ):
@@ -365,7 +374,7 @@ class Recorder:
             await asyncio.sleep(delay)
 
     async def response(self, flow: http.HTTPFlow):
-        if flow.metadata.get("captureSSE"):
+        if flow.metadata.get("captureSSE") or flow.metadata.get("captureProbe"):
             return
         if flow.response.raw_content is not None and flow.websocket is None and any(
             rule["kind"] == "responsePause" for rule in self.rules_for(flow)
@@ -460,6 +469,8 @@ class Recorder:
             await asyncio.sleep(latency / 2 + (8 * min(len(data), BODY_LIMIT) / rate if rate else 0))
 
     def record(self, flow):
+        if flow.metadata.get("captureProbe"):
+            return
         req, res = flow.request, flow.response
         device = self.device(flow.client_conn)
         if not device or req.method == "CONNECT" or (self.allowed and not matches(req.pretty_host, self.allowed)):
@@ -530,15 +541,78 @@ class AndroidRoutes:
         reverse = await self.command(serial, "reverse", "--list")
         if not any(line.split()[-2:] == [spec, spec] for line in reverse.splitlines()):
             await self.command(serial, "reverse", "--no-rebind", spec, spec)
+            return True
+        return False
+
+    async def connect(self, route, probe_path):
+        serial, port = target_id(route["udid"]), route["port"]
+        if serial in self.entries:
+            reconnected = await self.verify(serial, port)
+        else:
+            await self.add(serial, port)
+            reconnected = True
+        if reconnected or route.get("check") != "passed":
+            route["check"] = "passed" if await self.probe(serial, port, probe_path) else "failed"
+
+    async def probe(self, serial, port, path):
+        request = f"GET http://127.0.0.1:1{path} HTTP/1.1\r\nHost: 127.0.0.1:1\r\nConnection: close\r\n\r\n".encode()
+        process = None
+        try:
+            async with asyncio.timeout(4):
+                process = await asyncio.create_subprocess_exec(
+                    self.adb, "-s", serial, "shell", "-T", "nc", "-w", "2", "-W", "2", "127.0.0.1", str(port),
+                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                )
+                # Keep stdin open until the reply; the reverse tunnel can drop a request on EOF.
+                process.stdin.write(request)
+                await process.stdin.drain()
+                reply = await process.stdout.readline()
+                return reply.startswith(b"HTTP/1.1 204 ")
+        except (OSError, TimeoutError):
+            return False
+        finally:
+            if process:
+                if process.returncode is None:
+                    with suppress(ProcessLookupError):
+                        process.kill()
+                await process.wait()
+
+    async def orphaned_managed_proxy(self, serial, original, host, reverse):
+        match = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{0,4})", original)
+        if not match or host != "127.0.0.1" or int(match[1]) > 65535:
+            return False
+        port = match[1]
+        if any(line.split()[-2:-1] == [f"tcp:{port}"] for line in reverse.splitlines()):
+            return False
+        device = {"udid": f"android:{serial}", "kind": "emulator"}
+        await self.identify(device)
+        if not managed_android(device):
+            return False
+        configured_port = await self.command(serial, "shell", "settings", "get", "global", "global_http_proxy_port")
+        exclusions = await self.command(serial, "shell", "settings", "get", "global", "global_http_proxy_exclusion_list")
+        if configured_port != port or exclusions not in ("null", ""):
+            return False
+        # Test the guest loopback because a custom proxy could listen inside the emulator.
+        try:
+            await self.command(serial, "shell", f"nc -w 1 127.0.0.1 {port} </dev/null >/dev/null")
+        except ValueError as exc:
+            return str(exc) == "nc: connect: Connection refused"
+        return False
 
     async def add(self, serial, port):
         if serial in self.entries:
             raise ValueError("设备上一次的代理还在等待恢复")
         original = await self.command(serial, "shell", "settings", "get", "global", PROXY_SETTING)
         host = await self.command(serial, "shell", "settings", "get", "global", "global_http_proxy_host")
-        if original not in ("null", "", ":0") or host not in ("null", ""):
+        pac = await self.command(serial, "shell", "settings", "get", "global", "global_proxy_pac_url")
+        if pac not in ("null", ""):
             raise ValueError("设备已有代理设置")
         reverse = await self.command(serial, "reverse", "--list")
+        if original not in ("null", "", ":0") or host not in ("null", ""):
+            if not await self.orphaned_managed_proxy(serial, original, host, reverse):
+                raise ValueError("设备已有代理设置")
+            # Stopping capture should clear the dead proxy instead of bringing it back.
+            original = ":0"
         if any(len(line.split()) >= 2 and line.split()[-2] == f"tcp:{port}" for line in reverse.splitlines()):
             raise ValueError("设备代理端口已被占用")
         # The same device-side port lets us journal the route before either mutation.
@@ -603,6 +677,7 @@ async def process_android_shutdowns(root, android, state, db, ports):
                 for route in state["devices"]:
                     if route["udid"] == "android:" + serial:
                         route["state"] = "stopped"
+                        route.pop("check", None)
                         ports.pop(route.get("port"), None)
             put_state(db, state)
             result = {"ok": True}
@@ -835,6 +910,7 @@ async def monitor_android(master, proxy, android, recorder, ports, chosen, state
                 if key not in devices:
                     route["state"] = "stopped"
                     route.pop("message", None)
+                    route.pop("check", None)
                     ports.pop(route.get("port"), None)
             for key, device in devices.items():
                 port = routes.get(key, {}).get("port")
@@ -860,20 +936,17 @@ async def monitor_android(master, proxy, android, recorder, ports, chosen, state
                 if not route or ports.get(route.get("port"), {}).get("udid") != key:
                     continue
                 port = route["port"]
-                serial = target_id(key)
                 try:
                     if not proxy.servers[f"regular@127.0.0.1:{port}"].is_running:
                         ports.pop(port, None)
                         raise ValueError("本机抓包代理未启动")
-                    if serial in android.entries:
-                        await android.verify(serial, port)
-                    else:
-                        await android.add(serial, port)
+                    await android.connect(route, recorder.probe_path)
                     if route.get("state") != "active":
                         recorder.prepare_android_https(route)
                     route["state"] = "active"
                     route.pop("message", None)
                 except (OSError, ValueError, TimeoutError) as exc:
+                    route.pop("check", None)
                     route.update(state="blocked", message=str(exc))
             known = {device["udid"] for device in state["devices"]}
             state["devices"].extend(route for key, route in routes.items() if key not in known)
@@ -1179,7 +1252,7 @@ async def serve(args, root):
             route = dict(device, port=port, state="active")
             if device["platform"] == "android":
                 try:
-                    await android.add(target_id(device["udid"]), port)
+                    await android.connect(route, recorder.probe_path)
                     recorder.prepare_android_https(route)
                 except (OSError, ValueError, TimeoutError) as exc:
                     route.update(state="blocked", message=str(exc))

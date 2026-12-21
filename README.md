@@ -8,6 +8,12 @@ When the same screen behaves differently on iOS and Android, compare requests, r
 
 ![DeviceLoomAI with an iPhone simulator, an unfolded iPhone Duo, built-in Android 16, a screen annotation, and network capture](docs/screenshots/workspace-dark.png)
 
+## What's new in v0.3.3
+
+- **Capture connection checks.** Android runs a local request when capture connects and retries a failed check. The built-in emulator recovers an unreachable local proxy left behind by a previous session. iOS reports when traffic routing is ready and waits for the first app request.
+- **Empty-list diagnostics.** The capture panel explains when it is waiting for traffic, a proxy conflict blocks a device, only TLS connections are visible, the app rejects the debug certificate, or an upstream connection fails.
+- **Cross-device API comparison.** Open the comparison from request details. It pairs the closest request to the same endpoint by time, lets you select a different match, and shows HTTP status, response changes, and timing side by side.
+
 ## What's new in v0.3.2
 
 - **Android HTTPS setup in the capture panel.** The panel identifies the built-in emulator, shows when HTTPS remains encrypted, and links directly to Android certificate settings. The [setup guide](#android-https-setup) covers first-time certificate trust and how to verify a new request.

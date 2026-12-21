@@ -8,6 +8,7 @@ let items = [];
 let selected;
 let activeTab = 'overview';
 let alternative;
+let alternativeRequest;
 let version;
 let snapshot;
 let paint = 0;
@@ -323,7 +324,34 @@ function renderRequest(body, row) {
     if (timeline) add(tr, 'td', clock.format(row.startedAt * 1000), 'code time');
 }
 
-function renderTable(filter, groups) {
+function captureEmptyMessage(state, rows, deviceId) {
+    const records = deviceId ? rows.filter(row => row.device === deviceId) : rows;
+    if (state?.preparing) return uiText('正在准备抓包组件');
+    if (state?.stopping) return uiText('正在恢复设备代理');
+    if (!state?.running) return records.length ? uiText('没有匹配的请求') : uiText('尚未抓到请求');
+    const devices = (state.state?.devices ?? []).filter(device => !deviceId || device.udid === deviceId);
+    const ready = devices.filter(device => device.state === 'active');
+    if (!ready.length) {
+        const blocked = devices.find(device => device.state === 'blocked' && device.message);
+        if (blocked) return uiText(blocked.message);
+        if (devices.some(device => device.state === 'approval')) return uiText('等待系统授权');
+        if (devices.some(device => device.state === 'unavailable')) return uiText('当前无法接入');
+        if (devices.length && devices.every(device => device.state === 'stopped')) return uiText('模拟器已下线');
+        return uiText('正在连接模拟器');
+    }
+    if (records.some(row => isRequest(row) && row.status)) return uiText('没有匹配的请求');
+    if (records.some(certificateFailure)) return uiText('应用未接受调试证书，连接详情中可查看原因。');
+    const upstream = records.find(row => ['dns', 'refused', 'timeout', 'tls'].includes(row.diagnostic)
+        || (row.kind === 'tls_error' && row.statusText === '上游 TLS 握手失败'));
+    if (upstream?.statusText) return uiText(upstream.statusText);
+    if (records.some(row => !isRequest(row))) return uiText('已看到 TLS 连接，暂无可查看的 HTTP 请求。');
+    if (records.length) return uiText('没有匹配的请求');
+    if (ready.every(device => device.check === 'failed')) return uiText('代理已接入，自检未通过，正在重试。');
+    if (ready.every(device => device.platform === 'ios')) return uiText('分流已就绪，等待 App 发出请求。');
+    return uiText('代理已接入，等待 App 发出请求。');
+}
+
+function renderTable(filter, groups, emptyMessage) {
     const table = byId('requests');
     const list = byId('request-list');
     const scroll = list.scrollTop;
@@ -337,7 +365,8 @@ function renderTable(filter, groups) {
     table.setAttribute('aria-label', timeline ? uiText('按开始时间排列的请求') : uiText('按域名分组的请求'));
     for (const body of [...table.tBodies]) body.remove();
     if (!filter.length) {
-        add(add(add(table, 'tbody'), 'tr'), 'td', items.length ? uiText('没有匹配的请求') : snapshot?.running ? uiText('等待设备请求…') : uiText('尚未抓到请求'), 'empty').colSpan = timeline ? 6 : 5;
+        const cell = add(add(add(table, 'tbody'), 'tr'), 'td', emptyMessage, 'empty');
+        cell.colSpan = timeline ? 6 : 5;
     } else if (timeline) {
         const body = add(table, 'tbody');
         for (const row of [...filter].sort((a, b) => b.startedAt - a.startedAt)) renderRequest(body, row);
@@ -392,10 +421,11 @@ function renderList() {
     }
     const row = items.find(item => item.id === selected);
     const open = [...groups.keys()].filter(host => expanded.has(host));
-    const key = JSON.stringify([timeline, filter.map(item => item.id), open, filter.length ? null : [items.length, snapshot?.running]]);
+    const emptyMessage = filter.length ? '' : captureEmptyMessage(snapshot, items, byId('device').value);
+    const key = JSON.stringify([timeline, filter.map(item => item.id), open, emptyMessage]);
     if (key !== listSignature) {
         listSignature = key;
-        renderTable(filter, groups);
+        renderTable(filter, groups, emptyMessage);
     }
     const filtering = focusedHost || byId('search').value.trim() || ['device', 'kind', 'method', 'status'].some(id => byId(id).value)
         || byId('errors').getAttribute('aria-pressed') === 'true';
@@ -413,7 +443,7 @@ function renderList() {
     updateLogButton(row);
     const detail = byId('detail');
     if (detail.dataset.selection !== (selected ?? '') || detail.dataset.connectionVersion !== connectionVersion(row) ||
-        (activeTab === 'compare' && detail.dataset.comparisonVersion !== comparisonVersion(row))) void renderDetail();
+        (['overview', 'compare'].includes(activeTab) && detail.dataset.comparisonVersion !== comparisonVersion(row))) void renderDetail();
 }
 
 function facts(parent, pairs) {
@@ -474,7 +504,7 @@ async function renderDetail() {
     view.dataset.selection = meta?.id ?? '';
     view.dataset.tab = activeTab;
     view.dataset.connectionVersion = connectionVersion(meta);
-    view.dataset.comparisonVersion = activeTab === 'compare' ? comparisonVersion(meta) : '';
+    view.dataset.comparisonVersion = ['overview', 'compare'].includes(activeTab) ? comparisonVersion(meta) : '';
     if (!meta) { view.replaceChildren(); add(view, 'p', uiText('选择请求查看详情'), 'empty'); return; }
     try {
         const row = await readDetail(meta);
@@ -519,6 +549,10 @@ async function renderDetail() {
                 [uiText('状态'), [row.status || uiText('无 HTTP 状态码'), uiText(row.statusText)].filter(Boolean).join(' ')],
                 [uiText('开始时间'), new Date(row.startedAt * 1000).toLocaleString(document.documentElement.lang, {hour12:false})],
                 [uiText('正文大小'), (row.requestBody.bytes ?? '—') + uiText(' B 请求 / ') + (row.responseBody.bytes ?? '—') + uiText(' B 响应')]]);
+            if (comparisonChoices(row).length) {
+                const shortcut = add(content, 'div', '', 'compare-options');
+                click(shortcut, uiText('对比同一接口'), () => { activeTab = 'compare'; void renderDetail(); });
+            }
             if (row.kind !== 'tunnel') {
                 add(content, 'h3', uiText('代理侧耗时'));
                 facts(content, [[uiText('收请求'), ms(row.timings.receiveRequestMs)], [uiText('等待响应'), ms(row.timings.awaitResponseMs)],
@@ -556,19 +590,21 @@ function changes(left, right, path = '') {
     return [[path || uiText('正文'), JSON.stringify(left) ?? '—', JSON.stringify(right) ?? '—']];
 }
 
-function comparisonChoices(row) {
+function comparisonMatches(row) {
+    if (!row || !isRequest(row)) return [];
+    return items.filter(item => item.device !== row.device && item.host === row.host && item.method === row.method && item.path === row.path
+        && isRequest(item)).sort((left, right) => Math.abs(left.startedAt - row.startedAt) - Math.abs(right.startedAt - row.startedAt));
+}
+
+function comparisonChoices(row, matches = comparisonMatches(row)) {
     const choices = new Map();
-    if (row && isRequest(row)) {
-        for (const item of items) {
-            if (item.device !== row.device && item.host === row.host && item.method === row.method && item.path === row.path
-                && isRequest(item) && !choices.has(item.device)) choices.set(item.device, item);
-        }
-    }
+    for (const item of matches) if (!choices.has(item.device)) choices.set(item.device, item);
     return [...choices.values()];
 }
 
 function comparisonVersion(row) {
-    return comparisonChoices(row).map(item => item.id).join(',');
+    const matches = comparisonMatches(row);
+    return activeTab === 'overview' ? String(matches.length > 0) : matches.map(item => item.id).join(',');
 }
 
 function renderMessages(view) {
@@ -627,16 +663,31 @@ function showWebSocketMessages(content, row) {
 }
 
 async function compare(content, row) {
-    const choices = comparisonChoices(row);
-    const match = choices.find(next => next.device === alternative) ?? choices[0];
-    if (!match) { add(content, 'p', uiText('其他设备还没有同一接口的请求'), 'empty'); return; }
+    const matches = comparisonMatches(row);
+    const choices = comparisonChoices(row, matches);
+    const target = choices.find(next => next.device === alternative) ?? choices[0];
+    if (!target) { add(content, 'p', uiText('其他设备还没有同一接口的请求'), 'empty'); return; }
+    const requests = matches.filter(next => next.device === target.device);
+    const match = requests.find(next => alternativeRequest?.source === row.id && next.id === alternativeRequest.id) ?? requests[0];
     const heading = add(content, 'div', '', 'compare-options');
-    add(heading, 'h3', uiText('跨设备对比'));
     const picker = add(heading, 'select');
     picker.setAttribute('aria-label', uiText('对比设备'));
     picker.append(...choices.map(next => new Option(next.deviceName, next.device)));
     picker.value = match.device;
-    picker.onchange = () => { alternative = picker.value; void renderDetail(); };
+    picker.onchange = () => { alternative = picker.value; alternativeRequest = undefined; void renderDetail(); };
+    if (requests.length > 1) {
+        const request = add(heading, 'select');
+        request.setAttribute('aria-label', uiText('对比请求'));
+        request.append(...requests.map(next => new Option([
+            clock.format(next.startedAt * 1000), next.status || uiText('无状态码'), ms(next.durationMs),
+        ].join(' · '), next.id)));
+        request.value = match.id;
+        request.onchange = () => {
+            alternative = match.device;
+            alternativeRequest = {source: row.id, id: request.value};
+            void renderDetail();
+        };
+    }
     const other = await readDetail(match);
     if (!content.isConnected) return;
     const table = add(content, 'table', '', 'diff');
@@ -645,23 +696,30 @@ async function compare(content, row) {
     const body = add(table, 'tbody');
     const status = add(body, 'tr');
     add(status, 'td', uiText('HTTP 状态'));
-    badge(add(status, 'td'), row);
-    badge(add(status, 'td'), other);
-    const rows = [[uiText('耗时'), ms(row.durationMs), ms(other.durationMs)],
+    const statusStyle = row.status === other.status && row.kind === other.kind ? '' : 'changed';
+    badge(add(status, 'td', '', statusStyle), row);
+    badge(add(status, 'td', '', statusStyle), other);
+    const delta = Number.isFinite(row.durationMs) && Number.isFinite(other.durationMs) ? other.durationMs - row.durationMs : null;
+    const timing = delta == null ? ms(other.durationMs) : `${ms(other.durationMs)} (${delta >= 0 ? '+' : '−'}${ms(Math.abs(delta))})`;
+    const rows = [[uiText('开始时间'), clock.format(row.startedAt * 1000), clock.format(other.startedAt * 1000)],
+        [uiText('耗时'), ms(row.durationMs), timing],
         ...changes(row.query, other.query).map(([path, left, right]) => [uiText('查询') + path, left, right])];
     for (const [label, key] of [[uiText('请求'), 'requestBody'], [uiText('响应'), 'responseBody']]) {
         if (row[key].format === 'omitted' || other[key].format === 'omitted') {
             rows.push([label + uiText('正文'), row[key].format === 'omitted' ? uiText('未采集') : uiText('已采集'), other[key].format === 'omitted' ? uiText('未采集') : uiText('已采集')]);
         } else {
-            rows.push(...changes(row[key].json ?? row[key].text, other[key].json ?? other[key].text)
-                .map(([path, left, right]) => [label + path, left, right]));
+            const diff = changes(row[key].format === 'json' ? row[key].json : row[key].text,
+                other[key].format === 'json' ? other[key].json : other[key].text);
+            if (diff.length) rows.push(...diff.map(([path, left, right]) => [label + path, left, right]));
+            else if (key === 'responseBody') rows.push([label + uiText('正文'), uiText('一致'), uiText('一致')]);
         }
     }
     for (const [field, left, right] of rows) {
         const tr = add(body, 'tr');
         add(tr, 'td', field, 'code');
-        add(tr, 'td', left, field !== uiText('耗时') && left !== right ? 'code changed' : 'code');
-        add(tr, 'td', right, field !== uiText('耗时') && left !== right ? 'code changed' : 'code');
+        const style = ![uiText('耗时'), uiText('开始时间')].includes(field) && left !== right ? 'code changed' : 'code';
+        add(tr, 'td', left, style);
+        add(tr, 'td', right, style);
     }
 }
 
@@ -768,19 +826,23 @@ function renderCoverage(devices, running) {
     if (!devices.length) add(list, 'p', uiText('开启抓包后显示各模拟器的接入情况。'));
     for (const device of devices) {
         const row = add(list, 'div', '', 'coverage-row');
-        click(row, device.name, () => {
+        const name = androidCaptureName(device);
+        click(row, name, () => {
             byId('reset-filters').click();
             preferredDevice = device.udid;
             byId('device').value = device.udid;
             applyFilters();
-        }).title = uiText('筛选 ') + device.name;
-        add(row, 'span', (running ? states[device.state] : uiText('会话已停止')) ?? uiText('等待接入'));
+        }).title = uiText('筛选 ') + name;
         const count = totals.get(device.udid);
+        const checked = device.state === 'active' && device.check === 'passed' ? uiText('本地自检通过') : states[device.state];
+        add(row, 'span', (running ? checked : uiText('会话已停止')) ?? uiText('等待接入'));
         const notes = count
             ? [uiText`${count.api} 条接口 · ${count.connections} 条连接 · ${count.failed} 条失败`, uiText('最近 ') + clock.format(count.latest * 1000)]
             : [uiText('尚无抓包记录')];
         if (!count?.api && count?.connections) notes.push(uiText('只收到连接记录'));
         if (device.message) notes.push(uiText(device.message));
+        if (running && device.state === 'active' && device.check === 'failed') notes.push(uiText('代理已接入，自检未通过，正在重试。'));
+        if (running && device.state === 'active' && device.platform === 'ios' && !count) notes.push(uiText('分流已就绪，等待 App 发出请求。'));
         if (count?.certificate) notes.push(uiText`${count.certificate} 条连接未接受调试证书`);
         if (snapshot?.state.iosCertificate?.[device.udid] === 'failed') notes.push(uiText('调试证书安装失败'));
         if (device.platform === 'android' && !count?.api) notes.push(uiText('仅采集经过 Android 系统代理的流量'));
@@ -851,7 +913,7 @@ function update(state) {
     const routes = JSON.stringify(devices);
     if (routeSignature !== routes) {
         routeSignature = routes;
-        byId('device').replaceChildren(new Option(uiText('全部设备'), ''), ...devices.map(d => new Option(d.name, d.udid)));
+        byId('device').replaceChildren(new Option(uiText('全部设备'), ''), ...devices.map(d => new Option(androidCaptureName(d), d.udid)));
         if (devices.some(d => d.udid === preferredDevice)) byId('device').value = preferredDevice;
         const oldTrust = byId('trust-device').value;
         const ios = devices.filter(d => d.platform === 'ios' && d.state === 'active');
@@ -879,16 +941,22 @@ function update(state) {
     updateAndroidHTTPSControls();
     const notices = [];
     const awaitingApproval = active && devices.some(device => device.state === 'approval');
+    const blocked = active ? devices.filter(device => ['blocked', 'unavailable'].includes(device.state) || device.check === 'failed') : [];
     if (active) {
         if (awaitingApproval) notices.push(uiText('iOS 等待 macOS 首次授权，批准后自动接入。'));
         else if (devices.some(device => device.state === 'connecting')) notices.push(uiText('正在自动连接其余模拟器。'));
-        if (devices.some(device => ['blocked', 'unavailable'].includes(device.state))) notices.push(uiText('部分模拟器暂未接入。'));
+        for (const device of blocked) {
+            const reason = device.message || (device.check === 'failed' ? '代理已接入，自检未通过，正在重试。' : '当前无法接入');
+            notices.push(uiText`${androidCaptureName(device)} · ${uiText(reason)}`);
+        }
+        if (!api && connections && !blocked.length) notices.push(captureEmptyMessage(state, items, ''));
     }
     if (state.state.unrestored?.length) notices.push(uiText('仍有离线设备的网络设置待恢复。'));
     if (active && Object.values(state.state.iosCertificate ?? {}).includes('failed')) notices.push(uiText('部分模拟器证书安装失败，可在对应连接详情重试。'));
     byId('connection-status').hidden = !notices.length;
     byId('connection-note').textContent = notices.join(' ');
     byId('authorization').hidden = !awaitingApproval;
+    byId('show-coverage').hidden = !blocked.length;
     showError(state.error);
     updateAndroidCertificateNotice(devices);
     if (first && state.showResponse && items.some(isRequest)) {
@@ -984,6 +1052,7 @@ splitter.onkeydown = event => {
     }
 };
 byId('authorization').onclick = () => void action('showAuthorization');
+byId('show-coverage').onclick = () => { byId('device-coverage').open = true; };
 byId('network-device').onchange = event => {
     networkTarget = event.currentTarget.value;
     networkDirty = false;

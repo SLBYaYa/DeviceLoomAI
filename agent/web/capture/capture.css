@@ -61,7 +61,7 @@ header p, .muted { color: var(--muted); font-size: 11px; }
 #record { color: var(--blue); background-color: color-mix(in srgb, var(--selected) 75%, transparent); }
 #alert { padding: 7px; margin-top: 7px; background: var(--failure); color: var(--red); overflow-wrap: anywhere; }
 #connection-status, #android-trust-notice { margin-top: 8px; border-radius: 7px; padding: 6px 8px; background: var(--glass); color: var(--muted); font-size: 11px; }
-#android-trust-notice { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px; }
+#connection-status, #android-trust-notice { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px; }
 #android-trust-action { color: var(--blue); }
 #authorization { margin-left: 5px; color: var(--blue); }
 .setup { margin: 10px 0; font-size: 11px; color: var(--muted); }
@@ -138,8 +138,8 @@ dt, dd { margin: 0; padding: 4px 6px; border-bottom: 1px solid var(--line); over
 dt { color: var(--muted); background: var(--glass); }
 dl :nth-last-child(-n+2) { border-bottom: 0; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow: auto; margin: 4px 0 0; padding: 7px; background: var(--glass); font-size: 11px; }
-.compare-options { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
-.compare-options select { max-width: 60%; }
+.compare-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block: 5px; }
+.compare-options select { min-width: 0; max-width: 100%; }
 .diff { table-layout: fixed; margin-top: 5px; }
 .diff td { overflow-wrap: anywhere; vertical-align: top; }
 .diff td.changed { background: var(--selected); }
