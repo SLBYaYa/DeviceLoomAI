@@ -17,11 +17,14 @@ struct DeviceCanvasLayout {
         var span: Int {
             switch style {
             case .duoCover: return 1
-            case .duoInner: return 2
-            // Use the short/long ratio so rotating a phone never turns it into a tablet.
-            // This also covers iPads and other AVDs whose names can be customized.
-            case .iphone, .android: return min(aspect, 1 / aspect) >= 0.60 ? 2 : 1
+            case .ipad, .duoInner: return 2
+            case .iphone, .android: return Self.isWideDisplay(aspect) ? 2 : 1
             }
+        }
+
+        // Rotation doesn't change whether a device occupies two grid columns.
+        static func isWideDisplay(_ aspect: CGFloat) -> Bool {
+            min(aspect, 1 / aspect) >= 0.60
         }
 
         func height(for cardWidth: CGFloat) -> CGFloat {

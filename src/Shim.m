@@ -135,6 +135,7 @@ NSArray *SGFetchBooted(void) {
         id type = ((Send0)objc_msgSend)(d, NSSelectorFromString(@"deviceType"));
         NSString *model = [type respondsToSelector:@selector(identifier)] ? ((Send0)objc_msgSend)(type, @selector(identifier)) : nil;
         [out addObject:@{@"dev": d, @"name": n ?: @"?", @"udid": u ? [u description] : @"?",
+                         @"isPad": @([model hasPrefix:@"com.apple.CoreSimulator.SimDeviceType.iPad"]),
                          @"foldable": @([model isEqualToString:@"com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"])}];
     }
     return out;

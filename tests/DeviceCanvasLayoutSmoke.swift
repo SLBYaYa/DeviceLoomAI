@@ -2,8 +2,51 @@ import AppKit
 import IOSurface
 
 @main struct DeviceCanvasLayoutSmoke {
+    static func checkTabletCorners() throws {
+        // Use a custom device name and the 11-inch iPad Pro framebuffer proportions.
+        let tile = SimTile(device: nil, name: "Layout QA", udid: UUID().uuidString, index: 1)
+        guard let screen = IOSurface(properties: [.width: 834, .height: 1210, .bytesPerElement: 4]) else {
+            throw DeviceTools.failure("Cannot create tablet framebuffer")
+        }
+        tile.setSurfaceAspect(screen)
+        for turns in 0..<4 {
+            tile.showDeviceOrientation(turns: turns)
+            for width: CGFloat in [260, 830, 1100] {
+                tile.frame.size = CGSize(width: width, height: 760)
+                tile.layoutSubtreeIfNeeded()
+                let glass = tile.displayView.bounds
+                let unit = min(glass.width, glass.height) / 834
+                let expected = turns.isMultiple(of: 2) ? 834.0 / 1210 : 1210.0 / 834
+                guard tile.bezel.deviceStyle == .ipad, tile.cardPreview.span == 2,
+                      abs(glass.width / glass.height - expected) < 0.001 else {
+                    throw DeviceTools.failure("The tablet must keep two columns and the native screen ratio")
+                }
+                let frame = tile.bezel.bounds
+                let power = [CGPoint(x: frame.width * 0.87, y: frame.maxY - 1),
+                             CGPoint(x: frame.maxX - 1, y: frame.height * 0.13),
+                             CGPoint(x: frame.width * 0.13, y: 1),
+                             CGPoint(x: 1, y: frame.height * 0.87)]
+                guard tile.bezel.control(at: power[turns]) == .power else {
+                    throw DeviceTools.failure("Tablet power key did not rotate with the bezel")
+                }
+                // The clock and battery sit near the top. The first app controls
+                // can be even closer to the sides. Test every corner after rotation.
+                for (x, y) in [(16, 8), (8, 32)] {
+                    for dx in [CGFloat(x) * unit, glass.width - CGFloat(x) * unit] {
+                        for dy in [CGFloat(y) * unit, glass.height - CGFloat(y) * unit] {
+                            guard tile.bezel.containsGlass(CGPoint(x: dx, y: dy)) else {
+                                throw DeviceTools.failure("iPad bezel clipped a status or toolbar control at turn \(turns), width \(width)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     static func main() throws {
         _ = NSApplication.shared
+        try checkTabletCorners()
         let previews = zip([0.46, 0.46, 0.69, 0.56] as [CGFloat],
                            [BezelView.DeviceStyle.iphone, .iphone, .duoCover, .android]).map {
             DeviceCanvasLayout.Preview(aspect: $0.0, style: $0.1)
@@ -36,7 +79,10 @@ import IOSurface
         let inner = Preview(aspect: 2076.0 / 2152, style: .android)
         let duoInner = Preview(aspect: 1.4, style: .duoInner)
         let tablet = Preview(aspect: 1.6, style: .android)
-        let pad = Preview(aspect: 0.75, style: .iphone)
+        let pad = SimTile(device: nil, name: "Large QA", udid: UUID().uuidString, index: 3, isPad: true).cardPreview
+        guard pad.style == .ipad, pad.span == 2 else {
+            throw DeviceTools.failure("A renamed iPad must have its own frame before its first video frame")
+        }
         let rotatedPhone = Preview(aspect: 2.12, style: .iphone, turns: 1)
         guard [phone, cover, previews[2], rotatedPhone].allSatisfy({ $0.span == 1 }),
               [inner, duoInner, tablet, pad, Preview(aspect: 1 / 1.6, style: .android, turns: 1)]

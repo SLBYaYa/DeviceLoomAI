@@ -3,11 +3,12 @@ import AppKit
 /// Draws the case around the live framebuffer. The guest supplies all pixels inside the glass.
 final class BezelView: NSView {
     enum DeviceStyle {
-        case iphone, android, duoCover, duoInner
+        case iphone, ipad, android, duoCover, duoInner
 
         var thickness: CGFloat {
             switch self {
             case .iphone: return 0.038
+            case .ipad: return 0.027
             case .android: return 0.015
             case .duoCover: return 0.027
             case .duoInner: return 0.020
@@ -17,6 +18,8 @@ final class BezelView: NSView {
         var corner: CGFloat {
             switch self {
             case .iphone: return 0.185
+            // The iPad status bar uses the corners of the framebuffer.
+            case .ipad: return 0.030
             case .android: return 0
             case .duoCover: return 0.105
             case .duoInner: return 0.082
@@ -30,8 +33,8 @@ final class BezelView: NSView {
             let short = min(1, aspect)
             let edge = 2 * thickness * short
             let buttonClearance = 2 * BezelView.buttonDepth * short
-            return CGSize(width: aspect + edge + (turns % 2 == 0 ? buttonClearance : 0),
-                          height: 1 + edge + (turns % 2 != 0 ? buttonClearance : 0))
+            return CGSize(width: aspect + edge + (self == .ipad || turns % 2 == 0 ? buttonClearance : 0),
+                          height: 1 + edge + (self == .ipad || turns % 2 != 0 ? buttonClearance : 0))
         }
     }
 
@@ -39,7 +42,7 @@ final class BezelView: NSView {
 
     private struct Key {
         let frame: CGRect
-        let side: CGFloat
+        let outward: CGVector
         let controls: [Control]
 
         func control(at point: CGPoint) -> Control? {
@@ -86,13 +89,17 @@ final class BezelView: NSView {
         func key(_ side: CGFloat, _ start: CGFloat, _ length: CGFloat, _ controls: [Control] = []) -> Key {
             let rect = CGRect(x: side < 0 ? frame.minX : frame.maxX - depth,
                               y: frame.height * start, width: depth, height: frame.height * length)
-            return Key(frame: rect, side: side, controls: controls)
+            return Key(frame: rect, outward: CGVector(dx: side, dy: 0), controls: controls)
         }
 
         switch deviceStyle {
         case .iphone:
             return [key(-1, 0.786, 0.035), key(-1, 0.687, 0.068), key(-1, 0.601, 0.068),
                     key(1, 0.600, 0.106, [.power])]
+        case .ipad:
+            let top = CGRect(x: frame.width * 0.83, y: frame.maxY - depth, width: frame.width * 0.085, height: depth)
+            return [Key(frame: top, outward: CGVector(dx: 0, dy: 1), controls: [.power]),
+                    key(1, 0.858, 0.046), key(1, 0.799, 0.046)]
         case .android:
             return [key(1, 0.714, 0.054, [.power]), key(1, 0.578, 0.103, [.volumeDown, .volumeUp])]
         case .duoCover, .duoInner:
@@ -177,7 +184,7 @@ final class BezelView: NSView {
         defer { context.restoreGState() }
         context.concatenate(hardwareTransform)
 
-        let body = hardwareBounds.insetBy(dx: buttonClearance, dy: 0)
+        let body = hardwareBounds.insetBy(dx: buttonClearance, dy: deviceStyle == .ipad ? buttonClearance : 0)
         let outerCorner = glassCorner + rail * (deviceStyle == .android ? 1.45 : 1.10)
         let metal = max(0.6, rail * 0.46)
         let highlight = min(1.15, metal * 0.42)
@@ -188,10 +195,10 @@ final class BezelView: NSView {
 
         for key in keys {
             let inset = key.controls.contains { $0 == pressedControl } ? min(1, buttonClearance * 0.36) : 0
-            let rect = key.frame.offsetBy(dx: -key.side * inset, dy: 0)
-            let radius = min(1.65, rect.width * 0.43)
+            let rect = key.frame.offsetBy(dx: -key.outward.dx * inset, dy: -key.outward.dy * inset)
+            let radius = min(1.65, min(rect.width, rect.height) * 0.43)
             let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-            gradient([0.47, 0.24, 0.16, 0.30], in: path, angle: key.side < 0 ? 0 : 180)
+            gradient([0.47, 0.24, 0.16, 0.30], in: path, angle: key.outward.dy > 0 ? 270 : key.outward.dx < 0 ? 0 : 180)
             NSColor(calibratedWhite: 0.56, alpha: 0.36).setStroke()
             path.lineWidth = min(0.7, highlight)
             path.stroke()

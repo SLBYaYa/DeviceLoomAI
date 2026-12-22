@@ -200,7 +200,7 @@ final class SimTile: NSView {
     }
 
     init(device: AnyObject?, name: String, udid: String, index: Int, android: AndroidDevice? = nil,
-         wiredIPhone: WiredIPhone? = nil, foldable: Bool = false) {
+         wiredIPhone: WiredIPhone? = nil, foldable: Bool = false, isPad: Bool = false) {
         self.udid = udid
         self.foldable = foldable
         input = DeviceTools.Input(device: udid)
@@ -210,6 +210,7 @@ final class SimTile: NSView {
         if profile == .tablet { cardAspect = 1.6 }
         if profile == .fold { cardAspect = 2076.0 / 2152 }
         self.wiredIPhone = wiredIPhone
+        if isPad { cardAspect = 0.70 }
         if foldable { cardAspect = 0.69 }
         wiredPreview = wiredIPhone.map(WiredIPhonePreview.init)
         androidPreview = android.map(AndroidPreview.init)
@@ -322,7 +323,9 @@ final class SimTile: NSView {
             simulatorFramebuffer.onFrame = { [weak self] surface in self?.presentPushedSimulatorFrame(surface) }
         }
         bezel.wantsLayer = true
-        bezel.deviceStyle = android != nil ? .android : (foldable ? .duoCover : .iphone)
+        if android != nil { bezel.deviceStyle = .android }
+        else if foldable { bezel.deviceStyle = .duoCover }
+        else if isPad { bezel.deviceStyle = .ipad }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -886,6 +889,10 @@ final class SimTile: NSView {
         if !hasFixedCardAspect || supportsFolding {
             hasFixedCardAspect = true
             cardAspect = min(surfW, surfH) / max(surfW, surfH)
+            // USB previews and older simulator runtimes can lack a device type.
+            if bezel.deviceStyle == .iphone, DeviceCanvasLayout.Preview.isWideDisplay(cardAspect) {
+                bezel.deviceStyle = .ipad
+            }
             onDisplayResize?()
         } else if isMini || cardPreview.span == 2 { onDisplayResize?() }
         needsLayout = true
@@ -2021,7 +2028,7 @@ final class Workspace: NSView {
             }
             let tile = SimTile(device: record["dev"].map { $0 as AnyObject }, name: name, udid: id, index: index + 1,
                                android: record["android"] as? AndroidDevice, wiredIPhone: wired,
-                               foldable: record["foldable"] as? Bool ?? false)
+                               foldable: record["foldable"] as? Bool ?? false, isPad: record["isPad"] as? Bool ?? false)
             tile.isMini = savedWorkspace != nil && selected == key
             tile.setPreviewHidden(hiddenPreviews.contains(key))
             tile.onPreviewVisibilityChange = { [weak self] hidden in
