@@ -6,9 +6,14 @@ DeviceLoomAI is a macOS workbench for mobile development, debugging, and testing
 
 When the same screen behaves differently on iOS and Android, compare requests, responses, and timing in one window. Mark a UI issue directly on the device preview and share its location, description, screenshot, and related requests with a developer or an AI agent. Verify fixes with native Swift hot refresh or rerun the same regression test across devices.
 
-![DeviceLoomAI with an iPhone simulator, an unfolded iPhone Duo, built-in Android 16, a screen annotation, and network capture](docs/screenshots/workspace-dark.png)
+![DeviceLoomAI showing an iPhone 17, iPhone Duo, iPad Pro, Android 16 phone, Pixel Tablet, and Pixel 9 Pro Fold alongside live CPU, memory, and thread charts](docs/screenshots/workspace-dark.png)
 
 [Download the latest release for macOS on Apple silicon](https://github.com/SLBYaYa/DeviceLoomAI/releases/latest)
+
+## What's new in v0.4.2
+
+- **iPad previews** now use a dedicated tablet frame. The clock, battery indicator, and app controls near the corners stay visible in portrait and landscape. The power button follows the device as it rotates.
+- **Renamed iPads** keep their tablet frame and two-column layout when space allows, even before the first frame arrives.
 
 ## What's new in v0.4.1
 
@@ -55,7 +60,8 @@ Open **Test** in the Mac toolbar. Select the devices you want to use and open th
 
 - Use touch gestures and the Mac keyboard to operate iOS and Android simulators side by side. Install apps, take screenshots, record the screen, rotate devices, and return to the home screen. Reorder cards, resize the grid, focus on one device, open a floating window, or pause a preview. The translucent interface supports light, dark, and system appearance.
 - Preview and control Android phones over USB after authorizing USB debugging. Preview paired iPhones and iPads over USB and take screenshots through Xcode. Switch between the inner and outer displays and folding postures on the iPhone Duo simulator. Appium can connect physical devices and mobile browsers for testing. [Device setup](docs/DEVICES.md)
-- Choose **Start Device → Android Emulators** to launch an Android 16 phone, Pixel Tablet, or Pixel 9 Pro Fold. The three profiles share one Android runtime and keep separate apps and data. DeviceLoomAI reuses compatible SDK components or downloads them on first use. [Device setup](docs/DEVICES.md)
+- Choose **Start Device → Android Emulators → Built-in Pixel Tablet** to launch the Android tablet. The tablet, Android 16 phone, and Pixel 9 Pro Fold share one Android runtime and keep separate apps and data. DeviceLoomAI reuses compatible SDK components or downloads them on first use. [Device setup](docs/DEVICES.md)
+- iPad simulators require Xcode and an installed iOS Simulator runtime. Launch an existing iPad from **Start Device → Standard Boot → iOS**. With SimSlim installed, choose **Start Device → Create iOS Simulator…** and select a runtime and an iPad model to create one.
 - Use the card’s top-right controls or **Device Actions (•••) → Fold Posture** to switch between closed, half-open, and open. In the grid, tablets and unfolded devices use two phone columns when space allows. Folding a Pixel 9 Pro Fold or iPhone Duo to its cover display returns it to one column. Screenshots follow the active display.
 - An MCP agent can call `start_managed_android` with `profile` set to `phone` (default), `tablet`, or `fold`. After claiming the returned device ID, call `set_fold_posture` with `closed`, `half-open`, or `open` to test layout changes.
 - Launch iOS simulators with SimSlim or use avdslim for low-memory Android launches and background resource reduction. Inspect memory usage and restore defaults on both platforms. Measured memory usage on one iOS 18.6 simulator fell from 2.48 GiB to 1.27 GiB, a reduction of about 49%. [Benchmark conditions](STATUS.md)
