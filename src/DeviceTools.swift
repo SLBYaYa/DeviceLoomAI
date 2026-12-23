@@ -2,6 +2,10 @@ import Cocoa
 
 enum DeviceTools {
     static func projectRoot(for bundle: Bundle = .main) -> URL {
+        if let runtime = bundle.resourceURL?.appendingPathComponent("Runtime", isDirectory: true),
+           FileManager.default.isExecutableFile(atPath: runtime.appendingPathComponent("build/agent-venv/bin/python").path) {
+            return runtime
+        }
         if let path = bundle.object(forInfoDictionaryKey: "DeviceLoomProjectRoot") as? String, path.hasPrefix("/") {
             return URL(fileURLWithPath: path, isDirectory: true)
         }
@@ -44,6 +48,12 @@ enum DeviceTools {
         directories += [home.appendingPathComponent(".local/bin").path, home.appendingPathComponent("go/bin").path]
         directories += androidSDKRoots.flatMap { [$0.appendingPathComponent("platform-tools").path, $0.appendingPathComponent("emulator").path] }
         let override = tool == "adb" ? env["SIM_USE_ADB"] : nil
+        let bundled = Bundle.main.resourceURL?.appendingPathComponent("Runtime/build")
+        let hasRuntime = bundled.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        if let bundled, hasRuntime {
+            directories.insert(bundled.appendingPathComponent("tools").path, at: 0)
+            if tool == "python3" { directories.insert(bundled.appendingPathComponent("agent-venv/bin").path, at: 0) }
+        }
         let projectTool = ["avdslim", "sqlcipher"].contains(tool)
             ? projectRoot().appendingPathComponent("build/tools/\(tool)").path : nil
         let candidates = tool.hasPrefix("/") ? [tool] : [override, projectTool].compactMap { $0 } + directories.map {
@@ -57,6 +67,12 @@ enum DeviceTools {
         task.arguments = arguments
         var environment = env
         environment["PATH"] = directories.joined(separator: ":")
+        if hasRuntime {
+            environment["PYTHONDONTWRITEBYTECODE"] = "1"
+            environment["PYTHONNOUSERSITE"] = "1"
+            environment.removeValue(forKey: "PYTHONHOME")
+            environment.removeValue(forKey: "PYTHONPATH")
+        }
         environment.merge(overrides) { _, value in value }
         task.environment = environment
         return task
@@ -102,6 +118,9 @@ enum DeviceTools {
 
     final class Lease {
         private let descriptor: Int32
+        static func isBusy(_ error: Error) -> Bool {
+            (error as NSError).domain == "DeviceLoom.Lease" && (error as NSError).code == Int(EWOULDBLOCK)
+        }
         init(_ name: String, directory: URL? = nil, wait: Bool = false) throws {
             guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else {
                 throw failure(L("设备 ID 无效"))
@@ -115,8 +134,10 @@ enum DeviceTools {
             var result: Int32
             repeat { result = flock(fd, flags) } while result != 0 && errno == EINTR
             guard result == 0 else {
+                let code = errno
                 close(fd)
-                throw failure(L("设备正由其他会话使用"))
+                throw NSError(domain: "DeviceLoom.Lease", code: Int(code),
+                              userInfo: [NSLocalizedDescriptionKey: L("设备正由其他会话使用")])
             }
             descriptor = fd
         }

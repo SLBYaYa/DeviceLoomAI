@@ -46,5 +46,13 @@ import Cocoa
             }
         }
         guard keys == .delivered else { throw DeviceTools.failure("The persistent shell did not handle keyboard input") }
+        stream.suspend()
+        precondition(!stream.isReady && !stream.begin(at: .zero, pixels: size))
+        stream.prepare()
+        stream.suspend() // a late callback must not resurrect the old shell
+        stream.prepare()
+        for _ in 0..<200 where !stream.isReady { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(stream.isReady)
+        stream.suspend()
     }
 }

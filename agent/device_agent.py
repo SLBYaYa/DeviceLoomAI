@@ -1,6 +1,7 @@
 """A multi-device development and QA agent with a small, explicit tool surface."""
 import asyncio
 import json
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -81,7 +82,7 @@ def invocation(choice, permitted, project):
     return tool, {"device":device, **args}
 
 
-async def run_agent(run, record, task, devices, project, provider, *, planner=plan, client_factory=connect):
+async def run_agent(run, record, task, devices, project, provider, *, planner=plan, client_factory=partial(connect, ai=True)):
     actions = dict(ACTIONS)
     if not project or "scheme" not in project:
         actions.pop("build_and_run")

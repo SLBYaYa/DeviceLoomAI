@@ -21,10 +21,11 @@ def hosts():
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
-def parameters(host=None, viewer=False):
+def parameters(host=None, viewer=False, *, ai=False):
     entry = "live_host.py" if viewer else "server.py"
     if not host or host == "local":
-        return StdioServerParameters(command=sys.executable, args=[str(HERE / entry)], env=dict(os.environ))
+        env = dict(os.environ, SIMGRID_INPUT_SOURCE="ai" if ai else "tool")
+        return StdioServerParameters(command=sys.executable, args=[str(HERE / entry)], env=env)
     record = hosts().get(host)
     if not isinstance(record, dict):
         raise ValueError(f"Unknown host {host!r}. Configure {STATE / 'hosts.json'}.")
@@ -36,8 +37,8 @@ def parameters(host=None, viewer=False):
 
 
 @asynccontextmanager
-async def connect(host=None, *, viewer=False):
-    async with stdio_client(parameters(host, viewer)) as streams, ClientSession(*streams) as client:
+async def connect(host=None, *, viewer=False, ai=False):
+    async with stdio_client(parameters(host, viewer, ai=ai)) as streams, ClientSession(*streams) as client:
         await client.initialize()
         yield client
 
@@ -61,12 +62,19 @@ def as_json(result):
 
 class Connection:
     """Keep MCP's stdio context in the same task from enter to exit."""
-    def __init__(self, host=None, *, viewer=False):
+    def __init__(self, host=None, *, viewer=False, inventory=None):
+        self.inventory = inventory
         self.host = host
         self.viewer = viewer
         self.ready = asyncio.get_running_loop().create_future()
         self.stopped = asyncio.Event()
-        self.task = asyncio.create_task(self._serve())
+        # Viewing a shared device only needs discovery and the shared video source.
+        # Reserve a private MCP process and input lease for actual control.
+        self.task = None if inventory else asyncio.create_task(self._serve())
+
+    def warm(self):
+        if self.task is None and not self.stopped.is_set():
+            self.task = asyncio.create_task(self._serve())
 
     async def _serve(self):
         try:
@@ -78,12 +86,20 @@ class Connection:
                 self.ready.set_exception(RuntimeError(str(error)))
 
     async def call(self, tool, arguments):
-        client = await asyncio.shield(self.ready)
+        if self.stopped.is_set():
+            raise RuntimeError("Device connection closed")
+        if self.inventory and tool == "list_devices" and not arguments:
+            return await self.inventory()
+        self.warm()
+        client = await asyncio.wait_for(asyncio.shield(self.ready), timeout=30)
         return as_json(await client.call_tool(tool, arguments))
 
     async def close(self):
         self.stopped.set()
-        await self.task
+        if self.task is not None:
+            await self.task
+            if self.ready.done() and not self.ready.cancelled():
+                self.ready.exception()  # A speculative warmup may have failed without a caller.
 
 
 async def cli(args):

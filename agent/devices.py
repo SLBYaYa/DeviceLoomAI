@@ -7,7 +7,7 @@ if os.name == "nt":
 else:
     import fcntl
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 
 def canonical_device(device):
@@ -35,13 +35,35 @@ def target_id(device):
     return canonical_device(device).split(":", 1)[-1]
 
 
+def device_busy(device, directory=None):
+    """Read the actual lock, never infer ownership from a leftover lock file."""
+    if os.name == "nt":
+        return False
+    root = directory or (Path.home() / "Library/Application Support/SimGrid/leases")
+    try:
+        fd = os.open(root / canonical_device(device), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except (OSError, ValueError):
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
 class Leases:
     """One stdio connection owns a set of per-device kernel locks."""
 
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, *, announce_ai=False, announce_tool=False):
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.directory = directory
         self.files = {}
+        self.announce_ai = announce_ai and os.name != "nt"
+        self.announce_tool = announce_tool and os.name != "nt"
+        self.controllers = directory / ".controllers"
+        self.identities = {}
 
     def claim(self, device):
         udid = canonical_device(device)
@@ -61,6 +83,19 @@ class Leases:
                     raise
                 raise ValueError(f"{udid} is held by another session") from None
             self.files[udid] = lock
+            if self.announce_ai or self.announce_tool:
+                # Announce only after acquiring the real lock. Each claim has its
+                # own generation so an old stop request cannot hit a later job.
+                identity = uuid4().hex
+                try:
+                    self.controllers.mkdir(mode=0o700, exist_ok=True)
+                    tmp = self.controllers / identity
+                    tmp.write_text(f"{os.getpid()}:{identity}" + (":tool" if self.announce_tool else ""), encoding="ascii")
+                    tmp.replace(self.controllers / udid)
+                    self.identities[udid] = identity
+                except OSError:
+                    self.files.pop(udid).close()
+                    raise
         return udid
 
     def require(self, device):
@@ -70,9 +105,22 @@ class Leases:
         return udid
 
     def release(self, device):
-        self.files.pop(self.require(device)).close()
+        key = self.require(device)
+        identity = self.identities.pop(key, None)
+        try:
+            if identity:
+                (self.controllers / key).unlink(missing_ok=True)
+                (self.controllers / ("stop-" + identity)).unlink(missing_ok=True)
+        except OSError:
+            # Metadata is advisory. A cleanup error must never retain a lock.
+            pass
+        finally:
+            self.files.pop(key).close()
+
+    def pending_interrupts(self):
+        return [(key, identity) for key, identity in self.identities.items()
+                if (self.controllers / ("stop-" + identity)).is_file()]
 
     def close(self):
-        for lock in self.files.values():
-            lock.close()
-        self.files.clear()
+        for key in list(self.files):
+            self.release(key)

@@ -3,6 +3,7 @@ import Foundation
 struct CaptureRuntime {
     private let files = FileManager.default
     let scripts: URL
+    private let bundledPython: URL?
     let projectPython: URL
     let storage: URL
 
@@ -13,6 +14,7 @@ struct CaptureRuntime {
         scripts = bundled.flatMap {
             FileManager.default.fileExists(atPath: $0.appendingPathComponent("capture_service.py").path) ? $0 : nil
         } ?? project.appendingPathComponent("agent", isDirectory: true)
+        bundledPython = bundle.resourceURL?.appendingPathComponent("Runtime/build/agent-venv/bin/python")
         projectPython = project.appendingPathComponent("build/capture-venv/bin/python")
         self.storage = storage
     }
@@ -22,6 +24,7 @@ struct CaptureRuntime {
     private var ready: URL { storage.appendingPathComponent("mitmproxy-12.ready") }
 
     var installedPython: URL? {
+        if let bundledPython, files.isExecutableFile(atPath: bundledPython.path) { return bundledPython }
         if files.fileExists(atPath: ready.path), files.isExecutableFile(atPath: python.path) { return python }
         return files.isExecutableFile(atPath: projectPython.path) ? projectPython : nil
     }

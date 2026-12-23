@@ -118,6 +118,7 @@ final class WorkbenchGlass: NSView {
 }
 
 final class WorkbenchButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { !isDangerous }
     var isAccent = false {
         didSet { if oldValue != isAccent { updateTint() } }
     }

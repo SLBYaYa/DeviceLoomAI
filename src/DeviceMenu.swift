@@ -227,7 +227,7 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
             return
         }
         let finish: (Error?) -> Void = { [weak tile] error in
-            tile?.endGeometryAction()
+            tile?.endGeometryAction(success: error == nil)
             if let completion { completion(error) }
             else if let error { tile?.presentError(error) }
             else { tile?.onLabInput?(.geometry(key)) }

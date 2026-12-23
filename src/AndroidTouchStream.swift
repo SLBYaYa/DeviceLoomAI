@@ -38,6 +38,7 @@ final class AndroidTouchStream {
     private let worker = DispatchQueue(label: "DeviceLoomAI.AndroidTouch", qos: .userInteractive)
     private var active: Contact?
     private var preparing = false
+    private var generation = 0
     private var retryAt: TimeInterval = 0
     private(set) var isReady = false
     private var consoleReady = false
@@ -48,9 +49,24 @@ final class AndroidTouchStream {
 
     init(serial: String) { self.serial = serial }
 
+    func suspend() {
+        guard active == nil else { return }
+        generation += 1
+        preparing = false
+        isReady = false
+        shellReady = false
+        consoleReady = false
+        retryAt = 0
+        worker.async { [self] in
+            shell = nil
+            console = nil
+        }
+    }
+
     func prepare() {
         guard !isReady, !preparing, ProcessInfo.processInfo.systemUptime >= retryAt else { return }
         preparing = true
+        let attempt = generation
         worker.async { [self] in
             console = try? AndroidEmulatorConsole(serial: serial)
             let result = Result { try Shell(serial: serial) }
@@ -58,6 +74,7 @@ final class AndroidTouchStream {
             let consoleReady = console != nil
             let shellReady = shell != nil
             DispatchQueue.main.async {
+                guard self.generation == attempt else { return }
                 self.preparing = false
                 self.shellReady = shellReady
                 self.consoleReady = consoleReady

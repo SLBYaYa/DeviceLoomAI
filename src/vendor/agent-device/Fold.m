@@ -458,12 +458,25 @@ int main(int argc, const char *argv[]) {
       NSDictionary *panels = panelsSnapshot();
       return panels && printJSON(panels) ? 0 : 1;
     }
+    if ([mode isEqualToString:@"panels-watch"] && argc == 2) {
+      // Reuse the simulator process across taps. Keep pumping display notifications
+      // so a rotation or an inner/outer panel switch updates the next sample.
+      for (;;) {
+        @autoreleasepool {
+          NSDictionary *panels = panelsSnapshot();
+          if (!panels || !printJSON(panels) || fflush(stdout) != 0) return 1;
+          NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:0.1];
+          [NSRunLoop.currentRunLoop runUntilDate:deadline];
+          [NSThread sleepUntilDate:deadline];
+        }
+      }
+    }
     if ([mode isEqualToString:@"fold-start"] && argc == 3) return startFold(@(argv[2]));
     if ([mode isEqualToString:@"fold-apply"] && argc == 3) return confirmFold(@(argv[2]), YES);
     if ([mode isEqualToString:@"fold-confirm"] && argc == 3) return confirmFold(@(argv[2]), NO);
     if ([mode isEqualToString:@"orient"] && argc == 3) return confirmOrientation(@(argv[2]));
     fprintf(stderr,
-        "Usage: fold-helper set <pose|keyframes-json> | fold-apply <pose> | fold-start <pose> | fold-confirm <pose> | rotate <orientation> | orient <orientation> | home <1|2> | hinge [window-ms] | panels\n");
+        "Usage: fold-helper set <pose|keyframes-json> | fold-apply <pose> | fold-start <pose> | fold-confirm <pose> | rotate <orientation> | orient <orientation> | home <1|2> | hinge [window-ms] | panels | panels-watch\n");
     return 2;
   }
 }

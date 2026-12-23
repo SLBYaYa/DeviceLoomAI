@@ -174,7 +174,7 @@ enum ManagedAndroid {
         try Data().write(to: approval, options: .atomic)
     }
 
-    static func start(_ profile: Profile = .phone, report: @escaping (String) -> Void = { _ in }) throws -> AndroidDevice {
+    static func start(_ profile: Profile = .phone, slim: Bool = false, report: @escaping (String) -> Void = { _ in }) throws -> AndroidDevice {
         let avdName = profile.avdName
         let lease = try DeviceTools.Lease("start", directory: root, wait: true)
         return try withExtendedLifetime(lease) {
@@ -187,9 +187,16 @@ enum ManagedAndroid {
             let environment = ["ANDROID_HOME": engine.path, "ANDROID_SDK_ROOT": engine.path, "ANDROID_AVD_HOME": avds.path]
             report(L("正在启动 \(profile.title)…"))
             // Start from the persistent disks so an incompatible Quick Boot snapshot cannot crash the emulator.
-            return try AndroidDevice.bootStockAVD(avdName, executable: executable,
+            let started = try AndroidDevice.bootStockAVD(avdName, executable: executable,
                                                   options: ["-accel", "on", "-gpu", "host", "-no-snapshot"],
                                                   environment: environment)
+            // Reusing a running device above never changes its background services.
+            if slim {
+                report(L("正在精简后台服务…"))
+                let deviceLease = try DeviceTools.Lease("android:" + started.serial)
+                _ = try withExtendedLifetime(deviceLease) { try started.resources(.slim) }
+            }
+            return started
         }
     }
 

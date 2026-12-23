@@ -27,6 +27,7 @@ if ! "$python_bin" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/
 fi
 "$python_bin" -c 'import sys;sys.exit(0 if sys.version_info >= (3,10) else "需要 Python 3.10 或更新版本，可通过 PYTHON 指定路径")'
 ./build.sh
+./scripts/build-dashboard-preview.sh
 "$python_bin" -m venv build/agent-venv
 build/agent-venv/bin/python -m pip --disable-pip-version-check install -r agent/requirements.txt
 echo "DeviceLoomAI 已就绪。运行 open build/DeviceLoomAI.app 启动工作台。"

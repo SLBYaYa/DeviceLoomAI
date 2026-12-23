@@ -1,7 +1,26 @@
 <!doctype html>
-<html lang="en" data-appearance="system"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DeviceLoomAI 运行台</title><link rel="stylesheet" href="/static/dashboard.css"></head>
-<body><header><strong>DeviceLoomAI</strong><nav><button id="runsTab" aria-pressed="true">运行历史</button><button id="flowsTab" aria-pressed="false">测试编辑器</button><button id="devicesTab" aria-pressed="false">设备实况</button><button id="cloudTab" aria-pressed="false">云设备</button><button id="agentTab" aria-pressed="false">开发 Agent</button></nav><div class="header-actions"><label for="appearance">外观</label><select id="appearance"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select><button id="refresh">刷新</button></div></header>
+<html lang="en" data-appearance="system"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DeviceLoomAI 运行台</title>
+<link rel="preload" href="/static/language.js" as="script">
+<link rel="preload" href="/static/dashboard.js" as="script"><link rel="stylesheet" href="/static/dashboard.css"></head>
+<body><header><strong>DeviceLoomAI</strong><nav id="dashboardNav"><!-- host-only --><button id="runsTab" aria-pressed="true">运行历史</button><!-- /host-only --><button id="flowsTab" aria-pressed="false">测试编辑器</button><button id="devicesTab" aria-pressed="false">设备实况</button><button id="cloudTab" aria-pressed="false">云设备</button><button id="agentTab" aria-pressed="false">开发 Agent</button></nav>
+<div class="header-actions"><button id="lan" aria-haspopup="dialog" aria-expanded="false">局域网共享</button><span id="guestMode" hidden></span><label for="appearance">外观</label><select id="appearance"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select><button id="refresh">刷新</button></div></header>
+<!-- host-only -->
+<dialog id="lanDialog" aria-labelledby="lanTitle">
+  <form method="dialog"><h2 id="lanTitle">局域网共享</h2><button aria-label="关闭">×</button></form>
+  <p>同一子网内持有链接的人可以观看设备实况。运行历史和测试产物仅在本机可见。</p>
+  <label for="lanControl"><input type="checkbox" id="lanControl" aria-describedby="lanHelp"> 允许接管和操作设备</label>
+  <p class="hint" id="lanHelp">共享期间更改权限会断开访客并生成新链接。</p>
+  <p class="hint">仅在可信网络使用。HTTP 传输未加密，停止共享后链接失效。</p>
+  <div id="lanActive" hidden>
+    <input id="lanLink" readonly aria-label="共享链接" autocomplete="off" spellcheck="false">
+    <div class="actions"><button id="lanStop">停止共享</button><button id="lanPause">暂停共享</button><button id="lanCopy">复制链接</button></div>
+  </div>
+  <button id="lanStart">开始共享</button>
+  <p id="lanNotice" role="status" hidden></p>
+</dialog>
+<!-- /host-only -->
 <main><p id="notice" role="status" hidden></p>
+<!-- host-only -->
 <section id="runs"><div class="heading"><h1>运行历史</h1><label>项目 <select id="project"><option value="">全部项目</option></select></label></div>
 <div class="columns"><article><p id="total"></p><div id="trend" role="group" aria-label="最近运行结果"></div><div id="history"></div><details id="sharing"><summary>团队共享项目</summary><select id="store" aria-label="团队项目"></select><button id="sharedList">查看共享运行</button><button id="share">上传所选运行</button><div id="syncState" role="status"></div><button id="teamManage">成员与配额</button>
 <div id="teamPanel" hidden><p id="teamUsage"></p><ul id="teamMembers"></ul><div id="teamOwner" hidden>
@@ -9,13 +28,59 @@
 <div><input id="teamMember" placeholder="成员名称" aria-label="成员名称"><select id="teamRole" aria-label="权限"><option value="viewer">只读</option><option value="writer">可上传</option></select><button id="saveMember">保存成员</button></div><pre id="teamToken" role="status"></pre>
 </div></div><div id="shared"></div></details></article>
 <aside><h2 id="detailTitle">运行详情</h2><div id="detail"><p>选择一次运行，查看步骤和产物。</p></div></aside></div></section>
-<section id="devices" hidden><div class="heading"><h1>设备实况</h1><label>主机 <select id="host"><option value="local">本机</option></select></label><label>设备 <select id="device"></select></label></div>
-<div class="viewer"><div class="monitor"><img id="screen" alt="所选设备的当前画面" hidden><p id="placeholder">选择设备并点「观看」。</p></div><aside><h2>设备控制</h2><button id="watch">观看</button><button id="claim" disabled>接管</button><button id="tree" disabled>读取 UI 树</button><div id="duo" hidden><button data-pose="closed">闭合</button><button data-pose="half-open">半开</button><button data-pose="open">展开</button></div><pre id="outline"></pre>
-<details id="webControls"><summary>Safari / Chrome</summary><label>Appium 端口 <input id="webPort" type="number" min="1" max="65535" value="4723"></label>
+<!-- /host-only -->
+<section id="devices" aria-label="设备实况" hidden>
+  <div id="liveBar" class="live-bar" role="group" aria-label="设备控制">
+    <div class="live-source">
+      <label>主机 <select id="host"><option value="local">本机</option></select></label>
+      <label>设备 <select id="device"></select></label>
+    </div>
+    <div class="live-actions">
+      <button id="watch">观看</button><button id="claim" disabled>接管</button><button id="tree" aria-haspopup="dialog" disabled>读取 UI 树</button>
+      <div id="navigationKeys" role="group" aria-label="设备导航" hidden>
+        <button id="deviceHome" title="主屏幕" aria-label="主屏幕" disabled><svg viewBox="0 0 24 24"><path d="m2 11 10-9 10 9M5 9v12h5v-6h4v6h5V9"/></svg></button>
+        <button id="deviceBack" title="返回" aria-label="返回" disabled><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+        <button id="deviceRecents" title="最近使用的应用" aria-label="最近使用的应用" disabled><svg viewBox="0 0 24 24"><rect x="7" y="4" width="10" height="16" rx="2"/><path d="M3 7v10M21 7v10"/></svg></button>
+        <button id="deviceRotate" title="旋转屏幕" aria-label="旋转屏幕" disabled><svg viewBox="0 0 24 24"><rect x="3" y="5" width="10" height="16" rx="2"/><path d="M13 2a8.5 8.5 0 0 1 7 9v3m-3-3 3 3 3-3"/></svg></button>
+      </div>
+      <button id="annotate" aria-label="标注问题" aria-pressed="false" title="标注问题" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4H5a3 3 0 0 0-3 3v9a3 3 0 0 0 3 3h1v3l5-3h7a3 3 0 0 0 3-3v-5M10 14l3.7-1L22 4.7 19.3 2 11 10.3 10 14Z"/></svg><span>标注</span></button>
+      <button id="fitScreen" aria-label="放大画面" title="放大画面" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6m0-6-6 6M10 20H4v-6m0 6 6-6"/><path d="M20 10h-6V4m0 6 6-6M4 14h6v6m0-6-6 6"/></svg></button>
+    </div>
+    <div id="duo" hidden>
+      <button data-pose="closed" title="闭合" aria-label="闭合"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="2" width="11" height="20" rx="2.5"/><path d="M11 19h2"/></svg></button>
+      <button data-pose="half-open" title="半开" aria-label="半开"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6 3 2.5v15l9 4 9-4v-15L12 6v15"/></svg></button>
+      <button data-pose="open" title="展开" aria-label="展开"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="3.5" width="21" height="17" rx="2.5"/><path d="M12 4v16"/></svg></button>
+    </div>
+    <p id="controlStatus" role="status" hidden></p>
+    <details id="webControls"><summary>Safari / Chrome</summary><div class="web-tools"><label>Appium 端口 <input id="webPort" type="number" min="1" max="65535" value="4723"></label>
 <button id="browserReady">检查 iPhone 接入</button><button id="webAttach">连接浏览器</button>
 <div id="webActions" hidden><select id="webContext" aria-label="浏览器上下文"></select><select id="webWindow" aria-label="标签页"></select>
 <input id="webURL" type="url" placeholder="https://example.com/" aria-label="要打开的地址"><button id="webNavigate">打开网址</button>
-<input id="webCSS" placeholder="#submit" aria-label="CSS 选择器"><button id="webFind">查找元素</button><button id="webTap">点击元素</button><button id="webSource">读取页面</button></div><pre id="webResult" role="status"></pre></details></aside></div></section>
+<input id="webCSS" placeholder="#submit" aria-label="CSS 选择器"><button id="webFind">查找元素</button><button id="webTap">点击元素</button><button id="webSource">读取页面</button></div><pre id="webResult" role="status"></pre></div></details>
+  </div>
+  <div class="monitor" id="stage">
+    <div id="shell" hidden>
+      <canvas id="screen" role="img" aria-label="所选设备的当前画面" hidden></canvas>
+      <div id="hinge" aria-hidden="true"></div>
+      <span id="issuePin" hidden aria-hidden="true"></span>
+    </div>
+    <p id="placeholder" role="status">正在查找在线设备…</p>
+    <div id="streamProgress" role="status" hidden></div>
+    <div id="stageMessage" role="status" hidden></div>
+    <form id="issueEditor" hidden aria-label="标注问题">
+      <div class="issue-row"><strong>标注问题</strong><output id="issueCount">0 / 120</output></div>
+      <textarea id="issueNote" aria-label="问题描述" placeholder="描述这里的问题…" rows="3" maxlength="120" required></textarea>
+      <p id="issueError" role="alert" hidden></p>
+      <div class="issue-row"><small>截图将同步到主机</small><button id="issueCancel" type="button">取消</button><button id="issueSave" disabled>提交标注</button></div>
+    </form>
+  </div>
+  <div id="deviceDock" role="group" aria-label="切换设备" hidden></div>
+  <span id="tapMark" aria-hidden="true" hidden></span>
+  <dialog id="treeDialog" aria-labelledby="treeTitle">
+    <form method="dialog"><h2 id="treeTitle">UI 树</h2><button aria-label="关闭">×</button></form>
+    <pre id="outline"></pre>
+  </dialog>
+</section>
 <section id="flows" hidden><div class="heading"><h1>测试编辑器</h1><select id="library" aria-label="打开测试"></select></div>
 <div class="columns"><article><label>文件名 <input id="flowName" value="test.mob"></label><textarea id="source" aria-label="测试步骤" rows="12" spellcheck="false"></textarea><button id="saveFlow">保存</button><button id="asSteps">逐行编辑</button><ol id="steps"></ol></article>
 <aside><h2>运行测试</h2><select id="target" aria-label="测试设备"></select><label>执行自然语言步骤的模型 <select id="usePlanner"><option value="">请选择</option><option value="codex">Codex</option><option value="model">已配置的模型 / Ollama</option></select></label><p><button id="execute">领取设备并运行</button></p>

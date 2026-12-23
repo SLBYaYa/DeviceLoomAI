@@ -80,8 +80,15 @@ if [ -n "$version" ]; then
     /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $version" "$contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string 1" "$contents/Info.plist"
 fi
-if [ "${DEVICELOOM_LOCAL_INSTALL:-}" = 1 ]; then
-    /usr/libexec/PlistBuddy -c "Add :DeviceLoomProjectRoot string $(pwd -P)" "$contents/Info.plist"
+# Release builds must work without a checkout, Homebrew or a Python installation.
+if [ -n "$version" ] || [ "${DEVICELOOM_BUNDLE_RUNTIME:-}" = 1 ]; then
+    DEVICELOOM_BUILD_DIR="$build_dir" ./scripts/build-dashboard-preview.sh
+    DEVICELOOM_BUILD_DIR="$build_dir" ./scripts/bundle-runtime.sh "$contents/Resources"
+else
+    rm -rf "$contents/Resources/Runtime"
+    if [ "${DEVICELOOM_LOCAL_INSTALL:-}" = 1 ]; then
+        /usr/libexec/PlistBuddy -c "Add :DeviceLoomProjectRoot string $(pwd -P)" "$contents/Info.plist"
+    fi
 fi
 if [[ "$source_commit" =~ ^[0-9a-f]{40}$ ]]; then
     /usr/libexec/PlistBuddy -c "Add :DeviceLoomSourceCommit string $source_commit" "$contents/Info.plist"

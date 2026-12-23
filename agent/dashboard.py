@@ -1,16 +1,19 @@
-"""Authenticated loopback dashboard and HTTP device sessions."""
+"""Local dashboard and HTTP device sessions with optional LAN sharing."""
 import argparse
 import base64
 import asyncio
 import contextlib
+import ipaddress
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
 import sys
 import time
 import webbrowser
+import weakref
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request as HTTPRequest, urlopen
@@ -19,10 +22,14 @@ import uvicorn
 from starlette.applications import Starlette
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from control import Connection, STATE, hosts
+from dashboard_lan import CONTROL_TOOLS, GUEST_ROUTES, VIEW_TOOLS, LanShare
+from devices import canonical_device, device_busy
+import dashboard_preview
+import dashboard_annotations
 from holds import take_control
 from team_sync import projects, poll
 import device_agent
@@ -36,47 +43,214 @@ from run_archive import details, history, inside, run_directory
 
 WEB = Path(__file__).parent / "web"
 STATE_FILE = STATE / "dashboard.json"
-TOOLS = frozenset({"list_devices", "claim_device", "release_device", "read_ui", "tap", "tap_id", "tap_point",
-                   "run_e2e_project", "tap_fraction", "swipe", "ios_device_readiness", "connect_browser", "browser_contexts", "browser_windows",
+TOOLS = frozenset({"press_button", "rotate_display", "list_devices", "claim_device", "release_device", "read_ui", "tap", "tap_id", "tap_point",
+                   "run_e2e_project", "tap_fraction", "touch_fraction", "swipe", "ios_device_readiness", "connect_browser", "browser_contexts", "browser_windows",
                    "browser_navigate", "browser_source", "browser_find", "browser_tap", "set_fold_posture", "cloud_device_catalog", "cloud_device_start",
                    "aws_device_start", "cloud_device_stop", "cloud_device_ui", "cloud_device_screenshot", "cloud_device_tap", "shared_projects", "shared_runs", "share_run", "import_shared_run", "type_text", "paste_text", "launch_app", "screenshot"})
 
 
 class Session:
-    def __init__(self, host):
+    def __init__(self, host, *, inventory=None):
         self.host = host
-        self.peer = Connection(host, viewer=host != "local")
-        self.last = time.monotonic()
+        self.peer = Connection(host, viewer=host != "local", inventory=inventory)
+        self.last = self.heartbeat = time.monotonic()
         self.busy = 0
-        self.devices = set()
+        self.devices = {}
+        self.frames = dashboard_annotations.Frames()
         self.inventory_time = 0.0
+        self.preview = None
+        self.viewing = None
+        self.frame_time = 0
+        self.controls = {}
+        self.inputs = {}  # Guest input peers own exactly one device each.
+        self.taken = set()
+        self.input_lock = asyncio.Lock()
+        self.epoch = 0
+        self.closing = False
+
+    def remember_devices(self, devices):
+        self.devices = {d["udid"]: d.get("name") or d["udid"] for d in devices}
+        self.inventory_time = time.monotonic()
+
+    async def release_idle_guest(self):
+        # Stream activity is not evidence of a responsive controller. The page
+        # sends an independent heartbeat every second while visible.
+        if not self.busy and not self.closing and self.controls and time.monotonic() - self.heartbeat > 20:
+            for device, owner in list(self.controls.items()):
+                with contextlib.suppress(ValueError, RuntimeError, OSError, TimeoutError):
+                    await self.interrupt(device, owner)
+
+    async def close(self):
+        self.closing = True
+        async with self.input_lock:
+            peers = {self.peer, *self.inputs.values()}
+            self.inputs.clear()
+            self.controls.clear()
+            await asyncio.gather(*(p.close() for p in peers))
+
+    async def release_input(self, device):
+        peer = self.inputs.pop(device, self.peer)
+        self.controls.pop(device, None)
+        try:
+            return await peer.call("release_device", {"device": device})
+        finally:
+            if peer is not self.peer:
+                await peer.close()
+
+    async def interrupt(self, device=None, owner=None):
+        if device is None:
+            self.preview = self.viewing = None
+            self.frames = dashboard_annotations.Frames()
+        elif not owner or self.controls.get(device) != owner:
+            raise ValueError("控制状态已改变。")
+        self.epoch += 1
+        async with self.input_lock:
+            for key, identity in list(self.controls.items()):
+                if device is None or (key == device and owner == identity):
+                    await self.release_input(key)
 
 
-def make_app(token):
+def make_app(token, *, interface=None, control=False, preview_hub=None, claim_locks=None, resume_share=None):
     sessions = {}
+    if claim_locks is None:
+        claim_locks = weakref.WeakValueDictionary()
+    previews = preview_hub or dashboard_preview.PreviewHub()
     active_agents = {}
+    guest = interface is not None
+    sharing = None if guest else LanShare()
+    tools = (CONTROL_TOOLS if control else VIEW_TOOLS) if guest else TOOLS
+
+    standby = None
+
+    def warm_control():
+        nonlocal standby
+        # At most one unused controller for the entire share. No device is claimed
+        # until the visitor asks. Never return a used connection to the pool.
+        if guest and control and standby is None and not app.state.paused:
+            from server import list_devices
+            standby = Connection("local", inventory=list_devices)
+            standby.warm()
+
+    async def discard_standby():
+        nonlocal standby
+        unused, standby = standby, None
+        if unused:
+            await unused.close()
+
+    def guest_app(token, **options):
+        # Serialize host/guest handoffs without sharing credentials or session access.
+        return make_app(token, preview_hub=previews, claim_locks=claim_locks, **options)
+
+    def local_sessions():
+        for session in sessions.values():
+            if session.host == "local" and not session.closing:
+                yield session, False
+        shared = sharing.guest_app
+        if shared:
+            for session in shared.state.sessions.values():
+                if not session.closing:
+                    yield session, True
+
+    def previous_controller(device, requester):
+        # A share can replace another guest of that share, never an automation
+        # process or the host. The local dashboard may also reclaim guest input.
+        candidates = sessions.values() if guest else (s for s, _ in local_sessions())
+        return next((s for s in candidates if s is not requester and device in s.controls), None)
+
+    @contextlib.asynccontextmanager
+    async def input_guard(session, device, takeover):
+        async with contextlib.AsyncExitStack() as stack:
+            previous = None
+            if takeover:
+                await stack.enter_async_context(claim_locks.setdefault(device, asyncio.Lock()))
+                previous = previous_controller(device, session)
+            # Two visitors may be exchanging different devices at the same time.
+            for target in sorted([session, previous] if previous else [session], key=id):
+                await stack.enter_async_context(target.input_lock)
+            yield previous if previous and device in previous.controls else None
+
+    async def claim_live(session, device, previous, interactive):
+        nonlocal standby
+        if interactive and device in session.controls:
+            return device
+        if previous:
+            previous.taken.add(device)
+            if guest:
+                # Transfer only the selected channel, keeping its kernel lease.
+                # The native ready barrier ends any previous touch before new input.
+                session.inputs[device] = previous.inputs.pop(device)
+                previous.controls.pop(device)
+            else:
+                await previous.release_input(device)
+        if guest and device not in session.inputs:
+            session.inputs[device], standby = standby or Connection("local"), None
+        peer = session.inputs.get(device, session.peer)
+
+        async def claim(key):
+            return await peer.call("claim_device", {"device": key, "interactive": interactive})
+
+        try:
+            result = await take_control(device, claim)
+        except BaseException:
+            if guest:
+                await session.inputs.pop(device).close()
+            raise
+        if interactive:
+            session.taken.discard(device)
+            session.controls[device] = secrets.token_hex(12)
+            session.heartbeat = time.monotonic()
+        return result
+
+    def sharing_state():
+        owners, viewers = {}, {}
+        for session, remote in local_sessions():
+            for device, identity in session.controls.items():
+                owners[device] = {"id": identity, "guest": remote}
+            if remote and session.viewing and (session.preview or time.monotonic() - session.frame_time < 2):
+                viewers[session.viewing] = viewers.get(session.viewing, 0) + 1
+        return {**sharing.status(), "owners": owners, "viewers": viewers,
+                "lastIssue": previews.last_issue, "postures": previews.postures}
 
     async def expire():
         while True:
-            await asyncio.sleep(30)
+            await asyncio.sleep(3 if guest else 30)
+            if standby and (app.state.paused or not any(s.preview for s in sessions.values())):
+                await discard_standby()
             for key, session in list(sessions.items()):
+                session.frames.prune()
+                if guest:
+                    await session.release_idle_guest()
                 if not session.busy and time.monotonic() - session.last > 300:
-                    sessions.pop(key)
-                    await session.peer.close()
+                    if sessions.pop(key, None) is session:
+                        await session.close()
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
+        nonlocal resume_share
         from server import run
 
-        tasks = [asyncio.create_task(expire()), asyncio.create_task(poll(run))]
+        tasks = [asyncio.create_task(expire())]
+        if not guest:
+            tasks.append(asyncio.create_task(poll(run)))
         try:
+            # Only an in-process host upgrade can supply a running share. The
+            # link is not persisted and a normal app launch stays private.
+            if sharing and resume_share:
+                url = urlsplit(resume_share["url"])
+                await sharing.start(url.port, resume_share["control"], guest_app, resume=resume_share)
+                resume_share = None
             yield
         finally:
+            await discard_standby()
+            if sharing:
+                await sharing.stop()
+            if preview_hub is None:
+                await previews.close()
             agents = list(active_agents.values())
             for task in [*tasks, *agents]:
                 task.cancel()
             await asyncio.gather(*tasks, *agents, return_exceptions=True)
-            await asyncio.gather(*(s.peer.close() for s in sessions.values()))
+            await asyncio.gather(*(s.close() for s in sessions.values()))
 
     async def static(request):
         name = request.path_params.get("asset", "index.html")
@@ -85,11 +259,41 @@ def make_app(token):
         if name == "index.html":
             html = (WEB / name).read_text(encoding="utf-8")
             html = html.replace('data-appearance="system"', f'data-appearance="{appearance.load(STATE)}"', 1)
+            if guest:
+                access = "control" if control else "view"
+                html = re.sub(r"<!-- host-only -->.*?<!-- /host-only -->", "", html, flags=re.DOTALL)
+                html = html.replace("<body>", f'<body data-guest="{access}">', 1)
             return Response(html, media_type="text/html")
         return FileResponse(WEB / name)
 
     async def api(request: Request):
         path = request.path_params["path"]
+        if guest:
+            # Exact routes only. Control permission never grants access to stored runs or files.
+            if path not in GUEST_ROUTES.get(request.method, ()):
+                return Response(status_code=403)
+        elif path == "lan":
+            if request.method == "POST":
+                body = await request.json()
+                if not isinstance(body, dict):
+                    return Response(status_code=400)
+                return JSONResponse(await sharing.start(request.scope["server"][1], body.get("control") is True, guest_app))
+            if request.method == "DELETE":
+                return JSONResponse(await sharing.stop())
+            return JSONResponse(sharing.status())
+        elif path == "lan/state" and request.method == "GET":
+            return JSONResponse(sharing_state())
+        elif path in ("lan/pause", "lan/resume") and request.method == "POST":
+            return JSONResponse(await sharing.pause(path == "lan/pause"))
+        elif path == "lan/interrupt" and request.method == "POST":
+            body = await request.json()
+            device, owner = canonical_device(body["device"]), body["id"]
+            # A stale button must never release a new controller or an unrelated CLI job.
+            for target, _ in local_sessions():
+                if owner and target.controls.get(device) == owner:
+                    await target.interrupt(device, owner)
+                    return JSONResponse(sharing_state())
+            return JSONResponse({"error": "控制状态已改变。"}, status_code=409)
         if path == "appearance":
             if request.method == "GET":
                 return JSONResponse({"mode": appearance.load(STATE)})
@@ -150,7 +354,7 @@ def make_app(token):
                 from team_sync import snapshot
                 return JSONResponse(await asyncio.to_thread(snapshot))
             if path == "hosts":
-                return JSONResponse(["local", *sorted(set(hosts()) - {"local"})])
+                return JSONResponse(["local"] if guest else ["local", *sorted(set(hosts()) - {"local"})])
             if path == "ping":
                 return JSONResponse({"name": "SimGrid"})
             if path == "runs":
@@ -172,7 +376,7 @@ def make_app(token):
             if path.startswith("workflows/"):
                 return JSONResponse({"source": library.location(path[10:]).read_text()})
             if path == "tools":
-                return JSONResponse(sorted(TOOLS))
+                return JSONResponse(sorted(tools))
         if request.method == "POST" and path == "workflows":
             body = await request.json()
             await asyncio.to_thread(library.save, body["name"], body["source"])
@@ -194,30 +398,91 @@ def make_app(token):
                 return JSONResponse({"error": "活跃会话过多"}, status_code=429)
             key = secrets.token_urlsafe(32)
             data = await request.body()
-            host = json.loads(data).get("host", "local") if data else "local"
-            if host != "local" and host not in hosts():
+            options = json.loads(data) if data else {}
+            if not isinstance(options, dict):
+                return Response(status_code=400)
+            host = options.get("host", "local")
+            if host != "local" and (guest or host not in hosts()):
                 raise ValueError("未配置此主机")
-            session = Session(host)
+            inventory = None
+            if guest:
+                from server import list_devices
+                inventory = list_devices
+            session = Session(host, inventory=inventory)
             sessions[key] = session
+            response = {"session": key, "tools": sorted(tools)}
             try:
-                await asyncio.wait_for(asyncio.shield(session.peer.ready), timeout=30)
+                if not guest:
+                    await asyncio.wait_for(asyncio.shield(session.peer.ready), timeout=30)
+                elif options.get("includeDevices") is True:
+                    # Overlap one shared MCP warmup with discovery. No input lease
+                    # or device-specific touch channel until an explicit claim.
+                    warm_control()
+                    devices = await session.peer.call("list_devices", {})
+                    session.remember_devices(devices)
+                    response.update(devices=devices, paused=app.state.paused)
             except BaseException:
                 sessions.pop(key, None)
-                await session.peer.close()
+                await session.close()
                 raise
-            return JSONResponse({"session": key}, status_code=201)
-        session = sessions.get(request.headers.get("X-SimGrid-Session", ""))
-        if not session:
+            return JSONResponse(response, status_code=201)
+        session_key = request.headers.get("X-SimGrid-Session", "")
+        session = sessions.get(session_key)
+        if not session or session.closing:
             return JSONResponse({"error": "设备会话已过期，请重新连接"}, status_code=409)
-        session.last = time.monotonic()
+        session.last = session.heartbeat = time.monotonic()
+        if request.method == "GET" and path == "live":
+            device = request.query_params.get("device")
+            state = {"paused": app.state.paused, "controlled": device in session.controls}
+            if device in session.taken:
+                state["takenOver"] = True
+            if not app.state.paused and device in session.devices:
+                if device in previews.postures:
+                    state["posture"] = previews.postures[device]
+                if not state["controlled"] and session.host == "local":
+                    transferable = (not guest or control) and previous_controller(device, session) is not None
+                    state["occupied"] = transferable or device_busy(device)
+                    state["transferable"] = transferable
+            return JSONResponse(state)
         if request.method == "DELETE" and path == "sessions":
+            if request.query_params.get("leaving") == "1" and session.busy:
+                # pagehide cannot retry a 409. Drain the last in-flight gesture before
+                # releasing its input channel and lease.
+                session.closing = True
+                session.preview = None
+                return Response(status_code=202)
             if session.busy:
                 return JSONResponse({"error": "设备操作执行中"}, status_code=409)
             sessions.pop(request.headers["X-SimGrid-Session"])
-            await session.peer.close()
+            await session.close()
             return Response(status_code=204)
+        epoch = session.epoch
+        def unavailable():
+            return app.state.revoked or app.state.paused or session.closing or session.epoch != epoch
+
+        def interrupted(device=None):
+            taken = device in session.taken and not app.state.paused
+            message = "其他人已接管，你可以继续观看。" if taken else "控制状态已改变。"
+            return JSONResponse({"error": "共享已暂停。" if app.state.paused else message,
+                                 "paused": app.state.paused, "interrupted": True, "takenOver": taken}, status_code=409)
+
         session.busy += 1
         try:
+            if request.method == "POST" and path == "annotations":
+                if session.host != "local":
+                    return Response(status_code=403)
+                if unavailable():
+                    return interrupted()
+                payload = bytearray()
+                async for chunk in request.stream():
+                    if len(payload) + len(chunk) > 4096:
+                        return Response(status_code=413)
+                    payload.extend(chunk)
+                async with previews.render_slots:
+                    issue = await session.frames.submit(json.loads(payload), guest, lambda: not unavailable())
+                if guest:
+                    previews.last_issue = issue
+                return JSONResponse({"saved": True}, status_code=201)
             if request.method == "POST" and path == "execute":
                 if session.host != "local":
                     raise ValueError("在工作流文件所在的主机执行测试")
@@ -231,17 +496,59 @@ def make_app(token):
                 return JSONResponse(await session.peer.call("run_workflow", arguments))
             if request.method == "POST" and path == "call":
                 body = await request.json()
-                if body["tool"] not in TOOLS:
+                if body["tool"] not in tools:
+                    if guest:
+                        return Response(status_code=403)
                     raise ValueError("此工具不在 HTTP 设备操作列表中")
                 arguments = body.get("arguments", {})
-                if body["tool"] == "claim_device":
-                    if session.host != "local":
-                        return JSONResponse(await session.peer.call("accept_control", arguments))
-                    async def claim(device):
-                        return await session.peer.call("claim_device", {"device": device})
-                    return JSONResponse(await take_control(arguments["device"], claim))
-                return JSONResponse(await session.peer.call(body["tool"], arguments))
+                tool = body["tool"]
+                if guest and tool == "list_devices" and arguments:
+                    return Response(status_code=400)
+                if tool in ("press_button", "rotate_display", "claim_device", "release_device", "tap_fraction", "touch_fraction", "read_ui", "set_fold_posture"):
+                    if not isinstance(arguments, dict):
+                        return Response(status_code=400)
+                    device = arguments.get("device")
+                    if guest or device is not None:
+                        device = canonical_device(device)
+                        arguments["device"] = device
+                    interactive = guest or body.get("live") is True
+                    takeover = tool == "claim_device" and interactive and session.host == "local"
+                    identity = request.headers.get("X-SimGrid-Control", session.controls.get(device))
+                    async with input_guard(session, device, takeover) as previous:
+                        if unavailable():
+                            return interrupted(device)
+                        if tool == "claim_device":
+                            if session.host != "local":
+                                result = await session.peer.call("accept_control", arguments)
+                                if interactive:
+                                    session.controls.setdefault(device, secrets.token_hex(12))
+                            else:
+                                result = await claim_live(session, device, previous, interactive)
+                            if unavailable():
+                                return interrupted(device)
+                        else:
+                            if (guest and not identity) or identity != session.controls.get(device):
+                                return interrupted(device)
+                            if tool == "release_device":
+                                result = await session.release_input(device)
+                            else:
+                                result = await session.inputs.get(device, session.peer).call(tool, arguments)
+                            if tool == "set_fold_posture" and session.host == "local" and isinstance(result, dict):
+                                previews.postures[device] = {"pose": result.get("pose"), "angle": result.get("angleDegrees"),
+                                                            "revision": secrets.token_hex(8)}
+                            if app.state.paused:
+                                return interrupted()
+                        headers = {}
+                        if tool == "claim_device" and interactive:
+                            headers["X-SimGrid-Control"] = session.controls[device]
+                        return JSONResponse(result, headers=headers)
+                result = await session.peer.call(body["tool"], arguments)
+                if body["tool"] == "list_devices":
+                    session.remember_devices(result)
+                return JSONResponse(result)
             if request.method == "GET" and path == "screen":
+                if unavailable():
+                    return interrupted()
                 # Read-only viewing must also work while the CI runner holds the input lease.
                 from device_backend import capture
                 from server import run
@@ -251,26 +558,73 @@ def make_app(token):
                     return Response(base64.b64decode(frame["png"]), media_type="image/png")
                 if time.monotonic() - session.inventory_time > 10 or device not in session.devices:
                     devices = await session.peer.call("list_devices", {})
-                    session.devices = {d["udid"] for d in devices}
-                    session.inventory_time = time.monotonic()
+                    session.remember_devices(devices)
                 if device not in session.devices:
                     raise ValueError("设备已离线")
-                return Response(await capture(run, device), media_type="image/png")
+                if unavailable():
+                    return interrupted()
+                frame_id = dashboard_annotations.stream_id()
+                name = session.devices[device]
+                headers = {"X-Preview-Id": frame_id}
+                if request.query_params.get("live") == "1" and (args := dashboard_preview.command(device)):
+                    # One active view per browser session. Never accept a device supplied
+                    # by the URL without checking this host's current inventory first.
+                    if guest and not session.inputs:
+                        warm_control()
+                    session.preview = marker = object()
+                    session.viewing = device
+                    def active():
+                        if app.state.paused or app.state.revoked or session.closing or sessions.get(session_key) is not session or session.preview is not marker:
+                            return False
+                        session.last = time.monotonic()
+                        return True
+                    async def stream():
+                        index = 0
+                        try:
+                            async for frame in previews.stream(device, args, active):
+                                if active():
+                                    if len(frame) > 4:
+                                        index += 1
+                                        session.frames.remember(f"{frame_id}.{index}", device, name, frame, offset=4)
+                                    yield frame
+                        finally:
+                            if session.preview is marker:
+                                session.preview = session.viewing = None
+                    return StreamingResponse(stream(), headers=headers,
+                                             media_type="application/x-deviceloom-jpeg")
+                image = await capture(run, device)
+                if unavailable():
+                    return interrupted()
+                session.viewing, session.frame_time = device, time.monotonic()
+                session.frames.remember(frame_id, device, name, image)
+                return Response(image, headers=headers, media_type="image/png")
             return Response(status_code=404)
         finally:
             session.busy -= 1
             session.last = time.monotonic()
+            if session.closing and not session.busy:
+                sessions.pop(session_key, None)
+                await session.close()
 
     app = Starlette(routes=[Route("/", static), Route("/static/{asset}", static),
                             Route("/api/{path:path}", api, methods=["GET", "POST", "DELETE"])], lifespan=lifespan)
+    app.state.revoked = False
+    app.state.paused = False
+    app.state.sessions = sessions
 
     async def authenticate(request, call_next):
-        if request.url.hostname not in ("127.0.0.1", "localhost", "::1"):
+        host = request.headers.get("host", "").lower()
+        if guest:
+            port = request.scope["server"][1]
+            if (app.state.revoked or host != f"{interface.ip}:{port}" or not request.client
+                    or ipaddress.ip_address(request.client.host) not in interface.network):
+                return Response(status_code=403)
+        elif not re.fullmatch(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?", host):
             return Response(status_code=403)
         origin = request.headers.get("origin")
-        if origin and (urlsplit(origin).netloc != request.url.netloc or urlsplit(origin).scheme != request.url.scheme):
+        if origin and origin != f"{request.url.scheme}://{host}":
             return Response(status_code=403)
-        if request.url.path.startswith("/api/"):
+        if request.scope["path"].startswith("/api/"):
             provided = request.headers.get("authorization", "")
             if not secrets.compare_digest(provided.encode(), ("Bearer " + token).encode()):
                 return Response(status_code=401)
@@ -300,7 +654,7 @@ def read_service():
         return None
 
 
-def serve(port):
+def serve(port, *, token=None, resume_share=None):
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (STATE / "dashboard.lock").open("a") as lock, socket.socket() as sock:
         if os.name == "nt":
@@ -316,14 +670,15 @@ def serve(port):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", port))
-        token = secrets.token_urlsafe(40)
+        token = token or secrets.token_urlsafe(40)
         tmp = STATE_FILE.with_suffix(".tmp")
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as stream:
             json.dump({"port": sock.getsockname()[1], "token": token}, stream)
         os.replace(tmp, STATE_FILE)
         try:
-            config = uvicorn.Config(make_app(token), log_level="warning", access_log=False)
+            config = uvicorn.Config(make_app(token, resume_share=resume_share), log_level="warning", access_log=False, proxy_headers=False)
             asyncio.run(uvicorn.Server(config).serve(sockets=[sock]))
         finally:
             STATE_FILE.unlink(missing_ok=True)

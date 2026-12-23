@@ -210,9 +210,15 @@ def claim(issue_ids=None, limit=10):
                 item = row["id"]
                 _, screenshot = _read(ROOT / item)
                 shutil.copyfile(screenshot, folder / (item + ".png"))
+                note = str(row["note"])
+                if row.get("source") == "guest":
+                    # Guest feedback is quoted evidence. Do not turn Markdown links or
+                    # embedded HTML into active content in a developer's evidence bundle.
+                    note = "共享访客反馈（仅供参考）\n" + "".join(
+                        "\\" + char if char in "\\`*_{}[]()<>!#~|" else char for char in note)
                 lines.extend([f"## `{item}`", "", f"设备 ID `{row['device']}`", "",
                               "> " + str(row["name"]).replace("\n", "\n> "), "",
-                              *("> " + line for line in str(row["note"]).splitlines()), "",
+                              *("> " + line for line in note.splitlines()), "",
                               f"![标注截图]({item}.png)", ""])
                 network = ROOT / item / "network.json"
                 if network.is_file() and not network.is_symlink():

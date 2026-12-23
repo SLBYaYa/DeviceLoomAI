@@ -32,8 +32,14 @@ cp "$WIRED_QA_ROOT/$source_file" "$destination"
 SH
 chmod +x "$scratch/xcrun"
 
+# This smoke test also runs after a release build in a separate output directory.
+for unit in Shim TouchChannel AndroidVideo; do
+    flags=-fobjc-arc
+    if [[ "$unit" == Shim ]]; then flags=-fno-objc-arc; fi
+    xcrun --sdk macosx clang "$flags" -c "src/$unit.m" -o "$scratch/$unit.o"
+done
 xcrun swiftc -D SIMGRID_TESTING -parse-as-library -import-objc-header src/TouchChannel.h \
-    src/*.swift tests/WiredIPhoneSmoke.swift build/Shim.o build/TouchChannel.o build/AndroidVideo.o \
+    src/*.swift tests/WiredIPhoneSmoke.swift "$scratch"/*.o \
     -framework Cocoa -framework IOSurface -framework VideoToolbox -framework CoreMedia -framework CoreVideo \
     -o "$scratch/check"
 WIRED_QA_ROOT="$scratch" PATH="$scratch:$PATH" "$scratch/check" "$scratch"

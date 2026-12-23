@@ -10,6 +10,13 @@ When the same screen behaves differently on iOS and Android, compare requests, r
 
 [Download the latest release for macOS on Apple silicon](https://github.com/SLBYaYa/DeviceLoomAI/releases/latest)
 
+## What's new in v0.4.3
+
+- **[Share Devices](#share-the-dashboard-on-a-lan)** lets teammates on a trusted LAN watch a device in their browser. The first device opens automatically. Keep the link view-only or enable guest control. Run history and artifacts stay private.
+- **Take Control** hands the selected device to the next guest while the previous guest keeps watching. The Mac shows who has control and can reclaim a device or pause the share. If a live iPhone Duo stops responding during takeover, DeviceLoomAI tries to reconnect its touch service once.
+- **Guest annotations** send a marked screenshot and note to the Mac’s Issue Inbox, even from a view-only link.
+- **The Apple silicon download** includes the dashboard, live preview, capture runtime and simulator tools. See [Quick start](#quick-start) for Xcode and Android requirements.
+
 ## What's new in v0.4.2
 
 - **iPad previews** now use a dedicated tablet frame. The clock, battery indicator, and app controls near the corners stay visible in portrait and landscape. The power button follows the device as it rotates.
@@ -65,6 +72,20 @@ Open **Test** in the Mac toolbar. Select the devices you want to use and open th
 - Use the card’s top-right controls or **Device Actions (•••) → Fold Posture** to switch between closed, half-open, and open. In the grid, tablets and unfolded devices use two phone columns when space allows. Folding a Pixel 9 Pro Fold or iPhone Duo to its cover display returns it to one column. Screenshots follow the active display.
 - An MCP agent can call `start_managed_android` with `profile` set to `phone` (default), `tablet`, or `fold`. After claiming the returned device ID, call `set_fold_posture` with `closed`, `half-open`, or `open` to test layout changes.
 - Launch iOS simulators with SimSlim or use avdslim for low-memory Android launches and background resource reduction. Inspect memory usage and restore defaults on both platforms. Measured memory usage on one iOS 18.6 simulator fell from 2.48 GiB to 1.27 GiB, a reduction of about 49%. [Benchmark conditions](STATUS.md)
+
+### Share the dashboard on a LAN
+
+On the Mac, choose **Share Devices** in the workbench toolbar. Leave control off for view-only access or enable **Allow guests to control devices** before choosing **Start Sharing**. Choose **Copy Link** and send the link to a trusted teammate on the same subnet. Guests see **Live Devices** with no access to run history, logs, or saved test artifacts.
+
+The first online device starts streaming when you open **Live Devices**. Use the bottom switcher to watch another device. Switching releases control of the previous device. Choose **Take Control** to interact with the selected device. If another guest on the same share is controlling it, their gesture ends and they continue watching. Guests cannot interrupt host or automation sessions. Use the expand button for a larger view. **Release Device** returns to viewing. The Mac shows a viewer count or a control badge on each device. Click the stop icon on **Guest**, **Local Web**, or **AI Control** to reclaim just that device. **Tool control** supports the same handoff. Click **External** to identify a legacy process by name and PID. Stop the task in its original tool. Only eligible detached emulator launchers offer an explicit **End launcher** action.
+
+On supported simulators, drag with the mouse or a finger, or scroll with a trackpad or mouse wheel. On the Mac, hold Option to scroll the workbench instead. Once you have control, use Home and Rotate on supported simulators and Back and Recents on Android. A busy device stays available for viewing. Rotation follows the incoming screen and requires an app that supports the requested orientation. Fold controls show the reported posture and hinge angle when available. A disconnected guest loses control after about 20 seconds.
+
+Even view-only guests can choose **Annotate**, click a spot on the frozen frame, and submit up to 120 characters. The host receives the marked screenshot, device, location and note in **Issue Inbox**. Guests cannot browse the inbox or send input in annotation mode. Treat guest feedback as untrusted. Only share devices whose screen content can be saved.
+
+**Pause** suspends guest viewing and releases guest control. **Resume** keeps the same link and guests must take control again. To change access from the workbench, stop sharing and create a new link.
+
+Sharing is off by default. **Stop sharing** closes the LAN listener and invalidates the link. The link contains a private access token and traffic uses unencrypted HTTP. Use it only on a trusted network. [Dashboard setup](docs/HOST.md)
 
 ### Network capture and API comparison
 
@@ -124,7 +145,9 @@ Open **Performance** and select an app on each iOS Simulator or Android device. 
 
 DeviceLoomAI opens in English by default. Pick English or 简体中文 under Appearance → Language. The workbench reopens in your chosen language.
 
-Install the full version of Xcode, at least one iOS Simulator runtime, Homebrew, and Python 3.10 or later. Clone this repository and run the following from its root.
+**Packaged app.** Drag DeviceLoomAI.app into Applications and open it. New builds made with `DEVICELOOM_BUILD_VERSION` include the dashboard, preview helper, Python runtime, capture tools, SimSlim, avdslim and sim-use. iOS simulation requires full Xcode and a matching Simulator runtime. Built-in Android reuses compatible SDK components or prompts for a first-time download. Optional tools such as SQLCipher are separate.
+
+**Build from source.** Install full Xcode, at least one iOS Simulator runtime, Homebrew, and Python 3.10 or later. Clone this repository and run the following from its root.
 
 ```sh
 ./scripts/setup.sh
@@ -133,7 +156,7 @@ open build/DeviceLoomAI.app
 
 The setup script installs any missing sim-use and SimSlim CLIs through Homebrew. If avdslim is missing or outdated, it downloads the official release, verifies its SHA-256 checksum, and installs it in `build/tools`. The script reuses compatible tools already on your Mac. If a resource management tool fails to install, you can still install the workbench and add the tool later using the links below. If Homebrew asks you to trust a third-party tap, follow its prompt and rerun setup.
 
-Choose a simulator from the launch menu. The default iOS launch uses SimSlim to reduce resource usage. The default Android launch uses avdslim with low-memory settings and then applies background resource reductions. The regular launch option keeps the device's existing settings. Android requires the Android Emulator and SDK Platform Tools. Use the device card's memory and services menu to inspect, reduce, or restore resource settings for a running simulator. Install the three CLIs on the Mac running the workbench. For Android element targeting and Unicode input, initialize the sim-use UI bridge from the device menu.
+Choose **Start Device → iOS · SimSlim** or **Android Emulators → Local AVD · avdslim** for a lighter launch. **Android Emulators → Built-in devices · Slim start** applies background service reductions to a newly started built-in device. Already running devices keep their current settings. Use the device card’s memory and services menu to inspect usage or restore defaults if a test requires a disabled service. For Android element targeting and Unicode input, initialize the sim-use UI bridge from the device menu.
 
 For MCP clients, configure `build/agent-venv/bin/python` and `agent/server.py` as a stdio server using absolute paths. The workbench's development agent panel can generate editor configurations. For Codex CLI, run the following from the repository root.
 
@@ -172,9 +195,9 @@ If DeviceLoomAI saves you debugging time, you can star the project on GitHub or 
 | [Callstack agent-device 0.21.48](https://www.npmjs.com/package/agent-device/v/0.21.48) | Includes an adapted foldable-device helper to read hinge angle and screen power state. See the [MIT license](src/vendor/agent-device/LICENSE) and [source notes](src/vendor/agent-device/SOURCE.md). |
 | [scrcpy 5.0.1](https://github.com/Genymobile/scrcpy/tree/v5.0.1) | Bundles the upstream Android server to stream previews over a local Unix socket. See the [Apache 2.0 license](src/vendor/scrcpy/LICENSE) and [source notes](src/vendor/scrcpy/SOURCE.md). |
 | [InjectionLite](https://github.com/johnno1962/InjectionLite/tree/6deabedc623793c611275bf7ff5be7a1e27b4979) | Provides recompilation and dynamic updates for the native debug plug-in. See the [pinned dependencies](scripts/native-debug/Package.resolved), [background build and refresh result patch](scripts/native-debug/patches/injectionlite-refresh.patch), [DLKit symbol table bounds patch](scripts/native-debug/patches/dlkit-readable-symbol-tables.patch), and [InjectionLite, DLKit, Popen, SwiftRegex5, and fishhook licenses](scripts/native-debug/licenses). |
-| [SimSlim](https://github.com/MobAI-App/simslim) · [sim-use](https://github.com/lycorp-jp/sim-use) | Calls separately installed CLIs. SimSlim (MIT) manages iOS simulator resources and launches with reduced services. sim-use (Apache 2.0) provides fallback input, UI trees, and screenshots. |
-| [avdslim](https://github.com/kdbhalala/avdslim) | Calls the separately installed CLI (MIT) for low-memory Android emulator launches, memory inspection, background resource reduction, and restoration. |
-| [mitmproxy](https://github.com/mitmproxy/mitmproxy) | Optional network capture dependency (MIT). The upstream project provides the local proxy and macOS traffic redirection extension. |
+| [SimSlim](https://github.com/MobAI-App/simslim) · [sim-use](https://github.com/lycorp-jp/sim-use) | Packaged builds include both CLIs. SimSlim (MIT) manages iOS simulator resources and launches with reduced services. sim-use (Apache 2.0) provides fallback input, UI trees, and screenshots. |
+| [avdslim](https://github.com/kdbhalala/avdslim) | Packages the CLI (MIT) for low-memory Android emulator launches, memory inspection, background resource reduction, and restoration. |
+| [mitmproxy](https://github.com/mitmproxy/mitmproxy) | Bundled network capture dependency (MIT). The upstream project provides the local proxy and macOS traffic redirection extension. |
 | [SQLCipher](https://github.com/sqlcipher/sqlcipher) | Optional CLI for read-only inspection of encrypted SQLite databases. |
 | [idb](https://github.com/facebook/idb) | Reference for HID message formats, keyboard reports, and the connection protocol used by native iOS simulator touch and keyboard input. |
 | [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) · [HTTPX](https://github.com/encode/httpx) · [Tomli](https://github.com/hukkin/tomli) | Python dependencies installed by setup. Tomli provides TOML support for Python 3.10. The run dashboard and local service use [Starlette](https://www.starlette.io/) and [Uvicorn](https://www.uvicorn.org/). |

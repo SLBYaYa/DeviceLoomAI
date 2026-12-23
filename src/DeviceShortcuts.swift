@@ -70,7 +70,7 @@ final class FoldPostureBar: NSView {
         let confirmed = LabHinge.index(pose)
         let next = LabHinge.index(pending ?? pose)
         for button in buttons {
-            button.isEnabled = !busy
+            button.isEnabled = !busy || pending != nil
             button.isAccent = button.tag == next
             button.setAccessibilityValue(button.tag == confirmed ? 1 : 0)
         }

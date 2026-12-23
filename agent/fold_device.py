@@ -13,8 +13,11 @@ from device_backend import adb
 from devices import Leases, canonical_device, device_kind, target_id
 
 _HELPER_RESOURCE = Path("DeviceLoomAI.app/Contents/Resources/simgrid-fold")
-_HELPER_LOCATIONS = (Path(__file__).resolve().parents[1] / "build" / _HELPER_RESOURCE,
-                     Path("/Applications") / _HELPER_RESOURCE, Path.home() / "Applications" / _HELPER_RESOURCE)
+_PROJECT = Path(__file__).resolve().parents[1]
+_HELPER_LOCATIONS = (_PROJECT / "build" / _HELPER_RESOURCE, Path("/Applications") / _HELPER_RESOURCE,
+                     Path.home() / "Applications" / _HELPER_RESOURCE)
+if _PROJECT.name == "Runtime" and _PROJECT.parent.name == "Resources":
+    _HELPER_LOCATIONS = (_PROJECT.parent / "simgrid-fold",) + _HELPER_LOCATIONS
 HELPER = Path(os.environ["DEVICELOOM_FOLD_HELPER"]) if os.environ.get("DEVICELOOM_FOLD_HELPER") else next(
     (path for path in _HELPER_LOCATIONS if path.is_file()), _HELPER_LOCATIONS[0])
 POSES = ("closed", "half-open", "open")

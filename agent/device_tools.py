@@ -14,7 +14,7 @@ import video_diagnostics
 from workflow_input import open_ios_app_switcher
 
 
-def register(mcp, leases, queues, run, iphone, recordings):
+def register(mcp, leases, queues, run, iphone, recordings, live_input=None):
     @mcp.tool()
     async def start_device_metrics(device: str, package: str | None = None, seconds: int = 10,
                                    interval_seconds: float = 1.0) -> dict:
@@ -73,6 +73,8 @@ def register(mcp, leases, queues, run, iphone, recordings):
         async with queues[canonical_device(device)]:
             canonical = leases.require(device)
             target, kind = target_id(canonical), device_kind(canonical)
+            if live_input and button in ("home", "back", "recents") and await live_input.send(canonical, button):
+                return canonical
             if kind == "android":
                 await run(adb(), "-s", target, "shell", "input", "keyevent",
                           {"home": "KEYCODE_HOME", "back": "KEYCODE_BACK", "recents": "KEYCODE_APP_SWITCH"}[button])

@@ -25,7 +25,7 @@ struct IssueAnnotation {
         try FileManager.default.trashItem(at: root.appendingPathComponent(id, isDirectory: true), resultingItemURL: nil)
     }
 
-    func save(note: String, device: String, name: String, root: URL = Self.root) throws -> String {
+    func save(note: String, device: String, name: String, root: URL = Self.root, source: String? = nil) throws -> String {
         let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= Self.maximumLength else {
             throw CocoaError(.validationStringTooLong)
@@ -38,10 +38,11 @@ struct IssueAnnotation {
         try files.createDirectory(at: root, withIntermediateDirectories: true, attributes: attributes)
         try files.createDirectory(at: draft, withIntermediateDirectories: false, attributes: attributes)
         defer { try? files.removeItem(at: draft) }
-        let metadata: [String: Any] = [
+        var metadata: [String: Any] = [
             "id": id, "device": device, "name": name, "note": text,
             "created_at": ISO8601DateFormatter().string(from: Date()), "x": point.x, "y": point.y
         ]
+        if let source { metadata["source"] = source }
         try JSONSerialization.data(withJSONObject: metadata).write(to: draft.appendingPathComponent("issue.json"))
         try render(note: text).write(to: draft.appendingPathComponent("annotated.png"))
         try files.moveItem(at: draft, to: destination)

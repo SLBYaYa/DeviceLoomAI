@@ -18,6 +18,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     private struct Issue: Decodable, Equatable {
         let id, device, name, note, created_at: String
+        let source: String?
         var status: Status { state ?? .pending }
         var state: Status?
         var screenshot: URL {
@@ -275,7 +276,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         }
         let value: String
         switch column?.identifier.rawValue {
-        case "name": value = issue.name
+        case "name": value = issue.source == "guest" ? L("共享 · \(issue.name)") : issue.name
         case "time":
             let date = ISO8601DateFormatter().date(from: issue.created_at)
             value = date.map { DateFormatter.localizedString(from: $0, dateStyle: .short, timeStyle: .short) } ?? issue.created_at

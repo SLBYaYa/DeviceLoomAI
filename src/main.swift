@@ -14,6 +14,11 @@ final class SimTile: NSView {
     let displayView = NSView(frame: .zero)
     let bezel = BezelView()
     private let rotatedScreen = CALayer()
+    private let motion = DeviceMotion()
+    private var pendingPose: String?
+    private var nextPose: String?
+    private var wheelLocation: CGPoint?
+    private var wheelEnd: DispatchWorkItem?
     private let previewBlackout = CALayer()
     private let contact = CALayer()
     private let resources = WorkbenchButton(symbol: "ellipsis.circle", label: L("设备操作"))
@@ -36,6 +41,11 @@ final class SimTile: NSView {
     private let androidFoldable: Bool
     private var lastAndroidVideoFrame: TimeInterval = 0
     private var lastAndroidInteraction: TimeInterval = 0
+    private var offscreenSince: TimeInterval?
+    private var resourcesSuspended = false
+    private var lastLayoutTurns: Int?
+    private var lastLayoutAspect: CGFloat?
+    private var delayedSurface: IOSurface?
     private var nextAndroidGeometryCheck: TimeInterval = 0
     let workflowCapture = WorkflowCapture()
     let workflowCaptureQueue = DispatchQueue(label: "DeviceLoom.WorkflowCapture", qos: .utility)
@@ -48,6 +58,7 @@ final class SimTile: NSView {
     private(set) var isAnnotatingIssue = false
     weak var debuggerLease: DeviceTools.Lease?
     private var gestureLease: DeviceTools.Lease?
+    var hasLocalInput: Bool { gestureLease != nil || debuggerLease != nil || geometryAction || DeviceRecording.isRecording(udid) }
     private let digitizer: SGTouchChannel?
     var readyForTouch: Bool { digitizer?.readyForTouch == true && (!foldable || digitizer?.displayUUID != nil) }
     private var directContact = false
@@ -74,10 +85,65 @@ final class SimTile: NSView {
     }
     private var foldControl: FoldPostureBar?
     private let performanceLabel = NSTextField(labelWithString: "")
+    private lazy var controlBadge = WorkbenchButton(target: self, action: #selector(interruptControl))
+    private var controlState: DeviceControl?
+    private var controlHint: NSPopover?
+    var onInterrupt: ((DeviceControl) -> Void)?
+    var onCheckOwner: (() -> Void)?
+
+    func showControl(_ state: DeviceControl?) {
+        guard controlState != state else { return }
+        controlState = state
+        controlHint?.close()
+        controlBadge.isHidden = state == nil
+        needsLayout = true
+        guard let state else { return }
+        controlBadge.image = WorkbenchChrome.icon(state.symbol)
+        controlBadge.title = state.title
+        controlBadge.imagePosition = .imageLeading
+        controlBadge.toolTip = state.help
+        controlBadge.setAccessibilityLabel(state.help)
+        controlBadge.statusTintColor = state.color
+        controlBadge.showsAccentBackground = true
+    }
+
+    @objc private func interruptControl() {
+        if let controlState { onInterrupt?(controlState) }
+    }
+
+    func showControlHint(_ text: String) {
+        guard !controlBadge.isHidden, !header.isHidden, window != nil else { return }
+        controlHint?.close()
+        let hint = NSPopover(), controller = NSViewController()
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = .systemFont(ofSize: 12)
+        label.frame = NSRect(x: 12, y: 10, width: 226, height: 40)
+        controller.view = NSView(frame: NSRect(x: 0, y: 0, width: 250, height: 60))
+        controller.view.addSubview(label)
+        hint.behavior = .transient
+        hint.contentViewController = controller
+        hint.show(relativeTo: controlBadge.bounds, of: controlBadge, preferredEdge: .minY)
+        controlHint = hint
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak hint] in hint?.close() }
+    }
+
+    @discardableResult override func presentError(_ error: Error) -> Bool {
+        if DeviceTools.Lease.isBusy(error) || error.localizedDescription.contains("held by another session"), onCheckOwner != nil, !header.isHidden {
+            if controlState == nil { showControl(.external) }
+            onCheckOwner?()
+            if let controlState { showControlHint(controlState.help) }
+            return false
+        }
+        return super.presentError(error)
+    }
 
     func showPerformance(_ summary: String?) {
         performanceLabel.stringValue = summary ?? ""
-        performanceLabel.isHidden = summary == nil || bounds.width < (supportsFolding ? 458 : 258)
+        performanceLabel.isHidden = summary == nil || !hasSpaceForPerformance
+    }
+
+    private var hasSpaceForPerformance: Bool {
+        bounds.width >= (supportsFolding ? 458 : 258) + (controlState == nil ? 0 : 90)
     }
     private let dragGrip = NSImageView()
     private var dragOrigin: CGPoint?
@@ -257,10 +323,22 @@ final class SimTile: NSView {
         performanceLabel.textColor = WorkbenchChrome.muted
         performanceLabel.isHidden = true
         performanceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        header = NSStackView(views: [dragGrip, idx, tl, NSView(), performanceLabel])
+        controlBadge.isHidden = true
+        controlBadge.font = .systemFont(ofSize: 11, weight: .semibold)
+        controlBadge.setAccessibilityIdentifier("deviceController")
+        controlBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        controlBadge.heightAnchor.constraint(equalToConstant: 23).isActive = true
+        header = NSStackView(views: [dragGrip, idx, tl, NSView(), performanceLabel, controlBadge])
         if supportsFolding {
             let control = FoldPostureBar()
-            control.onSelect = { [weak self] in self?.invokeDeviceShortcut($0) }
+            control.onSelect = { [weak self] pose in
+                guard let self else { return }
+                if self.pendingPose != nil {
+                    self.nextPose = pose
+                    self.foldControl?.show(self.foldPose, pending: pose, busy: true)
+                    self.motion.begin(pose)
+                } else { self.invokeDeviceShortcut(pose) }
+            }
             header.addArrangedSubview(control)
             foldControl = control
         }
@@ -317,6 +395,7 @@ final class SimTile: NSView {
         previewBlackout.zPosition = 1
         previewBlackout.isHidden = true
         displayView.layer?.addSublayer(previewBlackout)
+        motion.install(on: displayView.layer)
 
         digitizer?.prepare()
         if device != nil {
@@ -380,12 +459,6 @@ final class SimTile: NSView {
             if window?.firstResponder === self { window?.makeFirstResponder(nil) }
             let now = ProcessInfo.processInfo.systemUptime
             pausePreviews(now: now, immediately: true)
-            androidFrame = nil
-            wiredFrame = nil
-            if issueEditor == nil {
-                rotatedScreen.contents = nil
-                displayView.layer?.contents = nil
-            }
         }
         window?.invalidateCursorRects(for: self)
     }
@@ -467,6 +540,8 @@ final class SimTile: NSView {
     func beginGeometryAction(posture: String? = nil) -> Bool {
         guard !geometryAction else { return false }
         geometryAction = true
+        pendingPose = posture
+        motion.begin(posture)
         foldControl?.show(foldPose, pending: posture, busy: true)
         cancelContact()
         prioritizeGeometry()
@@ -474,8 +549,16 @@ final class SimTile: NSView {
         return true
     }
 
-    func endGeometryAction() {
+    func endGeometryAction(success: Bool) {
         geometryAction = false
+        let next = nextPose, folding = pendingPose != nil
+        pendingPose = nil
+        nextPose = nil
+        if success, let next, next != foldPose {
+            invokeDeviceShortcut(next)
+            return
+        }
+        motion.finish(folding ? foldPose : nil, angle: folding ? hingeAngle : nil, success: success)
         foldControl?.show(foldPose)
         shortcuts.showGeometryPending(false)
     }
@@ -488,9 +571,18 @@ final class SimTile: NSView {
         nextFrame = 0
     }
 
+    func receivedPosture(_ pose: String, angle: Double?) {
+        guard !geometryAction, supportsFolding, LabHinge.keys.contains(pose) else { return }
+        updateFoldPose(pose, angle: angle)
+        prioritizeGeometry()
+        if android != nil { refreshAndroidOrientation(posture: pose) }
+        motion.finish(pose, angle: angle, success: true)
+    }
+
     func updateFoldPose(_ pose: String?, angle: Double?) {
         foldPose = pose
         hingeAngle = angle
+        motion.setPose(pose)
         if !geometryAction { foldControl?.show(pose) }
     }
 
@@ -582,6 +674,7 @@ final class SimTile: NSView {
 
     private func refreshDisplay() {
         displayGeneration += 1
+        delayedSurface = nil
         curSurface = nil
         needsLayout = true
         nextFrame = 0
@@ -590,6 +683,13 @@ final class SimTile: NSView {
 
     func tick(preferFullRate: Bool = false, displayInterval: TimeInterval = 0) {
         guard !isPreviewHidden, issueEditor == nil else { return }
+        offscreenSince = nil
+        if resourcesSuspended {
+            resourcesSuspended = false
+            nextFrame = 0
+            nextPanelCheck = 0
+            nextAndroidGeometryCheck = 0
+        }
         let now = ProcessInfo.processInfo.systemUptime
         if let wiredIPhone {
             updateWiredPreview(wiredIPhone, now: now)
@@ -619,6 +719,10 @@ final class SimTile: NSView {
                     androidFrame = video
                     lastAndroidVideoFrame = now
                     applyScreenContents(video.surface)
+                } else if androidTransition == nil, !framePending {
+                    // A remote rotation or fold can reach the decoder before the next ADB poll.
+                    nextAndroidGeometryCheck = 0
+                    nextFrame = 0
                 }
             }
             guard now >= nextFrame, !framePending else { return }
@@ -632,7 +736,10 @@ final class SimTile: NSView {
                 : now - lastAndroidVideoFrame > 0.12)
             let checkGeometry = now >= nextAndroidGeometryCheck
             if live, !videoDelayed, !checkGeometry { return }
-            if checkGeometry { nextAndroidGeometryCheck = now + (androidTransition == nil ? 1.25 : 0.06) }
+            if checkGeometry {
+                let idle = !preferFullRate && !interacting && controlState == nil
+                nextAndroidGeometryCheck = now + (androidTransition == nil ? (idle ? 3 : 1.25) : 0.06)
+            }
             nextFrame = now + (androidTransition != nil ? 0.06 : interacting ? 0.08 : 0.25)
             framePending = true
             let generation = displayGeneration
@@ -705,6 +812,12 @@ final class SimTile: NSView {
         simulatorVisible = true
         self.preferFullRate = preferFullRate
         if digitizer?.readyForTouch == false { digitizer?.prepare() }
+        // Always paint the tail of a burst, even if it was inside the background frame cap.
+        if let delayedSurface, now - lastSimulatorPresentation >= 0.030 || preferFullRate {
+            self.delayedSurface = nil
+            lastSimulatorPresentation = now
+            presentSimulatorSurface(delayedSurface, turns: previewTurns, refresh: true)
+        }
         if !awaitingPanelFrame, now - lastPushedFrame < 0.5 { return }
         let fullRate = preferFullRate || press != nil || now < fastFramesUntil
         let tolerance = max(0.002, displayInterval / 2)
@@ -737,7 +850,11 @@ final class SimTile: NSView {
         let now = ProcessInfo.processInfo.systemUptime
         lastPushedFrame = now
         let foreground = awaitingPanelFrame || preferFullRate || press != nil || now < fastFramesUntil
-        guard foreground || now - lastSimulatorPresentation >= 0.030 else { return }
+        guard foreground || now - lastSimulatorPresentation >= 0.030 else {
+            delayedSurface = surface
+            return
+        }
+        delayedSurface = nil
         lastSimulatorPresentation = now
         presentSimulatorSurface(surface, turns: previewTurns, refresh: true)
     }
@@ -805,16 +922,31 @@ final class SimTile: NSView {
     }
 
     func pausePreviews(now: TimeInterval, immediately: Bool = false) {
-        androidPreview?.hide(now: now, immediately: immediately)
-        wiredPreview?.hide(now: now, immediately: immediately)
-        if simulatorVisible {
-            simulatorVisible = false
-            lastPushedFrame = 0
-            if device != nil {
-                let reader = simulatorFramebuffer
-                frames.async { reader.suspend() }
-            }
+        guard !resourcesSuspended else { return }
+        if offscreenSince == nil { offscreenSince = now }
+        // Keep transports warm during a short scroll past a tile. The shared preview
+        // is a separate consumer and stays live even if the Mac window is minimized.
+        guard immediately || now - (offscreenSince ?? now) >= 0.8 else { return }
+        resourcesSuspended = true
+        simulatorVisible = false
+        lastLayoutTurns = nil
+        androidPreview?.hide(now: now, immediately: true)
+        wiredPreview?.hide(now: now, immediately: true)
+        if device != nil {
+            let reader = simulatorFramebuffer
+            frames.async { reader.suspend() }
         }
+        if press == nil && !keyboardInFlight { androidTouch?.suspend() }
+        // A frozen annotation owns its source image until the editor is dismissed.
+        guard issueEditor == nil else { return }
+        refreshDisplay()
+        androidFrame = nil
+        wiredFrame = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        rotatedScreen.contents = nil
+        displayView.layer?.contents = nil
+        CATransaction.commit()
     }
 
     private func updateWiredPreview(_ phone: WiredIPhone, now: TimeInterval) {
@@ -1114,7 +1246,11 @@ final class SimTile: NSView {
     override func layout() {
         super.layout()
         indexLabel.isHidden = bounds.width < 188
-        performanceLabel.isHidden = performanceLabel.stringValue.isEmpty || bounds.width < (supportsFolding ? 458 : 258)
+        performanceLabel.isHidden = performanceLabel.stringValue.isEmpty || !hasSpaceForPerformance
+        let iconOnly = bounds.width < (supportsFolding ? 296 : 200)
+        if controlState != nil && (controlBadge.imagePosition == .imageOnly) != iconOnly {
+            controlBadge.imagePosition = iconOnly ? .imageOnly : .imageLeading
+        }
         foldControl?.compact = bounds.width < 224
         let dockWidth = min(shortcuts.preferredWidth, max(1, bounds.width - 10))
         let bottomSpace = isMini ? 4 : DeviceCanvasLayout.dockBottomInset
@@ -1128,14 +1264,31 @@ final class SimTile: NSView {
         let available = CGSize(width: max(1, bounds.width - 2 * inset), height: deviceHeight)
         let shell = bezel.fittedSize(in: available, aspect: ratio, turns: hardwareTurns)
         let verticalSpace = max(0, deviceHeight - shell.height)
+        let oldSize = bezel.bounds.size
+        let oldTurns = lastLayoutTurns
+        let oldAspect = lastLayoutAspect
         bezel.frame = NSRect(x: (bounds.width - shell.width) / 2,
                              y: bottomSpace + DeviceShortcuts.reservedHeight + verticalSpace / 2,
                              width: shell.width, height: shell.height)
         bezel.layoutGlass(displayView, aspect: ratio, turns: hardwareTurns)
+        // Android reports the viewport and the first rotated frame separately.
+        // Animate only once the new shape is on screen. Never rotate the hit map twice.
+        if !resourcesSuspended, displayedScreenContents != nil {
+            if let oldTurns, let oldAspect, (oldAspect > 1) != (ratio > 1),
+               abs(oldAspect * ratio - 1) < 0.04 {
+                motion.rotate(bezel.layer, from: oldSize, to: shell,
+                              turns: (hardwareTurns - oldTurns) * (android == nil ? 1 : -1))
+            }
+            if androidTransition == nil || oldAspect != ratio {
+                lastLayoutTurns = hardwareTurns
+                lastLayoutAspect = ratio
+            }
+        }
         let screen = displayView.bounds
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         previewBlackout.frame = displayView.bounds
+        motion.layout(in: screen, scale: window?.backingScaleFactor ?? 2)
         if device != nil {
             rotatedScreen.position = CGPoint(x: screen.midX, y: screen.midY)
             rotatedScreen.bounds = CGRect(origin: .zero, size: turns % 2 != 0
@@ -1286,7 +1439,65 @@ final class SimTile: NSView {
         if android != nil { lastAndroidInteraction = now }
     }
 
+    // Use one live touch per scroll burst, including horizontal trackpad movement.
+    // Option-scroll or scroll outside the glass to navigate the workbench itself.
+    override func scrollWheel(with e: NSEvent) {
+        let location = displayView.convert(e.locationInWindow, from: nil)
+        guard !e.modifierFlags.contains(.option), !isPreviewHidden, wiredIPhone == nil,
+              !isAnnotatingIssue, bezel.containsGlass(location), !geometryAction else {
+            endWheel()
+            super.scrollWheel(with: e)
+            return
+        }
+        guard press == nil || wheelLocation != nil else { return }
+        if e.phase.contains(.cancelled) { cancelContact(); return }
+        // Let the guest OS handle inertia once the fingers have lifted.
+        if !e.momentumPhase.isEmpty { return }
+        let factor: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 18
+        let dx = e.scrollingDeltaX * factor, dy = e.scrollingDeltaY * factor
+        if dx == 0 && dy == 0 {
+            if e.phase.contains(.ended) { endWheel() }
+            return
+        }
+        let size = displayView.bounds.size
+        if wheelLocation == nil {
+            guard pendingFallbackGestures == 0 else { return }
+            let start = CGPoint(x: min(size.width * 0.92, max(size.width * 0.08, location.x)),
+                                y: min(size.height * 0.92, max(size.height * 0.08, location.y)))
+            beginPress(e, start: start, bottomEdge: false)
+            guard press != nil else { return }
+            wheelLocation = start
+        }
+        guard let old = wheelLocation else { return }
+        let next = CGPoint(x: min(size.width - 1, max(1, old.x + dx)),
+                           y: min(size.height - 1, max(1, old.y - dy)))
+        guard let point = fraction(at: next) else { cancelContact(); return }
+        wheelLocation = next
+        lastLocation = point
+        dragged = true
+        if directContact { digitizer?.move(to: point) }
+        if androidContact { androidTouch?.move(to: point) }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        contact.position = next
+        CATransaction.commit()
+        extendInteractivePreview()
+        wheelEnd?.cancel()
+        if next == old || e.phase.contains(.ended) { endWheel(); return }
+        let finish = DispatchWorkItem { [weak self] in self?.endWheel() }
+        wheelEnd = finish
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.075, execute: finish)
+    }
+
+    private func endWheel() {
+        guard wheelLocation != nil else { return }
+        wheelEnd?.cancel()
+        wheelLocation = nil
+        finishPress(at: lastLocation, time: ProcessInfo.processInfo.systemUptime, moved: .zero)
+    }
+
     override func mouseDown(with e: NSEvent) {
+        endWheel()
         let pointInTile = convert(e.locationInWindow, from: nil)
         if allowsReordering && !header.isHidden && reorderArea.contains(pointInTile) {
             dragOrigin = pointInTile
@@ -1309,18 +1520,31 @@ final class SimTile: NSView {
             return
         }
         let start = bottomEdge ? CGPoint(x: location.x, y: displayView.bounds.minY + 0.5) : location
+        beginPress(e, start: start, bottomEdge: bottomEdge)
+    }
+
+    private func beginPress(_ e: NSEvent, start: CGPoint, bottomEdge: Bool) {
         guard wiredIPhone == nil, !geometryAction, !awaitingPanelFrame,
               (androidTransition?.deadline ?? 0) <= ProcessInfo.processInfo.systemUptime,
               let point = fraction(at: start) else { return }
-        keyboardAnchor = location
+        keyboardAnchor = start
         window?.makeFirstResponder(self)
         lastLocation = point
         do {
             if gestureLease == nil { gestureLease = try debuggerLease ?? DeviceTools.Lease(android == nil ? udid.uppercased() : "android:" + udid) }
         } catch { presentError(error); return }
-        if foldable && !readyForTouch {
-            gestureLease = nil
-            NSSound.beep()
+        if foldable && (!readyForTouch || warmingTap != nil) {
+            digitizer?.prepare()
+            if let panelIdentity, warmingTap == nil, !bottomEdge, wheelLocation == nil, e.type == .leftMouseDown {
+                // Capture a single, short intent. Never replay against a different panel.
+                let intent = UUID()
+                warmingTap = intent
+                showContact(e)
+                waitForDigitizer(intent, point: point, panel: panelIdentity, generation: displayGeneration,
+                                 deadline: ProcessInfo.processInfo.systemUptime + 0.45)
+            } else {
+                releaseGestureLeaseWhenIdle()
+            }
             return
         }
         let canSendDirectly = pendingFallbackGestures == 0 && !keyboardInFlight && keyboardQueue.isEmpty
@@ -1339,7 +1563,34 @@ final class SimTile: NSView {
         if directContact { tick() }
     }
 
+    private var warmingTap: UUID?
+    private var warmReleased = false
+
+    private func waitForDigitizer(_ id: UUID, point: CGPoint, panel: String, generation: Int, deadline: TimeInterval) {
+        guard warmingTap == id else { return }
+        guard panel == panelIdentity, displayGeneration == generation, !resourcesSuspended,
+              window?.isKeyWindow == true, ProcessInfo.processInfo.systemUptime < deadline else {
+            cancelContact()
+            return
+        }
+        if warmReleased, readyForTouch, digitizer?.begin(at: point) == true {
+            digitizer?.end(at: point)
+            onLabInput?(.gesture(LabGesture(from: point, to: point, duration: 0.05, dragged: false).rotated(by: presentedTurns)))
+            if workflowCapture.active { workflowCapture.touch(from: point, to: point, duration: 0.05, dragged: false) }
+            extendInteractivePreview()
+            refreshWorkflowSnapshot()
+            warmingTap = nil
+            warmReleased = false
+            releaseGestureLeaseWhenIdle()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+            self?.waitForDigitizer(id, point: point, panel: panel, generation: generation, deadline: deadline)
+        }
+    }
+
     override func mouseDragged(with e: NSEvent) {
+        if warmingTap != nil { cancelContact(); return }
         if let casePress {
             let control = bezel.control(at: bezel.convert(e.locationInWindow, from: nil))
             bezel.pressedControl = control == casePress ? casePress : nil
@@ -1363,6 +1614,11 @@ final class SimTile: NSView {
     }
 
     override func mouseUp(with e: NSEvent) {
+        if warmingTap != nil {
+            warmReleased = true
+            showContact(nil)
+            return
+        }
         onPerformanceInput?()
         dragOrigin = nil
         if let casePress {
@@ -1376,21 +1632,25 @@ final class SimTile: NSView {
             }
             return
         }
+        guard let press, wheelLocation == nil else { return }
+        let moved = CGPoint(x: e.locationInWindow.x - press.windowPoint.x, y: e.locationInWindow.y - press.windowPoint.y)
+        finishPress(at: fraction(e) ?? lastLocation, time: e.timestamp, moved: moved)
+    }
+
+    private func finishPress(at end: CGPoint, time: TimeInterval, moved: CGPoint) {
         defer { press = nil; showContact(nil); releaseGestureLeaseWhenIdle() }
         guard let press else { return }
-        let end = fraction(e) ?? lastLocation
-        let moved = CGPoint(x: e.locationInWindow.x - press.windowPoint.x, y: e.locationInWindow.y - press.windowPoint.y)
         let edgeButton = press.bottomEdge && dragged && moved.y >= displayView.bounds.height * 0.18 &&
-            moved.y > abs(moved.x) ? (e.timestamp - edgeLastMoveAt >= 0.22 ? "recents" : "home") : nil
+            moved.y > abs(moved.x) ? (time - edgeLastMoveAt >= 0.22 ? "recents" : "home") : nil
         if let edgeButton {
             onLabInput?(.navigation(edgeButton))
             workflowCapture.button(edgeButton)
         } else {
             if let onLabInput {
-                onLabInput(.gesture(LabGesture(from: press.point, to: end, duration: e.timestamp - press.time,
+                onLabInput(.gesture(LabGesture(from: press.point, to: end, duration: time - press.time,
                                                 dragged: dragged).rotated(by: presentedTurns)))
             }
-            if workflowCapture.active { workflowCapture.touch(from: press.point, to: end, duration: e.timestamp - press.time, dragged: dragged) }
+            if workflowCapture.active { workflowCapture.touch(from: press.point, to: end, duration: time - press.time, dragged: dragged) }
         }
         extendInteractivePreview()
         if directContact {
@@ -1399,7 +1659,7 @@ final class SimTile: NSView {
             directContact = false
             return
         }
-        let duration = min(5, max(0.05, e.timestamp - press.time))
+        let duration = min(5, max(0.05, time - press.time))
         let pixels = CGSize(width: surfW, height: surfH)
         let start = press.point, wasDragged = dragged
         if androidContact, let androidTouch {
@@ -1449,6 +1709,10 @@ final class SimTile: NSView {
     }
 
     @objc private func cancelContact() {
+        warmingTap = nil
+        warmReleased = false
+        wheelEnd?.cancel()
+        wheelLocation = nil
         casePress = nil
         bezel.pressedControl = nil
         if directContact { digitizer?.end(at: lastLocation) }
@@ -1469,7 +1733,7 @@ final class SimTile: NSView {
 
     private func releaseGestureLeaseWhenIdle() {
         deliverKeyboard()
-        if pendingFallbackGestures == 0 && pendingAndroidTouches == 0 && pendingHomePresses == 0 && press == nil &&
+        if pendingFallbackGestures == 0 && pendingAndroidTouches == 0 && pendingHomePresses == 0 && press == nil && warmingTap == nil &&
             !keyboardInFlight && keyboardQueue.isEmpty { gestureLease = nil }
     }
 
@@ -1578,6 +1842,10 @@ final class Workspace: NSView {
     private var databasePane: DatabaseInspector?
     private var performancePane: PerformancePanel?
     private let testLab = DeviceTestLab()
+    private let sharing = DeviceSharing()
+    private lazy var issues = WorkbenchButton(symbol: "list.bullet.rectangle", label: L("问题清单"), target: self, action: #selector(openIssueInbox))
+    private lazy var shareWidth = sharing.button.widthAnchor.constraint(equalToConstant: shareTitleWidth)
+    private var shareTitleWidth: CGFloat { AppLanguage.current == .english ? 129 : 98 }
     private lazy var testButton = WorkbenchButton(symbol: "checklist", title: L("测试"), label: L("设备测试"),
                                                  target: self, action: #selector(openTestLab))
     private lazy var testButtonWidth = testButton.widthAnchor.constraint(equalToConstant: 68)
@@ -1659,23 +1927,22 @@ final class Workspace: NSView {
         }
         dashboardButton.toolTip = L("打开本机运行历史和设备控制台")
         let agent = WorkbenchButton(symbol: "sparkles", label: L("开发 Agent"), target: self, action: #selector(openAgentPanel))
-        let issues = WorkbenchButton(symbol: "list.bullet.rectangle", label: L("问题清单"), target: self, action: #selector(openIssueInbox))
         issues.toolTip = L("查看所有设备的问题标注")
         let appearance = AppAppearance.shared.toolbarButton()
         identity.orientation = .vertical
         identity.alignment = .leading
         identity.spacing = 3
         let devices = WorkbenchChrome.group([chooser, launch])
-        let captureTools = WorkbenchChrome.group([captureButton, databaseButton, performanceButton, testButton, dashboardButton])
+        let captureTools = WorkbenchChrome.group([captureButton, databaseButton, performanceButton, testButton, sharing.button, dashboardButton])
         let utilities = WorkbenchChrome.group([agent, issues, appearance, reload])
-        for control in [chooser, launch, captureButton, databaseButton, performanceButton, testButton, dashboardButton, agent, issues, appearance, reload] as [NSView] {
+        for control in [chooser, launch, captureButton, databaseButton, performanceButton, testButton, sharing.button, dashboardButton, agent, issues, appearance, reload] as [NSView] {
             control.heightAnchor.constraint(equalToConstant: 32).isActive = true
         }
         for control in [agent, issues, reload] { control.widthAnchor.constraint(equalToConstant: 34).isActive = true }
         appearance.widthAnchor.constraint(equalToConstant: 42).isActive = true
         chooser.widthAnchor.constraint(lessThanOrEqualToConstant: 160).isActive = true
         launch.widthAnchor.constraint(greaterThanOrEqualToConstant: 94).isActive = true
-        NSLayoutConstraint.activate([captureButtonWidth, databaseButtonWidth, performanceButtonWidth, testButtonWidth, dashboardButtonWidth])
+        NSLayoutConstraint.activate([captureButtonWidth, databaseButtonWidth, performanceButtonWidth, testButtonWidth, shareWidth, dashboardButtonWidth])
         toolbar = NSStackView(views: [identity, devices, captureTools, utilities, NSView()])
         toolbar.detachesHiddenViews = true
         toolbar.spacing = 10
@@ -1737,6 +2004,14 @@ final class Workspace: NSView {
         empty.alignment = .center
         empty.textColor = .secondaryLabelColor
         document.addSubview(empty)
+        sharing.tiles = { [weak self] in self?.tiles ?? [] }
+        sharing.onSharedIssue = { [weak self] in
+            self?.issues.image = WorkbenchChrome.icon("bell.badge.fill")
+            self?.issues.statusTintColor = .systemOrange
+            self?.issues.toolTip = L("收到新的共享标注，点击查看")
+            IssueInbox.shared.refreshIfVisible()
+        }
+        sharing.startMonitoring()
         refreshDevices()
         displayTarget.workspace = self
         inventoryTimer = Timer.scheduledTimer(withTimeInterval: 6, repeats: true) { [weak self] _ in
@@ -1802,7 +2077,12 @@ final class Workspace: NSView {
     }
 
     @objc private func openAgentPanel() { agentPanel.show(from: window) }
-    @objc private func openIssueInbox() { IssueInbox.shared.show() }
+    @objc private func openIssueInbox() {
+        issues.image = WorkbenchChrome.icon("list.bullet.rectangle")
+        issues.statusTintColor = nil
+        issues.toolTip = L("查看所有设备的问题标注")
+        IssueInbox.shared.show()
+    }
 
     @objc private func toggleCapture() {
         hidePerformance()
@@ -2045,6 +2325,10 @@ final class Workspace: NSView {
                 if tile.isMini { self.fitMini(tile) }
             }
             tile.onRefresh = { [weak self] in self?.refreshDevices() }
+            tile.onCheckOwner = { [weak self] in self?.sharing.refresh() }
+            tile.onInterrupt = { [weak self, weak tile] control in
+                if let tile { self?.sharing.interrupt(tile, control) }
+            }
             tile.onPerformanceInput = { [weak self] in self?.performancePane?.monitor.input(on: key) }
             tile.onFocus = { [weak self] in self?.focus(self?.selected == key ? nil : key) }
             tile.onDatabase = { [weak self] in self?.showDatabase(device: key) }
@@ -2206,8 +2490,8 @@ final class Workspace: NSView {
 
         let header = Self.toolbarHeight
         let english = AppLanguage.current == .english
-        let narrow = bounds.width < (english ? 1110 : 980)
-        identity.isHidden = bounds.width < (english ? 850 : 740)
+        let narrow = bounds.width < (english ? 1240 : 1080)
+        identity.isHidden = bounds.width < (english ? 884 : 774)
         let captureWidth: CGFloat = narrow ? 34 : 72
         if captureButtonWidth.constant != captureWidth {
             captureButtonWidth.constant = captureWidth
@@ -2215,7 +2499,8 @@ final class Workspace: NSView {
             testButtonWidth.constant = narrow ? 34 : 68
             performanceButtonWidth.constant = narrow ? 34 : performanceTitleWidth
             dashboardButtonWidth.constant = narrow ? 34 : dashboardTitleWidth
-            for button in [captureButton, databaseButton, performanceButton, testButton, dashboardButton] {
+            shareWidth.constant = narrow ? 34 : shareTitleWidth
+            for button in [captureButton, databaseButton, performanceButton, testButton, sharing.button, dashboardButton] {
                 button.imagePosition = narrow ? .imageOnly : .imageLeading
             }
         }
@@ -2360,6 +2645,18 @@ extension Workspace: NSMenuDelegate {
             item.representedObject = profile
             item.toolTip = L("首次使用时准备 Android 运行环境，启动后在工作台内显示画面。")
         }
+        let slimMenu = NSMenu()
+        for profile in profiles where !runningNames.contains(profile.avdName) {
+            let item = slimMenu.addItem(withTitle: profile.title, action: #selector(selectManagedAndroid(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = profile
+            item.tag = 1
+            item.image = WorkbenchChrome.icon(profile.icon)
+            item.toolTip = L("启动后精简后台服务，保留动画、定位和同步。可从设备菜单恢复。")
+        }
+        if slimMenu.numberOfItems > 0 {
+            androidMenu.addItem(withTitle: L("内置设备 · 精简启动"), action: nil, keyEquivalent: "").submenu = slimMenu
+        }
         androidMenu.addItem(.separator())
         addPlatform(L("本地 AVD · avdslim"), to: androidMenu, choices: android, empty: androidCatalogStatus, slim: true)
         guard !iOS.isEmpty || !android.isEmpty else { return }
@@ -2401,13 +2698,13 @@ extension Workspace: NSMenuDelegate {
         if tiles.contains(where: { $0.android?.name == profile.avdName }) {
             showManagedAndroid(profile)
         } else {
-            startManagedAndroid(profile)
+            startManagedAndroid(profile, slim: sender.tag == 1)
         }
     }
 
-    func startManagedAndroid(_ profile: ManagedAndroid.Profile) {
+    func startManagedAndroid(_ profile: ManagedAndroid.Profile, slim: Bool = false) {
         guard launch.isEnabled, !managedAndroidPrompt else { return }
-        guard ManagedAndroid.needsApproval else { bootManagedAndroid(profile); return }
+        guard ManagedAndroid.needsApproval else { bootManagedAndroid(profile, slim: slim); return }
         guard let window else { return }
         let alert = NSAlert()
         alert.messageText = L("准备内置 Android 16")
@@ -2427,7 +2724,7 @@ extension Workspace: NSMenuDelegate {
             guard response == .alertFirstButtonReturn else { return }
             do {
                 try ManagedAndroid.approveDownload()
-                self.bootManagedAndroid(profile)
+                self.bootManagedAndroid(profile, slim: slim)
             } catch { self.presentError(error) }
         }
     }
@@ -2437,11 +2734,11 @@ extension Workspace: NSMenuDelegate {
         refreshDevices()
     }
 
-    private func bootManagedAndroid(_ profile: ManagedAndroid.Profile) {
+    private func bootManagedAndroid(_ profile: ManagedAndroid.Profile, slim: Bool) {
         startDevice(L("正在准备 \(profile.title)…"), completion: { [weak self] in
             self?.pendingManagedProfile = profile
         }) { [weak self] in
-            _ = try ManagedAndroid.start(profile) { message in
+            _ = try ManagedAndroid.start(profile, slim: slim) { message in
                 DispatchQueue.main.async { self?.summary.stringValue = message }
             }
         }
