@@ -2,6 +2,13 @@
 
 [Back to README](README.md) · [Download the latest release](https://github.com/SLBYaYa/DeviceLoomAI/releases/latest)
 
+## [v0.4.4](https://github.com/SLBYaYa/DeviceLoomAI/releases/tag/v0.4.4)
+
+- **[Issues](README.md#issue-annotations-and-agent-workflow)** is available from the workbench toolbar. Update a report in place or select several in the filtered list. Batch actions skip reports claimed by an agent. Confirming deletion moves the reports and their screenshots to the Trash.
+- **Agent reporting** lets Codex and other MCP clients file issues during tests with a marked screenshot. Identical reports reuse the open issue ID. Agents can track each issue through **To fix → Reproduced → Fixing → To retest → Done**. Reconnect your MCP client after upgrading.
+- **iOS rotation** follows the active simulator display, including switches between opposite landscape orientations. USB previews and screenshots use the orientation reported by the device when available.
+- **Android input and previews** prioritize new frames during interactions and keep touch coordinates consistent throughout a gesture. The workbench filters tiny trackpad movements that could register as taps and refreshes the device list off the main thread.
+
 ## [v0.4.3](https://github.com/SLBYaYa/DeviceLoomAI/releases/tag/v0.4.3)
 
 - **[Share Devices](README.md#share-the-dashboard-on-a-lan)** lets teammates on a trusted LAN watch a device in their browser. The first device opens automatically. Keep the link view-only or enable guest control. Run history and artifacts stay private.

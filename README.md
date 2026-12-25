@@ -10,12 +10,11 @@ When the same screen behaves differently on iOS and Android, compare requests, r
 
 [Download the latest release for macOS on Apple silicon](https://github.com/SLBYaYa/DeviceLoomAI/releases/latest) · [Version history](CHANGELOG.md)
 
-## What's new in [v0.4.3](CHANGELOG.md)
+## What's new in [v0.4.4](CHANGELOG.md)
 
-- **[Share Devices](#share-the-dashboard-on-a-lan)** lets teammates on a trusted LAN watch a device in their browser. You can enable guest control, reclaim a device, or pause sharing. Run history and artifacts stay private.
-- **Take Control** lets one guest take over from another while both keep watching. DeviceLoomAI also tries to restore touch input if an iPhone Duo stops responding during takeover.
-- **Guest annotations** send a marked screenshot and note to the Mac’s Issue Inbox, even from a view-only link.
-- **The Apple silicon download** includes the dashboard, live preview, capture runtime and simulator tools. See [Quick start](#quick-start) for Xcode and Android requirements.
+- **[Issues](#issue-annotations-and-agent-workflow)** opens from the workbench toolbar. Click a status to update one report, or select several to change their status or move them to the Trash.
+- **Codex and other MCP agents** can file an issue with a marked screenshot during a test and update its status through retesting. Reconnect your MCP client after upgrading to load the new tools.
+- **Device previews** follow iOS display orientation changes, including a 180° turn. Android previews prioritize the device you are using, and small trackpad movements no longer trigger accidental taps as a scroll ends.
 
 ## Features
 
