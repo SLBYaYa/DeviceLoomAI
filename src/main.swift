@@ -18,6 +18,8 @@ final class SimTile: NSView {
     private var pendingPose: String?
     private var nextPose: String?
     private var wheelLocation: CGPoint?
+    private var pendingScroll = CGVector.zero
+    private var lastScrollTime: TimeInterval = 0
     private var wheelEnd: DispatchWorkItem?
     private let previewBlackout = CALayer()
     private let contact = CALayer()
@@ -41,6 +43,7 @@ final class SimTile: NSView {
     private let androidFoldable: Bool
     private var lastAndroidVideoFrame: TimeInterval = 0
     private var lastAndroidInteraction: TimeInterval = 0
+    private var lastAndroidProbe: TimeInterval = 0
     private var offscreenSince: TimeInterval?
     private var resourcesSuspended = false
     private var lastLayoutTurns: Int?
@@ -170,7 +173,7 @@ final class SimTile: NSView {
     }
     private var hardwareTurns: Int {
         if android != nil { return androidViewport?.rotation ?? (previewAspect > 1 && !androidNaturallyLandscape ? 1 : 0) }
-        if wiredIPhone != nil { return previewAspect > 1 ? 1 : 0 }
+        if wiredIPhone != nil { return ((surfW > surfH ? 1 : 0) + presentedTurns) % 4 }
         return presentedTurns
     }
     var canShutDown: Bool { wiredIPhone == nil && (android?.supportsResourceTuning ?? true) }
@@ -202,7 +205,7 @@ final class SimTile: NSView {
     private(set) var activeDisplayID: Int?
     private var panelTurns = 0
     private var manualTurns = 0
-    private var requestedSimulatorTurns: Int?
+    var hasPreviewRotation: Bool { manualTurns != 0 }
     private var panelSize: (Int32, Int32) = (0, 0)
     private var panelIdentity: String?
     private var panelIsCover = true
@@ -224,7 +227,10 @@ final class SimTile: NSView {
     private var nextPanelCheck: TimeInterval = 0
     private var fastPanelChecksUntil: TimeInterval = 0
     private var panelPending = false
-    private var previewTurns: Int { ((requestedSimulatorTurns ?? panelTurns) + manualTurns) % 4 }
+    private var panelMonitor: SimulatorPanelMonitor?
+    private var panelMonitorRetryAt: TimeInterval = 0
+    private var ignorePanelsBefore: TimeInterval = 0
+    private var previewTurns: Int { (panelTurns + manualTurns) % 4 }
     private var presentedTurns: Int { awaitingPanelFrame ? displayedFrameTurns : previewTurns }
     var androidNaturallyLandscape: Bool {
         if let landscape = androidViewport?.naturallyLandscape { return landscape }
@@ -376,6 +382,7 @@ final class SimTile: NSView {
         ])
         displayView.layer?.masksToBounds = true
         displayView.layer?.addSublayer(rotatedScreen)
+        contact.name = "contact"
         contact.bounds = CGRect(x: 0, y: 0, width: 18, height: 18)
         contact.cornerRadius = 9
         contact.borderWidth = 1.5
@@ -397,6 +404,12 @@ final class SimTile: NSView {
         displayView.layer?.addSublayer(previewBlackout)
         motion.install(on: displayView.layer)
 
+        androidPreview?.onFrameAvailable = { [weak self] in
+            guard let self, let preview = self.androidPreview, self.window != nil,
+                  self.offscreenSince == nil, !self.resourcesSuspended, !self.isPreviewHidden,
+                  self.issueEditor == nil else { return }
+            self.presentAndroidVideo(preview, now: ProcessInfo.processInfo.systemUptime)
+        }
         digitizer?.prepare()
         if device != nil {
             simulatorFramebuffer.onFrame = { [weak self] surface in self?.presentPushedSimulatorFrame(surface) }
@@ -586,7 +599,7 @@ final class SimTile: NSView {
         if !geometryAction { foldControl?.show(pose) }
     }
 
-    func showPanel(_ panel: Panel, clearPreviewRotation: Bool = false, requestedTurns: Int? = nil) {
+    func showPanel(_ panel: Panel, clearPreviewRotation: Bool = false) {
         let orientations = ["rot0": 0, "rot90": 1, "rot180": 2, "rot270": 3]
         guard let uuid = panel.uniqueId, UUID(uuidString: uuid) != nil, panel.nativeSize.count == 2, panel.nativeSize.allSatisfy({ $0 > 0 }),
               let turns = panel.currentOrientation.flatMap({ orientations[$0] }) else { return }
@@ -594,9 +607,10 @@ final class SimTile: NSView {
         let identity = uuid.uppercased()
         let changedPanel = identity != panelIdentity || size != panelSize
         let previousTurns = previewTurns
-        let resetRotation = clearPreviewRotation || (foldable && changedPanel)
-        let updatesPreview = requestedTurns != nil || (resetRotation && (manualTurns != 0 || requestedSimulatorTurns != nil))
-        guard changedPanel || turns != panelTurns || updatesPreview else { return }
+        // A successful orientation command only confirms the simulated sensor.
+        // The app can stay locked, rotate later, or choose the opposite landscape.
+        // Only the lit panel describes the pixels and their touch coordinate space.
+        guard changedPanel || turns != panelTurns || (clearPreviewRotation && hasPreviewRotation) else { return }
         cancelContact()
         activeDisplayID = panel.displayId
         panelIdentity = identity
@@ -610,11 +624,7 @@ final class SimTile: NSView {
         }
         panelSize = size
         panelTurns = turns
-        if resetRotation || requestedTurns != nil {
-            manualTurns = 0
-            requestedSimulatorTurns = requestedTurns
-        }
-        if requestedSimulatorTurns == panelTurns { requestedSimulatorTurns = nil }
+        manualTurns = 0
         if !awaitingPanelFrame, previewTurns != previousTurns, let contents = displayedScreenContents {
             applyScreenContents(contents as AnyObject, turns: previewTurns)
             animateCaseChange()
@@ -623,20 +633,20 @@ final class SimTile: NSView {
         refreshDisplay()
     }
 
-    func refreshSimulatorOrientation(fallback turns: Int) {
-        cancelContact()
-        requestedSimulatorTurns = turns == panelTurns ? nil : turns
-        manualTurns = 0
-        if let contents = displayedScreenContents { applyScreenContents(contents as AnyObject, turns: previewTurns) }
-        nextPanelCheck = 0
-        refreshDisplay()
-        animateCaseChange()
-        if isMini || cardPreview.span == 2 { onDisplayResize?() }
+    func refreshSimulatorOrientation(_ panel: Panel?) {
+        ignorePanelsBefore = ProcessInfo.processInfo.systemUptime
+        if let panel { showPanel(panel, clearPreviewRotation: true) }
+        else { showDeviceOrientation(turns: 0) }
+        prioritizeGeometry()
     }
 
     nonisolated static func readSimulatorPanel(_ id: String, foldable: Bool, pose: String? = nil) throws -> Panel? {
         guard let helper = Bundle.main.url(forResource: "simgrid-fold", withExtension: nil) else { return nil }
         let data = try DeviceTools.run("xcrun", ["simctl", "spawn", id, helper.path, "panels"])
+        return try activePanel(in: data, foldable: foldable, pose: pose)
+    }
+
+    nonisolated static func activePanel(in data: Data, foldable: Bool, pose: String? = nil) throws -> Panel? {
         let records = try JSONDecoder().decode(PanelTable.self, from: data).displays
         let active = records.filter { $0.backlightState == "activeOn" || $0.backlightState == "activeDimmed" }
         // Screen Inspector may capture while the previous panel is still fading out.
@@ -649,8 +659,21 @@ final class SimTile: NSView {
     }
 
     private func updateSimulatorPanel(_ now: TimeInterval) {
-        // The hinge command already observes the active panel and returns it on confirmation.
-        guard device != nil, !(foldable && geometryAction), !panelPending, now >= nextPanelCheck else { return }
+        guard device != nil, !geometryAction, !panelPending, now >= nextPanelCheck else { return }
+        if panelMonitor == nil, now >= panelMonitorRetryAt,
+           let helper = Bundle.main.url(forResource: "simgrid-fold", withExtension: nil) {
+            panelMonitor = SimulatorPanelMonitor(id: udid, helper: helper, foldable: foldable)
+        }
+        if let monitor = panelMonitor {
+            let sample = monitor.sample(now: now, since: ignorePanelsBefore)
+            if sample.healthy {
+                nextPanelCheck = now + 0.05
+                if let panel = sample.panel { showPanel(panel) }
+                return
+            }
+            panelMonitor = nil
+            panelMonitorRetryAt = now + 30
+        }
         nextPanelCheck = now + (now < fastPanelChecksUntil ? 0.16 : (foldable ? 0.85 : 3))
         panelPending = true
         let generation = displayGeneration
@@ -658,7 +681,8 @@ final class SimTile: NSView {
             let panel = try? Self.readSimulatorPanel(self.udid, foldable: self.foldable)
             DispatchQueue.main.async {
                 self.panelPending = false
-                guard self.displayGeneration == generation, !(self.foldable && self.geometryAction) else { return }
+                guard self.displayGeneration == generation, now >= self.ignorePanelsBefore,
+                      !self.geometryAction, self.issueEditor == nil else { return }
                 if let panel { self.showPanel(panel) }
             }
         }
@@ -702,40 +726,26 @@ final class SimTile: NSView {
                 nextAndroidGeometryCheck = 0
             }
             androidTouch?.prepare()
-            // The hinge can commit while display 0 still points to the old panel.
-            // Keep the latest frame in the mailbox until we know its destination.
-            let ready = androidTransition?.accepts(androidViewport) ?? true
-            if let video = androidPreview.update(now: now, nativeSize: androidSnapshotSize, takeFrame: ready) {
-                // Some encoders keep their original output dimensions on rotation.
-                // For a framing-aware stream, the first frame matching the guest's new
-                // viewport can be displayed while the snapshot request is still in flight.
-                if androidPreview.deliversCompleteFrames, let viewport = androidViewport,
-                   viewport.matchesPhysicalDisplay, androidTransition != nil,
-                   matchesAndroidAspect(video.width, video.height, viewport.size) {
-                    applyAndroidDimensions(viewport.size)
-                    androidTransition = nil
-                }
-                if matchesAndroidAspect(video.width, video.height, androidSnapshotSize) {
-                    androidFrame = video
-                    lastAndroidVideoFrame = now
-                    applyScreenContents(video.surface)
-                } else if androidTransition == nil, !framePending {
-                    // A remote rotation or fold can reach the decoder before the next ADB poll.
-                    nextAndroidGeometryCheck = 0
-                    nextFrame = 0
-                }
-            }
+            self.preferFullRate = preferFullRate
+            let interacting = press != nil || pendingAndroidTouches > 0 || now < fastFramesUntil
+            let previewSize = androidSnapshotSize == .zero ? (androidViewport?.size ?? .zero) : androidSnapshotSize
+            androidPreview.update(now: now, nativeSize: previewSize,
+                                  displayedShortEdge: min(displayView.bounds.width, displayView.bounds.height)
+                                      * (window?.backingScaleFactor ?? 2))
+            presentAndroidVideo(androidPreview, now: now)
             guard now >= nextFrame, !framePending else { return }
             let live = androidPreview.isLive && androidFrame != nil
             let previousSnapshot = androidSnapshotSize
-            let interacting = press != nil || pendingAndroidTouches > 0 || now < fastFramesUntil
-            // A static screen may not emit anything until the user acts. Give
-            // framed video time to respond before requesting an expensive PNG.
+            // A long press on a static screen can go indefinitely without a
+            // video frame. Probe once per input, not every 80 ms while held.
             let videoDelayed = interacting && (androidPreview.deliversCompleteFrames
-                ? now - lastAndroidInteraction > 0.20 && lastAndroidVideoFrame < lastAndroidInteraction
+                ? now - lastAndroidInteraction > 0.20 && max(lastAndroidVideoFrame, lastAndroidProbe) < lastAndroidInteraction
                 : now - lastAndroidVideoFrame > 0.12)
             let checkGeometry = now >= nextAndroidGeometryCheck
             if live, !videoDelayed, !checkGeometry { return }
+            if !live, !interacting, !checkGeometry, androidTransition == nil,
+               displayedScreenContents != nil, androidPreview.awaitingFirstFrame { return }
+            if videoDelayed { lastAndroidProbe = now }
             if checkGeometry {
                 let idle = !preferFullRate && !interacting && controlState == nil
                 nextAndroidGeometryCheck = now + (androidTransition == nil ? (idle ? 3 : 1.25) : 0.06)
@@ -753,9 +763,18 @@ final class SimTile: NSView {
             frames.async { [weak self] in
                 let viewport = checkGeometry ? (try? android.viewport()) : nil
                 let size = viewport?.size ?? previousSnapshot
+                let waitingForOrientation = transition?.accepts(viewport) == false
+                // Start the encoder on the next tick, in parallel with corner
+                // detection and the initial PNG. Keep the snapshot as fallback.
+                if previousSnapshot == .zero, let viewport, viewport.matchesPhysicalDisplay, !waitingForOrientation {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.displayGeneration == generation, !self.resourcesSuspended,
+                              self.androidSnapshotSize == .zero else { return }
+                        self.updateAndroidViewport(viewport)
+                    }
+                }
                 let shortSide = min(size.width, size.height)
                 let corner = readCorners && shortSide > 0 ? (try? android.displayCornerFraction(shortSide: shortSide)) : nil
-                let waitingForOrientation = transition?.accepts(viewport) == false
                 if waitingForOrientation || (preferVideo && viewport?.matchesPhysicalDisplay == true) ||
                     (live && !videoDelayed && transition == nil && (viewport == nil || size == previousSnapshot)) {
                     DispatchQueue.main.async {
@@ -840,6 +859,36 @@ final class SimTile: NSView {
                     self.presentSimulatorSurface(surface, turns: turns)
                 }
             }
+        }
+    }
+
+    private func presentAndroidVideo(_ androidPreview: AndroidPreview, now: TimeInterval) {
+        // The hinge can commit while display 0 still points to the old panel.
+        // Keep the newest frame until we know its destination.
+        guard androidTransition?.accepts(androidViewport) != false else { return }
+        let interactive = preferFullRate || press != nil || pendingAndroidTouches > 0 ||
+            now < fastFramesUntil || androidTransition != nil || controlState != nil
+        // Deliver interactions immediately after decoding. Other tiles sample
+        // the mailbox at 30 Hz, including the last frame of a short burst.
+        guard interactive || now - lastAndroidVideoFrame >= 0.030,
+              let video = androidPreview.takeFrame(interactive: interactive) else { return }
+        // Some encoders keep their original output dimensions on rotation.
+        // For a framing-aware stream, the first frame matching the guest's new
+        // viewport can be displayed while the snapshot request is still in flight.
+        if androidPreview.deliversCompleteFrames, let viewport = androidViewport,
+           viewport.matchesPhysicalDisplay, androidTransition != nil || androidSnapshotSize == .zero,
+           matchesAndroidAspect(video.width, video.height, viewport.size) {
+            applyAndroidDimensions(viewport.size)
+            androidTransition = nil
+        }
+        if matchesAndroidAspect(video.width, video.height, androidSnapshotSize) {
+            androidFrame = video
+            lastAndroidVideoFrame = now
+            applyScreenContents(video.surface)
+        } else if androidTransition == nil, !framePending {
+            // A remote rotation or fold can reach the decoder before the next ADB poll.
+            nextAndroidGeometryCheck = 0
+            nextFrame = 0
         }
     }
 
@@ -929,6 +978,7 @@ final class SimTile: NSView {
         guard immediately || now - (offscreenSince ?? now) >= 0.8 else { return }
         resourcesSuspended = true
         simulatorVisible = false
+        panelMonitor = nil
         lastLayoutTurns = nil
         androidPreview?.hide(now: now, immediately: true)
         wiredPreview?.hide(now: now, immediately: true)
@@ -949,14 +999,26 @@ final class SimTile: NSView {
         CATransaction.commit()
     }
 
+    private func presentWiredFrame(_ contents: AnyObject, width: Int, height: Int, turns: Int) {
+        let changedSize = surfW != CGFloat(width) || surfH != CGFloat(height)
+        if turns != panelTurns || changedSize {
+            panelTurns = turns
+            manualTurns = 0
+            needsLayout = true
+            if !changedSize { onDisplayResize?() }
+        }
+        wiredStatus.isHidden = true
+        setDimensions(width: width, height: height)
+        applyScreenContents(contents, turns: previewTurns)
+    }
+
     private func updateWiredPreview(_ phone: WiredIPhone, now: TimeInterval) {
         if let video = wiredPreview?.update(now: now) {
-            if let pixels = video.frame, let surface = CVPixelBufferGetIOSurface(pixels)?.takeUnretainedValue() {
-                wiredStatus.isHidden = true
+            if let frame = video.frame, let surface = CVPixelBufferGetIOSurface(frame.pixels)?.takeUnretainedValue() {
                 lastWiredVideoFrame = now
-                setDimensions(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
-                applyScreenContents(surface)
-                wiredFrame = pixels
+                presentWiredFrame(surface, width: CVPixelBufferGetWidth(frame.pixels),
+                                  height: CVPixelBufferGetHeight(frame.pixels), turns: frame.turns)
+                wiredFrame = frame.pixels
             }
             if video.live { return }
         }
@@ -971,12 +1033,11 @@ final class SimTile: NSView {
                 self.framePending = false
                 guard self.issueEditor == nil, self.displayGeneration == generation, self.lastWiredVideoFrame <= now else { return }
                 switch result {
-                case let .success(image):
-                    self.wiredStatus.isHidden = true
-                    self.setDimensions(width: image.width, height: image.height)
-                    self.applyScreenContents(image)
+                case let .success(frame):
+                    self.presentWiredFrame(frame.image, width: frame.image.width, height: frame.image.height, turns: frame.turns)
                 case let .failure(error):
                     self.nextFrame = ProcessInfo.processInfo.systemUptime + 3
+                    self.rotatedScreen.contents = nil
                     self.displayView.layer?.contents = nil
                     self.wiredStatus.stringValue = L("请解锁手机，检查信任与开发者模式。")
                     self.wiredStatus.isHidden = false
@@ -989,7 +1050,7 @@ final class SimTile: NSView {
 
     private func applyScreenContents(_ contents: AnyObject, turns: Int = 0, refresh: Bool = false) {
         guard issueEditor == nil else { return }
-        displayView.toolTip = nil
+        if displayView.toolTip != nil { displayView.toolTip = nil }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         displayedFrameTurns = turns
@@ -1289,7 +1350,7 @@ final class SimTile: NSView {
         CATransaction.setDisableActions(true)
         previewBlackout.frame = displayView.bounds
         motion.layout(in: screen, scale: window?.backingScaleFactor ?? 2)
-        if device != nil {
+        if device != nil || wiredIPhone != nil {
             rotatedScreen.position = CGPoint(x: screen.midX, y: screen.midY)
             rotatedScreen.bounds = CGRect(origin: .zero, size: turns % 2 != 0
                                           ? CGSize(width: screen.height, height: screen.width) : screen.size)
@@ -1385,8 +1446,9 @@ final class SimTile: NSView {
         }
         let type = CFGetTypeID(contents as CFTypeRef)
         let frame: CGImage?
-        if type == IOSurfaceGetTypeID() {
-            let source = CIImage(ioSurface: contents as! IOSurface).oriented(forExifOrientation: [1, 6, 3, 8][displayedFrameTurns])
+        if type == IOSurfaceGetTypeID() || (type == CGImage.typeID && displayedFrameTurns != 0) {
+            let raw = type == IOSurfaceGetTypeID() ? CIImage(ioSurface: contents as! IOSurface) : CIImage(cgImage: contents as! CGImage)
+            let source = raw.oriented(forExifOrientation: [1, 6, 3, 8][displayedFrameTurns])
             frame = ciCtx.createCGImage(source, from: source.extent, format: .BGRA8,
                                         colorSpace: CGColorSpaceCreateDeviceRGB(), deferred: false)
         } else if type == CGImage.typeID {
@@ -1426,6 +1488,7 @@ final class SimTile: NSView {
     }
 
     private func showContact(_ event: NSEvent?) {
+        if event == nil && contact.isHidden { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let event { contact.position = displayView.convert(event.locationInWindow, from: nil) }
@@ -1452,9 +1515,9 @@ final class SimTile: NSView {
         guard press == nil || wheelLocation != nil else { return }
         if e.phase.contains(.cancelled) { cancelContact(); return }
         // Let the guest OS handle inertia once the fingers have lifted.
-        if !e.momentumPhase.isEmpty { return }
+        if !e.momentumPhase.isEmpty { endWheel(); return }
         let factor: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 18
-        let dx = e.scrollingDeltaX * factor, dy = e.scrollingDeltaY * factor
+        var dx = e.scrollingDeltaX * factor, dy = e.scrollingDeltaY * factor
         if dx == 0 && dy == 0 {
             if e.phase.contains(.ended) { endWheel() }
             return
@@ -1462,6 +1525,17 @@ final class SimTile: NSView {
         let size = displayView.bounds.size
         if wheelLocation == nil {
             guard pendingFallbackGestures == 0 else { return }
+            // A trackpad can emit fractional deltas when fingers settle or
+            // lift. Sending DOWN/UP for these would tap whatever is underneath.
+            if e.phase.contains(.began) || e.timestamp - lastScrollTime > 0.075 { pendingScroll = .zero }
+            lastScrollTime = e.timestamp
+            dx += pendingScroll.dx
+            dy += pendingScroll.dy
+            if hypot(dx, dy) < 4 {
+                pendingScroll = e.phase.contains(.ended) ? .zero : CGVector(dx: dx, dy: dy)
+                return
+            }
+            pendingScroll = .zero
             let start = CGPoint(x: min(size.width * 0.92, max(size.width * 0.08, location.x)),
                                 y: min(size.height * 0.92, max(size.height * 0.08, location.y)))
             beginPress(e, start: start, bottomEdge: false)
@@ -1477,10 +1551,6 @@ final class SimTile: NSView {
         dragged = true
         if directContact { digitizer?.move(to: point) }
         if androidContact { androidTouch?.move(to: point) }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        contact.position = next
-        CATransaction.commit()
         extendInteractivePreview()
         wheelEnd?.cancel()
         if next == old || e.phase.contains(.ended) { endWheel(); return }
@@ -1490,8 +1560,10 @@ final class SimTile: NSView {
     }
 
     private func endWheel() {
+        pendingScroll = .zero
         guard wheelLocation != nil else { return }
         wheelEnd?.cancel()
+        wheelEnd = nil
         wheelLocation = nil
         finishPress(at: lastLocation, time: ProcessInfo.processInfo.systemUptime, moved: .zero)
     }
@@ -1550,17 +1622,21 @@ final class SimTile: NSView {
         let canSendDirectly = pendingFallbackGestures == 0 && !keyboardInFlight && keyboardQueue.isEmpty
         let edge: SGTouchEdge = bottomEdge ? [SGTouchEdge.bottom, .right, .top, .left][previewTurns] : .none
         directContact = canSendDirectly && digitizer?.begin(at: point, edge: edge) == true
-        let fullDisplay = androidViewport?.rotation == 0 && androidViewport?.matchesPhysicalDisplay == true &&
-            androidViewport?.size == androidSnapshotSize
+        let fullDisplay = androidViewport?.matchesPhysicalDisplay == true && androidViewport?.size == androidSnapshotSize
         androidContact = canSendDirectly &&
-            androidTouch?.begin(at: point, pixels: CGSize(width: surfW, height: surfH), naturalOrientation: fullDisplay) == true
+            androidTouch?.begin(at: point, pixels: CGSize(width: surfW, height: surfH),
+                                consoleRotation: fullDisplay ? androidViewport?.rotation : nil) == true
         extendInteractivePreview()
         nextFrame = 0
-        showContact(e)
+        if e.type == .leftMouseDown { showContact(e) }
         press = (point, e.timestamp, e.locationInWindow, bottomEdge)
         edgeLastMoveAt = e.timestamp
         dragged = false
         if directContact { tick() }
+        if androidContact, let androidPreview {
+            // A press may land between display ticks on a previously idle tile.
+            presentAndroidVideo(androidPreview, now: ProcessInfo.processInfo.systemUptime)
+        }
     }
 
     private var warmingTap: UUID?
@@ -1608,9 +1684,11 @@ final class SimTile: NSView {
         lastLocation = point
         if directContact { digitizer?.move(to: point) }
         if androidContact { androidTouch?.move(to: point) }
-        showContact(e)
-        if hypot(e.locationInWindow.x - press.windowPoint.x,
-                 e.locationInWindow.y - press.windowPoint.y) > 3 { dragged = true }
+        if !dragged && hypot(e.locationInWindow.x - press.windowPoint.x,
+                            e.locationInWindow.y - press.windowPoint.y) > 3 {
+            dragged = true
+            showContact(nil)
+        }
     }
 
     override func mouseUp(with e: NSEvent) {
@@ -1712,6 +1790,8 @@ final class SimTile: NSView {
         warmingTap = nil
         warmReleased = false
         wheelEnd?.cancel()
+        wheelEnd = nil
+        pendingScroll = .zero
         wheelLocation = nil
         casePress = nil
         bezel.pressedControl = nil
@@ -1843,7 +1923,10 @@ final class Workspace: NSView {
     private var performancePane: PerformancePanel?
     private let testLab = DeviceTestLab()
     private let sharing = DeviceSharing()
-    private lazy var issues = WorkbenchButton(symbol: "list.bullet.rectangle", label: L("问题清单"), target: self, action: #selector(openIssueInbox))
+    private lazy var issues = WorkbenchButton(symbol: "list.bullet.rectangle", title: L("问题列表"), label: L("问题列表"),
+                                               target: self, action: #selector(openIssueInbox))
+    private var issuesTitleWidth: CGFloat { AppLanguage.current == .english ? 78 : 92 }
+    private lazy var issuesWidth = issues.widthAnchor.constraint(equalToConstant: issuesTitleWidth)
     private lazy var shareWidth = sharing.button.widthAnchor.constraint(equalToConstant: shareTitleWidth)
     private var shareTitleWidth: CGFloat { AppLanguage.current == .english ? 129 : 98 }
     private lazy var testButton = WorkbenchButton(symbol: "checklist", title: L("测试"), label: L("设备测试"),
@@ -1870,6 +1953,8 @@ final class Workspace: NSView {
         return max(78, ceil(textWidth + 38))
     }()
     private lazy var dashboardButtonWidth = dashboardButton.widthAnchor.constraint(equalToConstant: dashboardTitleWidth)
+    private lazy var mainToolButtons = [captureButton, databaseButton, performanceButton, testButton,
+                                        sharing.button, dashboardButton, issues]
 
     override var isFlipped: Bool { true }
 
@@ -1933,16 +2018,18 @@ final class Workspace: NSView {
         identity.alignment = .leading
         identity.spacing = 3
         let devices = WorkbenchChrome.group([chooser, launch])
-        let captureTools = WorkbenchChrome.group([captureButton, databaseButton, performanceButton, testButton, sharing.button, dashboardButton])
-        let utilities = WorkbenchChrome.group([agent, issues, appearance, reload])
-        for control in [chooser, launch, captureButton, databaseButton, performanceButton, testButton, sharing.button, dashboardButton, agent, issues, appearance, reload] as [NSView] {
+        let captureTools = WorkbenchChrome.group(mainToolButtons)
+        let utilities = WorkbenchChrome.group([agent, appearance, reload])
+        let controls: [NSView] = [chooser, launch] + mainToolButtons + [agent, appearance, reload]
+        for control in controls {
             control.heightAnchor.constraint(equalToConstant: 32).isActive = true
         }
-        for control in [agent, issues, reload] { control.widthAnchor.constraint(equalToConstant: 34).isActive = true }
+        for control in [agent, reload] { control.widthAnchor.constraint(equalToConstant: 34).isActive = true }
         appearance.widthAnchor.constraint(equalToConstant: 42).isActive = true
-        chooser.widthAnchor.constraint(lessThanOrEqualToConstant: 160).isActive = true
+        chooser.widthAnchor.constraint(equalToConstant: 132).isActive = true
         launch.widthAnchor.constraint(greaterThanOrEqualToConstant: 94).isActive = true
-        NSLayoutConstraint.activate([captureButtonWidth, databaseButtonWidth, performanceButtonWidth, testButtonWidth, shareWidth, dashboardButtonWidth])
+        NSLayoutConstraint.activate([captureButtonWidth, databaseButtonWidth, performanceButtonWidth, testButtonWidth,
+                                     shareWidth, dashboardButtonWidth, issuesWidth])
         toolbar = NSStackView(views: [identity, devices, captureTools, utilities, NSView()])
         toolbar.detachesHiddenViews = true
         toolbar.spacing = 10
@@ -1963,7 +2050,6 @@ final class Workspace: NSView {
         addSubview(toolbar)
         restore.isHidden = true
         addSubview(restore)
-        chooser.widthAnchor.constraint(equalToConstant: 132).isActive = true
         scroll.hasVerticalScroller = true
         scroll.verticalScroller = WorkbenchScroller(frame: NSRect(x: 0, y: 0, width: 12, height: 100))
         scroll.scrollerStyle = .overlay
@@ -2066,6 +2152,9 @@ final class Workspace: NSView {
         let visible = scroll.documentVisibleRect
         let pointer = document.convert(window.mouseLocationOutsideOfEventStream, from: nil)
         let now = ProcessInfo.processInfo.systemUptime
+        // Let all the tiles sampled by this display tick commit together.
+        CATransaction.begin()
+        defer { CATransaction.commit() }
         for tile in tiles where !tile.isPreviewHidden {
             if !tile.isHidden && tile.frame.intersects(visible) {
                 let primary = selected != nil || tiles.count == 1 || (window.isKeyWindow && visible.contains(pointer) && tile.frame.contains(pointer))
@@ -2224,15 +2313,19 @@ final class Workspace: NSView {
         inventoryPending = true
         inventoryRequest += 1
         let request = inventoryRequest
+        let supportsIOS = self.supportsIOS
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { try AndroidDevice.connected() }
             let wired = Result { try WiredIPhone.connected() }
             let bootable = Result {
-                guard self.supportsIOS else { throw DeviceTools.failure(L("安装 Xcode 后可启动 iOS 模拟器。")) }
+                guard supportsIOS else { throw DeviceTools.failure(L("安装 Xcode 后可启动 iOS 模拟器。")) }
                 let data = try DeviceTools.run("xcrun", ["simctl", "list", "--json"])
                 return try JSONDecoder().decode(Catalog.self, from: data)
             }
             let androidCatalog = reloadAndroidAVDs ? Result { try AndroidDevice.installedAVDs() } : nil
+            // CoreSimulator service calls can block on another process. Only
+            // reconcile the resulting device list on AppKit's main thread.
+            let records = (supportsIOS ? SGFetchBooted() as? [[String: Any]] : nil) ?? []
             DispatchQueue.main.async {
                 guard request == self.inventoryRequest else { return }
                 self.inventoryPending = false
@@ -2252,7 +2345,7 @@ final class Workspace: NSView {
                 }
                 let android = (try? result.get()) ?? self.tiles.compactMap(\.android)
                 let wiredIPhones = (try? wired.get()) ?? self.tiles.compactMap(\.wiredIPhone)
-                self.showDevices(android: android, wiredIPhones: wiredIPhones)
+                self.showDevices(records: records, android: android, wiredIPhones: wiredIPhones)
                 if let profile = self.pendingManagedProfile,
                    let tile = self.tiles.first(where: { $0.android?.name == profile.avdName }) {
                     self.pendingManagedProfile = nil
@@ -2267,8 +2360,7 @@ final class Workspace: NSView {
         }
     }
 
-    private func showDevices(android: [AndroidDevice], wiredIPhones: [WiredIPhone]) {
-        let records = (supportsIOS ? SGFetchBooted() as? [[String: Any]] : nil) ?? []
+    private func showDevices(records: [[String: Any]], android: [AndroidDevice], wiredIPhones: [WiredIPhone]) {
         let old = Dictionary(uniqueKeysWithValues: tiles.map { ($0.inventoryKey, $0) })
         let androidRecords: [[String: Any]] = android.map { device in
             let title = ManagedAndroid.Profile.matching(device.name)?.title ?? device.name
@@ -2490,7 +2582,9 @@ final class Workspace: NSView {
 
         let header = Self.toolbarHeight
         let english = AppLanguage.current == .english
-        let narrow = bounds.width < (english ? 1240 : 1080)
+        let narrow = bounds.width < (english ? 1280 : 1100)
+        let groupSpacing: CGFloat = bounds.width < 710 ? 4 : 10
+        if toolbar.spacing != groupSpacing { toolbar.spacing = groupSpacing }
         identity.isHidden = bounds.width < (english ? 884 : 774)
         let captureWidth: CGFloat = narrow ? 34 : 72
         if captureButtonWidth.constant != captureWidth {
@@ -2499,8 +2593,9 @@ final class Workspace: NSView {
             testButtonWidth.constant = narrow ? 34 : 68
             performanceButtonWidth.constant = narrow ? 34 : performanceTitleWidth
             dashboardButtonWidth.constant = narrow ? 34 : dashboardTitleWidth
+            issuesWidth.constant = narrow ? 34 : issuesTitleWidth
             shareWidth.constant = narrow ? 34 : shareTitleWidth
-            for button in [captureButton, databaseButton, performanceButton, testButton, sharing.button, dashboardButton] {
+            for button in mainToolButtons {
                 button.imagePosition = narrow ? .imageOnly : .imageLeading
             }
         }

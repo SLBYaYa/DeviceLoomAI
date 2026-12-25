@@ -2,6 +2,42 @@ import AppKit
 import IOSurface
 
 @main struct DeviceCanvasLayoutSmoke {
+    static func checkOrientation() throws {
+        let tile = SimTile(device: nil, name: "Rotation QA", udid: UUID().uuidString, index: 1)
+        let id = UUID().uuidString
+        func panel(_ orientation: String) -> SimTile.Panel {
+            SimTile.Panel(nativeSize: [2007, 2853], displayId: 3, primary: false,
+                          currentOrientation: orientation, backlightState: "activeOn", uniqueId: id)
+        }
+        tile.refreshSimulatorOrientation(panel("rot90"))
+        tile.togglePreviewRotation()
+        tile.showPanel(panel("rot90"))
+        guard tile.labTurns == 2 else { throw DeviceTools.failure("Stable panel lost its manual preview rotation") }
+        tile.showPanel(panel("rot270"))
+        guard tile.labTurns == 3, !tile.hasPreviewRotation else {
+            throw DeviceTools.failure("Opposite landscape must reset preview rotation even at the same size")
+        }
+        tile.togglePreviewRotation()
+        tile.refreshSimulatorOrientation(nil)
+        tile.showPanel(panel("unknown"))
+        guard tile.labTurns == 3 else { throw DeviceTools.failure("Missing orientation changed the last lit panel") }
+        tile.refreshSimulatorOrientation(panel("rot270"))
+        tile.showPanel(panel("rot90"))
+        guard tile.labTurns == 1 else { throw DeviceTools.failure("Delayed sensor response left the screen inverted") }
+
+        let switching = Data("""
+        {"displays":[
+          {"nativeSize":[1398,2034],"displayId":1,"primary":true,"currentOrientation":"rot0","backlightState":"activeOn"},
+          {"nativeSize":[2007,2853],"displayId":3,"primary":false,"currentOrientation":"rot270","backlightState":"activeDimmed"}
+        ]}
+        """.utf8)
+        guard try SimTile.activePanel(in: switching, foldable: true) == nil,
+              try SimTile.activePanel(in: switching, foldable: true, pose: "closed")?.displayId == 1,
+              try SimTile.activePanel(in: switching, foldable: true, pose: "open")?.displayId == 3 else {
+            throw DeviceTools.failure("Do not guess which panel to rotate while both displays are lit")
+        }
+    }
+
     static func checkTabletCorners() throws {
         // Use a custom device name and the 11-inch iPad Pro framebuffer proportions.
         let tile = SimTile(device: nil, name: "Layout QA", udid: UUID().uuidString, index: 1)
@@ -46,6 +82,7 @@ import IOSurface
 
     static func main() throws {
         _ = NSApplication.shared
+        try checkOrientation()
         try checkTabletCorners()
         let previews = zip([0.46, 0.46, 0.69, 0.56] as [CGFloat],
                            [BezelView.DeviceStyle.iphone, .iphone, .duoCover, .android]).map {

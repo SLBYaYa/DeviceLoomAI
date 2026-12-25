@@ -134,9 +134,13 @@ Hot refresh was verified on an iOS simulator. [Test results](docs/NATIVE_DEBUG.m
 
 ## Issue annotations and agent workflow
 
+Codex and other MCP agents can file defects directly in **Issues** during a test. Ask the agent to reproduce the problem and call `create_issue_annotation` on the claimed device while the problem is visible. DeviceLoomAI captures the current screen, marks the location, and keeps the report on this Mac. Identical submissions for an open agent issue return its existing ID. Reconnect existing MCP clients after updating.
+
+> Test the profile screen in portrait and landscape. File each confirmed layout defect in DeviceLoomAI with steps, expected and actual results. Return the issue IDs and leave the issues unclaimed.
+
 1. Click the **Annotate Issue** speech bubble between the eye and the menu below the device. Click the affected spot on the preview, write a description, and save it. You can also use **Device Actions → Agent → Annotate Issue**.
-2. Open the issue list from the top toolbar. Filter by device or status and click a thumbnail to view the annotated screenshot. Deleting a selected issue moves its record and screenshot to the Trash.
-3. Have your MCP-connected agent read and claim open issues. Each claim generates temporary Markdown with a screenshot. After the agent resolves and verifies the batch, DeviceLoomAI cleans up the temporary documents and screenshot copies. The issue list retains the records and original screenshots. [MCP tool guide](docs/DESKTOP.md#问题标注)
+2. Open **Issues** from the top toolbar. Filter by device or status and click a thumbnail to see the marked screenshot. Click a row’s status to track **To fix → Reproduced → Fixing → To retest → Done**. Use the checkboxes, Command-click, Shift-click, or **Select All** to select issues in the filtered list. **Set Status** and **Delete Selected** apply to the selection and skip issues claimed by an agent. Confirming deletion moves the selected reports and screenshots to the Trash.
+3. Have your MCP agent claim open issues and call `update_issue_annotation_status` after each action. Use `pending_regression` after a fix and `done` only after a successful retest. For a handoff, save progress and call `release_issue_annotations` so someone else can claim the issue at its current stage. DeviceLoomAI keeps the originals and cleans up temporary evidence when the batch closes. [MCP tool guide](docs/DESKTOP.md#问题标注)
 
 ## Support development
 

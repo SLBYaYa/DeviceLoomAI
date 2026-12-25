@@ -1,17 +1,13 @@
 """Write-only feedback from a verified frame of a local device preview."""
 import asyncio
 from collections import deque
-import json
-import os
 import secrets
-import subprocess
 import tempfile
 import time
 from pathlib import Path
-from uuid import UUID
 
-import dashboard_preview
 import issue_annotations
+from issue_annotations import render as _render
 
 
 class Frames:
@@ -68,18 +64,6 @@ class Frames:
                 return issue
         finally:
             self.saving = False
-
-
-def _render(folder, mark, image):
-    if not os.access(dashboard_preview.PREVIEW, os.X_OK):
-        raise ValueError("请在主机上更新预览组件。")
-    try:
-        data = json.dumps(mark, allow_nan=False).encode() + b"\n" + image
-        result = subprocess.run([dashboard_preview.PREVIEW, "annotate", folder], input=data,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=True)
-        return str(UUID(result.stdout.decode().strip()))
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        raise ValueError("保存标注失败，请在主机上检查预览组件。") from exc
 
 
 def stream_id():

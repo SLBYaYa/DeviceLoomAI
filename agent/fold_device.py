@@ -169,6 +169,7 @@ async def orient(device, orientation):
     if device_kind(device) != "simulator":
         raise ValueError("Select a foldable iOS simulator")
     expected = {"portrait": "rot0", "landscape-left": "rot270", "landscape-right": "rot90"}
+    inner_picker = {"portrait": "landscape-left", "landscape-left": "portrait-upside-down", "landscape-right": "portrait"}
     if orientation not in expected:
         raise ValueError("Select portrait, landscape-left, or landscape-right")
     try:
@@ -184,12 +185,22 @@ async def orient(device, orientation):
                                          "--device", target_id(device), picker, "--timeout", "5", "--json-output", "-",
                                          timeout=6))["result"]
         if result["deviceOrientation"] == picker:
-            # A portrait-only app can keep its display orientation after the device turns.
-            # Return what the display actually reports so the workbench can orient the preview.
             try:
                 current = lit_panel(await device_displays(device))
             except (ValueError, KeyError, OSError, asyncio.TimeoutError):
                 current = None
+            # A headless Duo can acknowledge the host picker without delivering
+            # it to the guest. Use the absolute guest picker once on the same
+            # panel. A locked app is still allowed to keep its orientation.
+            if (current and current.get("displayId") == initial["displayId"]
+                    and current.get("primary") == initial["primary"]
+                    and current.get("currentOrientation") != expected[orientation]
+                    and not result.get("deviceIsOrientationLocked")):
+                try:
+                    await guest(device, "rotate", orientation if current["primary"] else inner_picker[orientation])
+                    current = lit_panel(await device_displays(device)) or current
+                except (ValueError, KeyError, OSError, asyncio.TimeoutError):
+                    pass
             return {"device": device, "orientation": orientation, "activePanel": current or initial}
     except (ValueError, KeyError, OSError, asyncio.TimeoutError):
         pass  # Older Xcode versions can still use the simulator guest helper.
@@ -199,7 +210,6 @@ async def orient(device, orientation):
     except ValueError as error:
         if not str(error).startswith("Usage: fold-helper"):
             raise
-    inner_picker = {"portrait": "landscape-left", "landscape-left": "portrait-upside-down", "landscape-right": "portrait"}
     deadline, dispatched = monotonic() + 10, None
     while monotonic() < deadline:
         lit = [p for p in await panels(device) if p.get("backlightState") in {"activeOn", "activeDimmed"}]

@@ -3,6 +3,13 @@ import Foundation
 
 @main struct AndroidFramedVideoSmoke {
     static func main() throws {
+        let phone = CGSize(width: 1080, height: 2400)
+        precondition(AndroidFramedPreview.maximumSize(native: phone, displayedShortEdge: 660) == 1408)
+        precondition(AndroidFramedPreview.maximumSize(native: CGSize(width: 2400, height: 1080),
+                                                     displayedShortEdge: 660) == 1408)
+        precondition(AndroidFramedPreview.maximumSize(native: phone, displayedShortEdge: 0) == 1696)
+        precondition(AndroidFramedPreview.maximumSize(native: phone, displayedShortEdge: 1024) == 1696)
+        precondition(AndroidFramedPreview.maximumSize(native: .zero, displayedShortEdge: 660) == 0)
         let accessUnit = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
         let decoded = DispatchSemaphore(value: 0)
         let decoder = SGAndroidVideo { frame in

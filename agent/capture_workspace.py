@@ -502,7 +502,7 @@ def dispatch(root, request):
     if action == "savePreset":
         return filter_presets(root, request)
     if action == "nearbyIssues":
-        return issue_annotations.recent(request["device"], limit=30, status="pending")
+        return issue_annotations.nearby(request["device"])
     if action == "linkIssue":
         rows = selected_rows(root, [request["id"]])
         if not rows:

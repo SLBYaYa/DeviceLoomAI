@@ -225,7 +225,9 @@ struct AndroidDevice {
     }
 
     func viewport() throws -> Viewport? {
-        let output = try DeviceTools.run("adb", ["-s", serial, "shell", "dumpsys", "input"])
+        // This runs periodically for each visible tile. Only bring panel
+        // geometry across ADB, not every input channel and event history.
+        let output = try DeviceTools.run("adb", ["-s", serial, "shell", "dumpsys input | sed -n '/Viewport INTERNAL/p'"])
         for line in String(decoding: output, as: UTF8.self).split(whereSeparator: \.isNewline)
             where line.contains("Viewport INTERNAL") && line.contains("displayId=0") && !line.contains("isActive=[0]") {
             func frame(_ name: String) -> [Int] {

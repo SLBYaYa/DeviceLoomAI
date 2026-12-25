@@ -92,6 +92,30 @@ class FoldPostureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["activePanel"], outer_on)
         self.assertEqual([op for op in operations if op[0] == "set"], [("set", "open"), ("set", "closed")])
 
+    async def test_acknowledged_rotation_reaches_unhosted_inner_display(self):
+        outer, inner = panel(True, "off"), panel(False, "activeOn")
+        rotated = {**inner, "currentOrientation": "rot270"}
+        picker = json.dumps({"result": {"deviceOrientation": "portraitUpsideDown"}})
+        displays = AsyncMock(side_effect=[[outer, inner], [outer, inner], [outer, rotated]])
+        with patch.object(fold_device, "device_displays", displays), patch.object(
+            fold_device, "output", AsyncMock(return_value=picker)
+        ), patch.object(fold_device, "guest", AsyncMock()) as command:
+            result = await fold_device.orient(DUO, "landscape-left")
+        command.assert_awaited_once_with(DUO, "rotate", "portrait-upside-down")
+        self.assertEqual(result["activePanel"], rotated)
+
+    async def test_skip_guest_rotation_if_locked_already_rotated_or_switched_panel(self):
+        initial = [panel(True, "off"), panel(False, "activeOn")]
+        for locked, current in [(True, initial), (False, [initial[0], {**initial[1], "currentOrientation": "rot270"}]),
+                                (False, [panel(True, "activeOn"), panel(False, "off")])]:
+            picker = json.dumps({"result": {"deviceOrientation": "portraitUpsideDown", "deviceIsOrientationLocked": locked}})
+            with patch.object(fold_device, "device_displays", AsyncMock(side_effect=[initial, current])), patch.object(
+                fold_device, "output", AsyncMock(return_value=picker)
+            ), patch.object(fold_device, "guest", AsyncMock()) as command:
+                result = await fold_device.orient(DUO, "landscape-left")
+            command.assert_not_awaited()
+            self.assertEqual(result["activePanel"], fold_device.lit_panel(current))
+
     async def test_portrait_only_app_accepts_physical_rotation(self):
         outer, inner = panel(True, "off"), panel(False, "activeOn")
 

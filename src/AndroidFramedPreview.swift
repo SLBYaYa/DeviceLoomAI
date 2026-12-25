@@ -41,7 +41,16 @@ struct AndroidFramedPreview {
     let socket: FileHandle
     let cleanup: () -> Void
 
-    static func start(serial: String, server: URL, maxSize: Int) throws -> Self {
+    // Size once when opening the stream. Avoid encoding pixels that a tiled
+    // preview can't show, without restarting the encoder during resize/rotation.
+    static func maximumSize(native: CGSize, displayedShortEdge: CGFloat) -> Int {
+        let short = min(native.width, native.height), long = max(native.width, native.height)
+        let target = displayedShortEdge > 0 ? min(768, max(640, (displayedShortEdge / 64).rounded() * 64)) : 768
+        guard short > 0, long.isFinite else { return 0 }
+        return max(16, Int(min(long, 1728, long * target / short)) / 16 * 16)
+    }
+
+    static func start(serial: String, server: URL, maxSize: Int, lowLatency: Bool = false) throws -> Self {
         let id = String(format: "%08x", UInt32.random(in: 1...UInt32(Int32.max)))
         let directory = URL(fileURLWithPath: "/tmp", isDirectory: true)
             .appendingPathComponent("deviceloom-video-" + UUID().uuidString, isDirectory: true)
@@ -60,9 +69,12 @@ struct AndroidFramedPreview {
         do {
             _ = try DeviceTools.run("adb", target + ["push", server.path, remote])
             _ = try DeviceTools.run("adb", target + ["forward", "--no-rebind", local, "localabstract:scrcpy_" + id])
-            let options = ["scid=" + id, "tunnel_forward=true", "audio=false", "control=false",
+            var options = ["scid=" + id, "tunnel_forward=true", "audio=false", "control=false",
                            "send_device_meta=false", "log_level=warn",
-                           "cleanup=false", "max_size=\(maxSize)", "max_fps=60", "video_bit_rate=6000000"]
+                           "cleanup=false", "max_size=\(maxSize)", "video_bit_rate=6000000"]
+            // The built-in 60 Hz panel already paces frames. A second 60 Hz
+            // limiter drops closely spaced frames during continuous motion.
+            options.append(lowLatency ? "video_codec_options=priority=0,latency=0" : "max_fps=60")
             let process = try DeviceTools.process("adb", target + ["shell", "-T", "CLASSPATH=" + remote,
                                                                     "app_process", "/", "com.genymobile.scrcpy.Server", version] + options)
             process.standardOutput = FileHandle.nullDevice

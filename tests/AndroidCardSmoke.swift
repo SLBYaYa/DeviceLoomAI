@@ -2,6 +2,21 @@ import AppKit
 import Foundation
 
 @main struct AndroidCardSmoke {
+    private final class Scroll: NSEvent {
+        var point = NSPoint.zero
+        override var type: NSEvent.EventType { .scrollWheel }
+        override var locationInWindow: NSPoint { point }
+        var scrollPhase: NSEvent.Phase = .changed
+        var delta: CGFloat = -8
+        override var phase: NSEvent.Phase { scrollPhase }
+        override var momentumPhase: NSEvent.Phase { [] }
+        override var hasPreciseScrollingDeltas: Bool { true }
+        override var scrollingDeltaX: CGFloat { 0 }
+        override var scrollingDeltaY: CGFloat { delta }
+        override var modifierFlags: NSEvent.ModifierFlags { [] }
+        override var timestamp: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    }
+
     static func runADB(_ serial: String, _ args: [String]) throws -> String {
         String(decoding: try DeviceTools.run("adb", ["-s", serial] + args), as: UTF8.self)
     }
@@ -66,11 +81,15 @@ import Foundation
             try bitmap.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent("android-\(rotation)-shell.png"))
             let point = tile.displayView.convert(NSPoint(x: rect.width * center.x / Double(width),
                                                         y: rect.height * (1 - center.y / Double(height))), to: nil)
+            guard let marker = tile.displayView.layer?.sublayers?.first(where: { $0.name == "contact" }) else {
+                throw DeviceTools.failure("Missing pointer feedback layer")
+            }
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                     eventNumber: 1, clickCount: 1, pressure: 1)!
                 if type == .leftMouseDown { tile.mouseDown(with: event) } else { tile.mouseUp(with: event) }
+                precondition(marker.isHidden == (type == .leftMouseUp))
                 try await Task.sleep(for: .milliseconds(75))
             }
             let navigationDeadline = Date().addingTimeInterval(16)
@@ -82,6 +101,33 @@ import Foundation
             } while !opened && Date() < navigationDeadline
             guard opened else { throw DeviceTools.failure("The pointer did not open Network settings") }
             print("Android \(width) × \(height), preview \(rect.size), Settings row tap delivered at \(center)")
+            if rotation == 0 {
+                _ = try runADB(serial, ["shell", "input", "keyevent", "BACK"])
+                try await Task.sleep(for: .milliseconds(500))
+                let before = try buttonCenter(settingsTree(serial))
+                let scroll = Scroll()
+                scroll.point = tile.displayView.convert(CGPoint(x: rect.midX, y: rect.height * 0.25), to: nil)
+                scroll.delta = -0.5
+                for phase in [NSEvent.Phase.began, .changed, .ended] {
+                    scroll.scrollPhase = phase
+                    tile.scrollWheel(with: scroll)
+                    precondition(!tile.hasLocalInput && marker.isHidden)
+                }
+                scroll.scrollPhase = .changed
+                scroll.delta = -8
+                for _ in 0..<22 {
+                    tile.scrollWheel(with: scroll)
+                    precondition(marker.isHidden && tile.hasLocalInput)
+                    try await Task.sleep(for: .milliseconds(16))
+                }
+                try await Task.sleep(for: .milliseconds(500))
+                let after = try settingsTree(serial)
+                guard !tile.hasLocalInput, marker.isHidden,
+                      !(try after.nodes(forXPath: "//node[@package='com.android.settings' and @scrollable='true']")).isEmpty,
+                      (try? buttonCenter(after)) != before else {
+                    throw DeviceTools.failure("Wheel did not scroll Settings cleanly")
+                }
+            }
         }
     }
     static func main() async {

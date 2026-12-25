@@ -5,6 +5,13 @@ import Cocoa
         let stream = AndroidTouchStream(serial: "test-device")
         let mode = ProcessInfo.processInfo.environment["ANDROID_TOUCH_TEST_MODE"]
         let size = CGSize(width: 100, height: 200)
+        let point = CGPoint(x: 0.25, y: 0.5)
+        let landscape = CGSize(width: size.height, height: size.width)
+        precondition(AndroidTouchStream.pixels(point, in: size, rotation: 0) == (25, 100))
+        precondition(AndroidTouchStream.pixels(point, in: landscape, rotation: 1) == (49, 50))
+        precondition(AndroidTouchStream.pixels(point, in: size, rotation: 2) == (74, 99))
+        precondition(AndroidTouchStream.pixels(point, in: landscape, rotation: 3) == (50, 149))
+        precondition(AndroidTouchStream.pixels(CGPoint(x: 1, y: -0.1), in: landscape, rotation: 3) == (0, 0))
         guard !stream.begin(at: .zero, pixels: size) else {
             throw DeviceTools.failure("A contact started before the shell was ready")
         }
@@ -19,7 +26,8 @@ import Cocoa
         for _ in 0..<200 where !stream.isReady {
             try await Task.sleep(for: .milliseconds(10))
         }
-        guard stream.begin(at: CGPoint(x: 0.25, y: 0.5), pixels: size),
+        // Without a console even a rotated emulator must use logical shell coordinates.
+        guard stream.begin(at: point, pixels: size, consoleRotation: 1),
               !stream.begin(at: .zero, pixels: size) else {
             throw DeviceTools.failure("The stream did not enforce one active pointer")
         }

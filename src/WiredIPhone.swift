@@ -82,13 +82,25 @@ struct WiredIPhone: Equatable {
         return data
     }
 
-    func capture() throws -> CGImage {
+    // ImageIO and video attachments use EXIF orientation, not degrees.
+    // Untagged USB frames are already in presentation order.
+    static func displayTurns(_ orientation: NSNumber?) -> Int {
+        switch orientation?.intValue {
+        case 6: return 1
+        case 3: return 2
+        case 8: return 3
+        default: return 0
+        }
+    }
+
+    func capture() throws -> (image: CGImage, turns: Int) {
         let data = try screenshot()
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw DeviceTools.failure(L("无法读取真机屏幕。"))
         }
-        return image
+        let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        return (image, Self.displayTurns(metadata?[kCGImagePropertyOrientation] as? NSNumber))
     }
 
     private static func withDeviceOutput(_ name: String, _ command: (URL) throws -> Void) throws -> Data {

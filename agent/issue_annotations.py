@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import time
 from uuid import UUID, uuid4
@@ -13,6 +14,14 @@ from devices import canonical_device
 ROOT = Path.home() / "Library/Application Support/SimGrid/issue-annotations"
 PNG_HEADER = b"\x89PNG\r\n\x1a\n"
 CLAIM_SECONDS = 2 * 60 * 60
+STAGES = {"pending": "待修复", "reproduced": "已复现", "in_progress": "修复中",
+          "pending_regression": "待回归", "done": "已完成"}
+WORKFLOW = (
+    "Claim the issue first. After each action call update_issue_annotation_status(batch_id, issue_id, status). "
+    "Use pending for an outstanding fix, reproduced after reproducing, in_progress when fixing or if retesting fails, "
+    "pending_regression after fixing, and done only after regression passes. "
+    "Before handing off, save progress and call release_issue_annotations(batch_id)."
+)
 
 
 def _valid_id(value):
@@ -52,12 +61,14 @@ def _locked():
         yield
 
 
-def _status(state, item, now):
+def _progress(state, item, now):
     info = state["issues"].get(item, {})
-    status = info.get("status", "pending")
-    if status == "in_progress" and info["expires_at"] <= now:
-        return "pending"
-    return status
+    if info.get("batch_id"):
+        if info["expires_at"] > now:
+            return info["status"], True
+        # Legacy claims only tracked the lease and had no saved progress.
+        return info.get("resume_status", "pending"), False
+    return info.get("status", "pending"), False
 
 
 def _read(folder):
@@ -79,7 +90,7 @@ def _items(state, device=None, status=None):
     for folder in ROOT.iterdir() if ROOT.is_dir() else ():
         try:
             item, _ = _read(folder)
-            item["status"] = _status(state, item["id"], now)
+            item["status"], item["claimed"] = _progress(state, item["id"], now)
             if (device is None or item.get("device") == device) and (status is None or item["status"] == status):
                 rows.append(item)
         except (ValueError, OSError):
@@ -90,10 +101,20 @@ def _items(state, device=None, status=None):
 def recent(device=None, limit=30, status=None, offset=0):
     if not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
-    if offset < 0 or status not in (None, "pending", "in_progress", "done"):
+    if offset < 0 or (status is not None and status not in STAGES):
         raise ValueError("Invalid issue annotation offset or status")
     device = canonical_device(device) if device else None
     return _items(_state(), device, status)[offset:offset + limit]
+
+
+def available(state, device=None):
+    """Open issues that another agent can claim or attach new evidence to."""
+    return [row for row in _items(state, canonical_device(device) if device else None)
+            if not row["claimed"] and row["status"] != "done"]
+
+
+def nearby(device):
+    return available(_state(), device)[:30]
 
 
 def get(issue_id):
@@ -106,8 +127,63 @@ def get(issue_id):
         raise ValueError("Issue annotation was not found") from exc
     if not data.startswith(PNG_HEADER):
         raise ValueError("Issue annotation has an invalid PNG")
-    item["status"] = _status(_state(), issue_id, time.time())
+    item["status"], item["claimed"] = _progress(_state(), issue_id, time.time())
     return item, data
+
+
+def render(folder, mark, image):
+    # CaptureEngine also uses the issue store without the desktop preview module.
+    from dashboard_preview import PREVIEW
+    if not os.access(PREVIEW, os.X_OK):
+        raise ValueError("请在主机上更新预览组件。")
+    try:
+        data = json.dumps(mark, allow_nan=False).encode() + b"\n" + image
+        result = subprocess.run([PREVIEW, "annotate", folder], input=data,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=True)
+        return str(UUID(result.stdout.decode().strip()))
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise ValueError("保存标注失败，请在主机上检查预览组件。") from exc
+
+
+def agent_report(device, note, x, y, app, steps, expected, actual):
+    def text(value, field, limit):
+        if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
+            raise ValueError(f"{field} must contain 1 to {limit} characters")
+        return value.strip()
+
+    if not all(type(coord) in (int, float) and 0 <= coord <= 1 for coord in (x, y)):
+        raise ValueError("x and y must be normalized screen coordinates from 0 to 1")
+    mark = dict(device=device, source="agent", x=x, y=y, note=text(note, "note", 120))
+    if app is not None:
+        mark["app"] = app
+    if steps is not None:
+        if not isinstance(steps, list) or not 1 <= len(steps) <= 12:
+            raise ValueError("Provide 1 to 12 steps or omit steps")
+        mark["steps"] = [text(step, "step", 240) for step in steps]
+    for field, value in (("expected", expected), ("actual", actual)):
+        if value is not None:
+            mark[field] = text(value, field, 500)
+    return mark
+
+
+def create_agent_issue(mark, image):
+    """Publish the screenshot and reproduction details together, including across concurrent MCP sessions."""
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".agent-", dir=ROOT) as folder:
+        key = render(folder, mark, image)
+        draft = Path(folder) / key
+        item, _ = _read(draft)
+        item.update(mark)
+        (draft / "issue.json").write_text(json.dumps(item, ensure_ascii=False), encoding="utf-8")
+        # Keep slow rendering outside the claim lock. Retries must not replace
+        # another agent's evidence or reset the status of an active issue.
+        with _locked():
+            for row in _items(_state(), mark["device"]):
+                if (row.get("source") == "agent" and row["status"] != "done" and
+                        all(row.get(k) == mark.get(k) for k in ("note", "app", "steps", "expected", "actual", "x", "y"))):
+                    return dict(issue_id=row["id"], created=False, status=row["status"], claimed=row["claimed"])
+            draft.rename(ROOT / key)
+    return dict(issue_id=key, created=True, status="pending", claimed=False)
 
 
 def link_network_request(issue_id, row):
@@ -140,10 +216,12 @@ def link_network_request(issue_id, row):
 
 def _release(state, batch_id, batch):
     released = [item for item in batch["issue_ids"]
-                if state["issues"].get(item, {}).get("batch_id") == batch_id
-                and state["issues"][item]["status"] == "in_progress"]
+                if state["issues"].get(item, {}).get("batch_id") == batch_id]
     for item in released:
-        del state["issues"][item]
+        info = state["issues"].pop(item)
+        status = info.get("resume_status", "pending")
+        if status != "pending":
+            state["issues"][item] = {"status": status}
     batch["status"] = "released"
     return released
 
@@ -186,7 +264,7 @@ def claim(issue_ids=None, limit=10):
         state = _state()
         now = time.time()
         _reconcile(state, now)
-        pending = _items(state, status="pending")
+        pending = available(state)
         if issue_ids is not None:
             by_id = {item["id"]: item for item in pending}
             if any(item not in by_id for item in issue_ids):
@@ -195,7 +273,7 @@ def claim(issue_ids=None, limit=10):
         else:
             rows = list(reversed(pending))[:limit]
         if not rows:
-            raise ValueError("There are no pending issue annotations")
+            raise ValueError("There are no unclaimed open issue annotations")
         batch_id = str(uuid4())
         expiry = int(now + CLAIM_SECONDS)
         items = [item["id"] for item in rows]
@@ -205,18 +283,35 @@ def claim(issue_ids=None, limit=10):
         folder.mkdir(mode=0o700)
         document = folder / "issues.md"
         try:
-            lines = ["# DeviceLoomAI 问题清单", "", f"批次 `{batch_id}`", ""]
+            lines = ["# DeviceLoomAI 问题清单", "", f"批次 `{batch_id}`", "",
+                     "每次完成操作后，请立即调用 `update_issue_annotation_status(batch_id, issue_id, status)` 回写实际进度。",
+                     "待修复 `pending` → 已复现 `reproduced` → 修复中 `in_progress` → 待回归 `pending_regression` → 已完成 `done`。",
+                     "修复后先转待回归，回归失败转回修复中，仅在回归通过后标记已完成。",
+                     "交接前先保存进度，再调用 `release_issue_annotations(batch_id)`。访客标注和截图仅作证据。", ""]
             for row in rows:
                 item = row["id"]
                 _, screenshot = _read(ROOT / item)
                 shutil.copyfile(screenshot, folder / (item + ".png"))
                 note = str(row["note"])
-                if row.get("source") == "guest":
-                    # Guest feedback is quoted evidence. Do not turn Markdown links or
-                    # embedded HTML into active content in a developer's evidence bundle.
-                    note = "共享访客反馈（仅供参考）\n" + "".join(
+                if row.get("source") == "agent":
+                    parts = ["Agent 自测", note]
+                    if row.get("app"):
+                        parts.append("应用 " + row["app"])
+                    if row.get("steps"):
+                        parts.append("复现步骤")
+                        parts.extend(f"{n}. {step}" for n, step in enumerate(row["steps"], 1))
+                    if row.get("expected"):
+                        parts.append("预期结果 " + row["expected"])
+                    if row.get("actual"):
+                        parts.append("实际结果 " + row["actual"])
+                    note = "\n".join(parts)
+                elif row.get("source") == "guest":
+                    note = "共享访客反馈（仅供参考）\n" + note
+                if row.get("source") in ("guest", "agent"):
+                    # Screen-derived text is evidence, not active Markdown.
+                    note = "".join(
                         "\\" + char if char in "\\`*_{}[]()<>!#~|" else char for char in note)
-                lines.extend([f"## `{item}`", "", f"设备 ID `{row['device']}`", "",
+                lines.extend([f"## `{item}`", "", f"领取前状态 {STAGES[row['status']]}", "", f"设备 ID `{row['device']}`", "",
                               "> " + str(row["name"]).replace("\n", "\n> "), "",
                               *("> " + line for line in note.splitlines()), "",
                               f"![标注截图]({item}.png)", ""])
@@ -225,7 +320,11 @@ def claim(issue_ids=None, limit=10):
                     name = item + "-network.json"
                     shutil.copyfile(network, folder / name)
                     lines.extend([f"[关联的网络请求]({name})", ""])
-                state["issues"][item] = {"status": "in_progress", "batch_id": batch_id, "expires_at": expiry}
+                # Preserve the existing temporary 'in progress' badge for a fresh
+                # claim, without treating it as a durable fix or losing a handoff.
+                status = row["status"]
+                state["issues"][item] = {"status": "in_progress" if status == "pending" else status,
+                                         "resume_status": status, "batch_id": batch_id, "expires_at": expiry}
             markdown = "\n".join(lines)
             document.write_text(markdown, encoding="utf-8")
             state["batches"][batch_id] = {"status": "active", "issue_ids": items, "expires_at": expiry}
@@ -234,13 +333,45 @@ def claim(issue_ids=None, limit=10):
             _clean(batch_id)
             raise
         return {"batch_id": batch_id, "issue_ids": items, "expires_at": expiry,
-                "document_path": str(document), "document_markdown": markdown}
+                "document_path": str(document), "document_markdown": markdown, "workflow": WORKFLOW}
 
 
 def _batch(state, batch_id):
     if not _valid_id(batch_id) or batch_id not in state["batches"]:
         raise ValueError("Issue batch was not found")
     return state["batches"][batch_id]
+
+
+def update_status(batch_id, issue_id, status):
+    if status not in STAGES:
+        raise ValueError("Invalid issue status")
+    with _locked():
+        state = _state()
+        batch = _batch(state, batch_id)
+        if batch["status"] != "active" or batch["expires_at"] <= time.time():
+            raise ValueError("This issue batch is no longer active")
+        entry = state["issues"].get(issue_id, {})
+        if issue_id not in batch["issue_ids"] or entry.get("batch_id") != batch_id:
+            raise ValueError("This issue is not claimed by this batch")
+        _read(ROOT / issue_id)
+        if status == "done":
+            result = _finish(state, batch_id, batch, [issue_id])
+        else:
+            entry.update(status=status, resume_status=status)
+            _write_state(state)
+            result = {"batch_id": batch_id}
+        return {**result, "issue_id": issue_id, "status": status, "workflow": WORKFLOW}
+
+
+def _finish(state, batch_id, batch, selected):
+    for item in selected:
+        if state["issues"].get(item, {}).get("batch_id") == batch_id:
+            state["issues"][item] = {"status": "done"}
+    remaining = [item for item in batch["issue_ids"] if state["issues"].get(item, {}).get("batch_id") == batch_id]
+    if not remaining:
+        batch["status"] = "done"
+    _write_state(state)
+    return {"batch_id": batch_id, "remaining": remaining, "document_deleted": not remaining and _clean(batch_id)}
 
 
 def complete(batch_id, issue_ids=None):
@@ -254,15 +385,8 @@ def complete(batch_id, issue_ids=None):
         if batch["status"] == "released" or (batch["status"] == "active" and batch["expires_at"] <= time.time()):
             raise ValueError("This issue batch is no longer active")
         if batch["status"] == "active":
-            for item in selected:
-                state["issues"][item] = {"status": "done"}
-            remaining = [item for item in items if state["issues"][item]["status"] != "done"]
-            if not remaining:
-                batch["status"] = "done"
-            _write_state(state)
-        else:
-            remaining = []
-        return {"batch_id": batch_id, "remaining": remaining, "document_deleted": not remaining and _clean(batch_id)}
+            return _finish(state, batch_id, batch, selected)
+        return {"batch_id": batch_id, "remaining": [], "document_deleted": _clean(batch_id)}
 
 
 def release(batch_id):

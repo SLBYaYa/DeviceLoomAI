@@ -31,20 +31,35 @@ final class AndroidPreview {
         private let lock = NSLock()
         private var frame: Frame?
         private var received = false
+        private var wake: (() -> Void)?
 
         func push(_ pixels: CVPixelBuffer) {
             guard let surface = CVPixelBufferGetIOSurface(pixels)?.takeUnretainedValue() else { return }
-            lock.withLock {
+            let notify = lock.withLock {
                 frame = Frame(pixels: pixels, surface: surface)
                 received = true
+                defer { wake = nil }
+                return wake
             }
+            // One wake-up until the tile consumes the newest frame. Never
+            // queue pixel buffers on the main thread during a resize or stall.
+            if let notify { DispatchQueue.main.async(execute: notify) }
         }
 
-        func take() -> Frame? { lock.withLock { defer { frame = nil }; return frame } }
+        func take(wake: (() -> Void)?) -> Frame? {
+            lock.withLock {
+                self.wake = wake
+                defer { frame = nil }
+                return frame
+            }
+        }
         var hasFrame: Bool { lock.withLock { received } }
     }
 
-    private enum Transport { case framed, unlimited, timed }
+    private enum Transport {
+        case lowLatency, framed, unlimited, timed
+        var framedVideo: Bool { self == .lowLatency || self == .framed }
+    }
 
     private struct Stream {
         let process: Process
@@ -56,7 +71,7 @@ final class AndroidPreview {
 
         func stop() {
             pipe.readabilityHandler = nil
-            if transport == .framed { _ = Darwin.shutdown(pipe.fileDescriptor, SHUT_RDWR) }
+            if transport.framedVideo { _ = Darwin.shutdown(pipe.fileDescriptor, SHUT_RDWR) }
             if process.isRunning { process.terminate() }
             if let cleanup { DispatchQueue.global(qos: .utility).async(group: streamJobs, execute: cleanup) }
         }
@@ -69,23 +84,31 @@ final class AndroidPreview {
     private var generation = 0
     private var preferUnlimited = true
     private var preferFramed = true
+    private var preferLowLatency: Bool
     private var retryAt: TimeInterval = 0
     private var lastVisible: TimeInterval = 0
 
     init(_ device: AndroidDevice) {
         self.device = device
+        preferLowLatency = device.supportsResourceTuning && ManagedAndroid.Profile.matching(device.name) != nil
+#if SIMGRID_TESTING
+        if device.name.hasPrefix("SimGrid_Card_QA_") { preferLowLatency = true }
+#endif
         Self.previews.add(self)
     }
 
     // The tile calls this on the main thread. Only retain the newest decoded frame
     // so resizing the workbench never queues old frames for rendering.
-    func update(now: TimeInterval, nativeSize: CGSize, takeFrame: Bool = true) -> Frame? {
-        guard !Self.shuttingDown else { return nil }
+    func update(now: TimeInterval, nativeSize: CGSize, displayedShortEdge: @autoclosure () -> CGFloat) {
+        guard !Self.shuttingDown else { return }
         lastVisible = now
         if let stream, !stream.process.isRunning || (!stream.mailbox.hasFrame && now - stream.started > 2.5) {
             let wasLive = stream.mailbox.hasFrame
             stop()
-            if !wasLive && stream.transport == .framed {
+            if !wasLive && stream.transport == .lowLatency {
+                preferLowLatency = false
+                retryAt = now
+            } else if !wasLive && stream.transport == .framed {
                 preferFramed = false
                 retryAt = now
             } else if !wasLive && stream.transport == .unlimited {
@@ -96,13 +119,23 @@ final class AndroidPreview {
             }
         }
         if stream == nil, !starting, now >= retryAt, nativeSize.width > 0, nativeSize.height > 0 {
-            startInBackground(nativeSize: nativeSize)
+            startInBackground(nativeSize: nativeSize, displayedShortEdge: displayedShortEdge())
         }
-        return takeFrame ? stream?.mailbox.take() : nil
+    }
+
+    var onFrameAvailable: (() -> Void)?
+
+    func takeFrame(interactive: Bool) -> Frame? {
+        stream?.mailbox.take(wake: interactive ? onFrameAvailable : nil)
     }
 
     var isLive: Bool { stream?.mailbox.hasFrame == true }
-    var deliversCompleteFrames: Bool { stream?.transport == .framed }
+    var awaitingFirstFrame: Bool {
+        if starting { return true }
+        guard let stream else { return false }
+        return !stream.mailbox.hasFrame && lastVisible - stream.started < 0.6
+    }
+    var deliversCompleteFrames: Bool { stream?.transport.framedVideo == true }
 
     func hide(now: TimeInterval, immediately: Bool = false) {
         if immediately { reconfigure(now: now) }
@@ -114,15 +147,22 @@ final class AndroidPreview {
         retryAt = now
     }
 
-    private func startInBackground(nativeSize: CGSize) {
+    private func startInBackground(nativeSize: CGSize, displayedShortEdge: CGFloat) {
         starting = true
         let attempt = generation
         let unlimited = preferUnlimited
         let wantsFramed = preferFramed
+        let lowLatency = preferLowLatency
+        let maxSize = AndroidFramedPreview.maximumSize(native: nativeSize,
+                                                       displayedShortEdge: lowLatency ? displayedShortEdge : 0)
         Self.streamJobs.enter()
         decoderQueue.async { [weak self] in
             guard let self else { Self.streamJobs.leave(); return }
-            let framed = wantsFramed ? self.startFramed(nativeSize: nativeSize) : nil
+            var framed = wantsFramed ? self.startFramed(maxSize: maxSize, lowLatency: lowLatency) : nil
+            if wantsFramed && lowLatency && framed == nil {
+                framed = self.startFramed(maxSize: maxSize, lowLatency: false)
+            }
+            let usingFramed = framed != nil
             let result: Result<Stream, Error> = framed.map(Result.success) ?? Result {
                 try self.start(nativeSize: nativeSize, unlimited: unlimited)
             }
@@ -134,16 +174,18 @@ final class AndroidPreview {
                     try? result.get().stop()
                     return
                 }
-                if wantsFramed && framed == nil { self.preferFramed = false }
+                if wantsFramed && !usingFramed { self.preferFramed = false }
                 switch result {
-                case let .success(stream): self.stream = stream
+                case let .success(stream):
+                    if stream.transport == .framed { self.preferLowLatency = false }
+                    self.stream = stream
                 case .failure: self.retryAt = now + 12
                 }
             }
         }
     }
 
-    private func startFramed(nativeSize: CGSize) -> Stream? {
+    private func startFramed(maxSize: Int, lowLatency: Bool) -> Stream? {
         let server: URL?
 #if SIMGRID_TESTING
         if let testServer = ProcessInfo.processInfo.environment["DEVICELOOM_TEST_SCRCPY"] {
@@ -155,10 +197,8 @@ final class AndroidPreview {
         server = Bundle.main.url(forResource: AndroidFramedPreview.asset, withExtension: nil)
 #endif
         guard let server else { return nil }
-        let short = min(nativeSize.width, nativeSize.height), long = max(nativeSize.width, nativeSize.height)
-        let maxSize = max(16, Int(min(long, 1728, long * 768 / short)) / 16 * 16)
         guard let connection = try? AndroidFramedPreview.start(serial: device.serial, server: server,
-                                                               maxSize: maxSize) else { return nil }
+                                                               maxSize: maxSize, lowLatency: lowLatency) else { return nil }
         let mailbox = Mailbox()
         let decoder = SGAndroidVideo { mailbox.push($0) }
         let parser = AndroidVideoFraming()
@@ -180,7 +220,8 @@ final class AndroidPreview {
             }
         }
         return Stream(process: process, pipe: connection.socket, mailbox: mailbox,
-                      started: ProcessInfo.processInfo.systemUptime, transport: .framed, cleanup: connection.cleanup)
+                      started: ProcessInfo.processInfo.systemUptime, transport: lowLatency ? .lowLatency : .framed,
+                      cleanup: connection.cleanup)
     }
 
     private func start(nativeSize: CGSize, unlimited: Bool) throws -> Stream {

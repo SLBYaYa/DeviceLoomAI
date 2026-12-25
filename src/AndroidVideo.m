@@ -63,6 +63,7 @@ static NSUInteger findStart(const uint8_t *bytes, NSUInteger length, NSUInteger 
         [self resetSession];
         return NO;
     }
+    VTSessionSetProperty(_session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
     return YES;
 }
 

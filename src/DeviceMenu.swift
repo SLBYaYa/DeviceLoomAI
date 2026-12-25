@@ -50,6 +50,8 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
         menu.addItem(.separator())
         item(L("查看数据库…"), "database", in: menu)
         if tile?.wiredIPhone != nil {
+            item(L("切换预览旋转 90°"), "rotatePreview", in: menu)
+            item(L("跟随设备方向"), "followOrientation", in: menu)
             item(L("保存截图…"), "screenshot", in: menu)
             item(L("复制设备 ID"), "copy", in: menu)
             return
@@ -89,7 +91,8 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
             }
         } else {
             group(L("传感器与方向"), [(L("生物识别通过"), "biometricSuccess"), (L("生物识别失败"), "biometricFail"),
-                (L("设备竖屏"), "portrait"), (L("设备向左横屏"), "landscapeLeft"), (L("设备向右横屏"), "landscapeRight"), (L("切换预览旋转 90°"), "rotatePreview")], in: menu)
+                (L("设备竖屏"), "portrait"), (L("设备向左横屏"), "landscapeLeft"), (L("设备向右横屏"), "landscapeRight"),
+                (L("切换预览旋转 90°"), "rotatePreview"), (L("跟随设备方向"), "followOrientation")], in: menu)
             group(L("触摸手势"), [(L("双指放大"), "pinch-out"), (L("双指缩小"), "pinch-in"), (L("双指顺时针旋转"), "rotate-cw"),
                              (L("双指逆时针旋转"), "rotate-ccw"), (L("从屏幕左侧滑入"), "swipe-from-left-edge")], in: menu)
             group(L("内存与服务"), [(L("查看内存和服务"), "memory"), (L("查看 CPU 和进程"), "processes"),
@@ -108,6 +111,9 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
     func validateMenuItem(_ entry: NSMenuItem) -> Bool {
         guard let tile, let key = entry.representedObject as? String else { return false }
         switch key {
+        case "rotatePreview", "followOrientation":
+            if key == "followOrientation" { entry.state = tile.hasPreviewRotation ? .off : .on }
+            return !tile.geometryAction && !tile.isAnnotatingIssue && !tile.isPreviewHidden
         case "focusPreview":
             entry.title = tile.isFocused ? L("返回所有设备") : L("放大设备")
             return !tile.isMini && tile.onFocus != nil
@@ -239,7 +245,7 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
         }
     }
 
-    private func changePosture(_ arguments: [String], sender: NSMenuItem?, requestedTurns: Int? = nil,
+    private func changePosture(_ arguments: [String], sender: NSMenuItem?,
                                finish: @escaping (Error?) -> Void) {
         let posture = arguments.first(where: LabHinge.keys.contains)
         guard let tile, tile.beginGeometryAction(posture: posture) else { return }
@@ -254,9 +260,7 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
             let data = try DeviceTools.run("python3", ["-B", script.path, "--device", target] + arguments, environment: environment)
             return try JSONDecoder().decode(Verified.self, from: data)
         }) { [weak tile] verified in
-            if let panel = verified.activePanel {
-                tile?.showPanel(panel, clearPreviewRotation: true, requestedTurns: requestedTurns)
-            }
+            if !self.android { tile?.refreshSimulatorOrientation(verified.activePanel) }
             if let pose = verified.pose { tile?.updateFoldPose(pose, angle: verified.angleDegrees) }
             if self.android { tile?.refreshAndroidOrientation(posture: verified.pose) }
             if let angle = verified.angleDegrees { sender?.toolTip = String(format: L("设备回读 %.1f°"), angle) }
@@ -265,11 +269,10 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
     }
 
     private func rotate(_ orientation: String, sender: NSMenuItem?, finish: @escaping (Error?) -> Void) {
-        let iOSTurns = ["portrait": 0, "landscapeLeft": 3, "landscapeRight": 1][orientation] ?? 0
         if tile?.foldable == true {
             let direction = ["portrait": "portrait", "landscapeLeft": "landscape-left", "landscapeRight": "landscape-right"]
             if let direction = direction[orientation] {
-                changePosture(["--orientation", direction], sender: sender, requestedTurns: iOSTurns, finish: finish)
+                changePosture(["--orientation", direction], sender: sender, finish: finish)
             } else { finish(DeviceTools.failure(L("不支持此方向"))) }
             return
         }
@@ -299,8 +302,7 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
                                                  orientation, "--timeout", "5"])
                 return try? SimTile.readSimulatorPanel(self.id, foldable: false)
             }) { [weak tile] panel in
-                if let panel { tile?.showPanel(panel, clearPreviewRotation: true, requestedTurns: iOSTurns) }
-                else { tile?.refreshSimulatorOrientation(fallback: iOSTurns) }
+                tile?.refreshSimulatorOrientation(panel)
                 finish(nil)
             }
         }
@@ -330,6 +332,7 @@ final class DeviceMenu: NSObject, NSMenuItemValidation {
         case "portrait", "landscapeLeft", "landscapeRight", "freeRotation":
             geometry(key, sender: sender)
         case "rotatePreview": tile?.togglePreviewRotation()
+        case "followOrientation": tile?.showDeviceOrientation(turns: 0)
         case "volumeUp", "volumeDown":
             if android {
                 run("adb", shell(["input", "keyevent", key == "volumeUp" ? "KEYCODE_VOLUME_UP" : "KEYCODE_VOLUME_DOWN"]), write: true)

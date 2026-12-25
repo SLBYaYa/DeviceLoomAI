@@ -350,7 +350,7 @@ struct Preview {
             guard values.count == 5, values[2] > 0, values[3] > 0 else { return false }
             channel.prepare()
             return channel.begin(at: point, pixels: CGSize(width: values[2], height: values[3]),
-                                 naturalOrientation: values[4] == 1)
+                                 consoleRotation: values[4] == 1 ? 0 : nil)
         }, move: { channel.move(to: $0) }, end: { point, cancelled, reply in
             channel.finish(at: point, cancelled: cancelled) { result in
                 switch result {

@@ -9,21 +9,20 @@ final class AndroidTouchStream {
 
     private final class Contact {
         let size: CGSize
-        let useConsole: Bool
+        let consoleRotation: Int?
         let lock = NSLock()
         var pendingMove: CGPoint?
         // Accessed only on the worker.
         var outcome: Outcome = .unavailable
 
-        init(size: CGSize, useConsole: Bool) {
+        init(size: CGSize, consoleRotation: Int?) {
             self.size = size
-            self.useConsole = useConsole
+            self.consoleRotation = consoleRotation
         }
 
         func send(_ phase: String, at point: CGPoint, on shell: Shell?, console: AndroidEmulatorConsole?) throws {
-            let x = Int(min(size.width - 1, max(0, point.x * size.width)))
-            let y = Int(min(size.height - 1, max(0, point.y * size.height)))
-            if useConsole {
+            let (x, y) = AndroidTouchStream.pixels(point, in: size, rotation: consoleRotation ?? 0)
+            if consoleRotation != nil {
                 guard let console else { throw Shell.Error.pipe }
                 try console.touch(x: x, y: y, down: phase == "DOWN" || phase == "MOVE")
             } else if let shell {
@@ -88,15 +87,28 @@ final class AndroidTouchStream {
         }
     }
 
-    func begin(at point: CGPoint, pixels: CGSize, naturalOrientation: Bool = false) -> Bool {
-        let useConsole = naturalOrientation && consoleReady
-        guard useConsole || shellReady, active == nil, pixels.width.isFinite, pixels.height.isFinite,
+    // The emulator console expects coordinates on the unrotated panel. ADB
+    // takes logical coordinates. Freeze the mapping for the entire gesture.
+    static func pixels(_ point: CGPoint, in size: CGSize, rotation: Int) -> (Int, Int) {
+        let x = Int(min(size.width - 1, max(0, point.x * size.width)))
+        let y = Int(min(size.height - 1, max(0, point.y * size.height)))
+        switch rotation {
+        case 1: return (Int(size.height) - 1 - y, x)
+        case 2: return (Int(size.width) - 1 - x, Int(size.height) - 1 - y)
+        case 3: return (y, Int(size.width) - 1 - x)
+        default: return (x, y)
+        }
+    }
+
+    func begin(at point: CGPoint, pixels: CGSize, consoleRotation: Int? = nil) -> Bool {
+        let rotation = consoleRotation.flatMap { consoleReady && (0...3).contains($0) ? $0 : nil }
+        guard rotation != nil || shellReady, active == nil, pixels.width.isFinite, pixels.height.isFinite,
               pixels.width >= 1, pixels.height >= 1 else { return false }
-        let contact = Contact(size: pixels, useConsole: useConsole)
+        let contact = Contact(size: pixels, consoleRotation: rotation)
         active = contact
         worker.async { [self] in
-            if contact.useConsole, console == nil { return }
-            if !contact.useConsole, shell?.isRunning != true {
+            if contact.consoleRotation != nil, console == nil { return }
+            if contact.consoleRotation == nil, shell?.isRunning != true {
                 disconnect()
                 return
             }

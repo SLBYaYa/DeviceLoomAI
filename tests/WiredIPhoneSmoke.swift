@@ -1,6 +1,30 @@
 import AppKit
+import CoreMedia
+import CoreVideo
+import ImageIO
 
 @main struct WiredIPhoneSmoke {
+    static func checkFrameOrientation() throws {
+        var buffer: CVPixelBuffer?
+        var format: CMVideoFormatDescription?
+        var sample: CMSampleBuffer?
+        var time = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+        guard CVPixelBufferCreate(nil, 8, 16, kCVPixelFormatType_32BGRA, nil, &buffer) == 0, let buffer,
+              CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: buffer, formatDescriptionOut: &format) == 0,
+              let format, CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: buffer,
+                  formatDescription: format, sampleTiming: &time, sampleBufferOut: &sample) == 0, let sample else {
+            throw DeviceTools.failure("Cannot create USB preview sample")
+        }
+        func turns() -> Int { WiredIPhonePreview.Frame(buffer, sample: sample).turns }
+        guard turns() == 0 else { throw DeviceTools.failure("Untagged video should use its native orientation") }
+        CVBufferSetAttachment(buffer, kCGImagePropertyOrientation, 6 as NSNumber, .shouldPropagate)
+        guard turns() == 1 else { throw DeviceTools.failure("Missing pixel buffer orientation") }
+        for (tag, expected) in [(8, 3), (3, 2), (1, 0)] {
+            CMSetAttachment(sample, key: kCGImagePropertyOrientation, value: tag as NSNumber, attachmentMode: kCMAttachmentMode_ShouldPropagate)
+            guard turns() == expected else { throw DeviceTools.failure("Sample orientation must override the pixel buffer") }
+        }
+    }
+
     @MainActor static func wait(for condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(10)
         while !condition() {
@@ -10,6 +34,7 @@ import AppKit
     }
 
     @MainActor static func main() async throws {
+        try checkFrameOrientation()
         let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let fixture = directory.appendingPathComponent("inventory.json")
         let id = "00008110-001C24580280401E"

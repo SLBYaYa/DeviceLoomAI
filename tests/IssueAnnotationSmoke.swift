@@ -156,7 +156,35 @@ import Cocoa
         try await test("USB iPhone", WiredIPhone(udid: "00008110-001C24580280401E", name: "USB iPhone"),
                        save: true, size: CGSize(width: 220, height: 450),
                        corner: CGPoint(x: 0.08, y: 0.08), theme: .darkAqua)
-        IssueInbox.shared.show()
+        let workspace = Workspace(frame: NSRect(x: 0, y: 0, width: 1400, height: 550),
+                                  preferences: .standard, supportsIOS: false)
+        window.contentView = workspace
+        let buttons = views(workspace).compactMap { $0 as? WorkbenchButton }
+        guard let dashboard = buttons.first(where: { $0.title == L("运行台") }),
+              let issues = buttons.first(where: { $0.title == L("问题列表") }),
+              let group = dashboard.superview as? NSStackView, issues.superview === group,
+              group.arrangedSubviews.last === issues, group.arrangedSubviews.dropLast().last === dashboard,
+              issues.image != nil, issues.accessibilityLabel() == L("问题列表") else {
+            throw DeviceTools.failure("The issue list must follow Dashboard in the main toolbar group")
+        }
+        let fullWidth: CGFloat = AppLanguage.current == .english ? 1280 : 1100
+        for width: CGFloat in [1400, 1000, 680, fullWidth - 1, fullWidth, 1400] {
+            window.setContentSize(NSSize(width: width, height: 550))
+            window.center()
+            workspace.layoutSubtreeIfNeeded()
+            let rect = workspace.convert(issues.bounds, from: issues)
+            guard workspace.bounds.contains(rect), rect.width >= 34,
+                  issues.imagePosition == (width >= fullWidth ? .imageLeading : .imageOnly),
+                  issues.frame.minX >= dashboard.frame.maxX else {
+                throw DeviceTools.failure("Clipped or misplaced issue list at width \(width)")
+            }
+            guard let mainTools = group.superview, let toolbar = mainTools.superview as? NSStackView,
+                  toolbar.arrangedSubviews.dropLast().allSatisfy({ $0.isHidden || $0.frame.maxX <= toolbar.bounds.maxX }) else {
+                throw DeviceTools.failure("The toolbar overflows at \(width)")
+            }
+            try capture(mainTools, as: "toolbar-\(Int(width))")
+        }
+        issues.performClick(nil)
         guard let table = try await waitFor({
             editorViews().compactMap { $0 as? NSTableView }.first { $0.numberOfRows == 2 }
         }) else { throw DeviceTools.failure("Shared inbox did not load both devices") }

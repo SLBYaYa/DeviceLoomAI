@@ -90,12 +90,19 @@ class CaptureWorkspaceTests(unittest.TestCase):
                 (folder / "issue.json").write_text(json.dumps({"id": issue_id, "device": row["device"], "name": "fixture", "note": "test"}))
                 (folder / "annotated.png").write_bytes(issue_annotations.PNG_HEADER)
                 with patch.object(issue_annotations, "ROOT", issues):
+                    claim = issue_annotations.claim([issue_id])
+                    nearby = {"command": "nearbyIssues", "device": row["device"]}
+                    self.assertEqual(workspace.dispatch(root, nearby), [])
+                    issue_annotations.update_status(claim["batch_id"], issue_id, "reproduced")
+                    issue_annotations.release(claim["batch_id"])
+                    self.assertEqual([x["id"] for x in workspace.dispatch(root, nearby)], [issue_id])
                     issue_annotations.link_network_request(issue_id, row)
                     batch = issue_annotations.claim([issue_id])
                     evidence = Path(batch["document_path"]).parent / (issue_id + "-network.json")
                     self.assertEqual(json.loads(evidence.read_text())[0]["id"], row["id"])
                     self.assertIn(evidence.name, batch["document_markdown"])
                     issue_annotations.complete(batch["batch_id"])
+                    self.assertEqual(workspace.dispatch(root, nearby), [])
                     self.assertFalse(evidence.exists())
             finally:
                 db.close()

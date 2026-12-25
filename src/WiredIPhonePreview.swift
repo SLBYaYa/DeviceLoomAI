@@ -1,8 +1,20 @@
 import AVFoundation
 import CoreMediaIO
 import CoreVideo
+import ImageIO
 
 final class WiredIPhonePreview {
+    struct Frame {
+        let pixels: CVPixelBuffer
+        let turns: Int
+
+        init(_ pixels: CVPixelBuffer, sample: CMSampleBuffer) {
+            self.pixels = pixels
+            let tag = (CMGetAttachment(sample, key: kCGImagePropertyOrientation, attachmentModeOut: nil) as? NSNumber)
+                ?? (CVBufferCopyAttachment(pixels, kCGImagePropertyOrientation, nil) as? NSNumber)
+            turns = WiredIPhone.displayTurns(tag)
+        }
+    }
     struct SourceIdentity {
         let id: String
         let name: String
@@ -48,7 +60,7 @@ final class WiredIPhonePreview {
         private let lock = NSLock()
         private var session: AVCaptureSession? // sessionQueue
         private var stopped = false
-        private var frame: CVPixelBuffer?
+        private var frame: Frame?
         private var lastFrame: TimeInterval?
         let started: TimeInterval
 
@@ -101,14 +113,15 @@ final class WiredIPhonePreview {
                            from connection: AVCaptureConnection) {
             guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer), CVPixelBufferGetIOSurface(pixels) != nil else { return }
             let now = ProcessInfo.processInfo.systemUptime
+            let latest = Frame(pixels, sample: sampleBuffer)
             lock.withLock {
                 guard !stopped else { return }
-                frame = pixels
+                frame = latest
                 lastFrame = now
             }
         }
 
-        func read() -> (frame: CVPixelBuffer?, lastFrame: TimeInterval?, stopped: Bool) {
+        func read() -> (frame: Frame?, lastFrame: TimeInterval?, stopped: Bool) {
             lock.withLock {
                 defer { frame = nil }
                 return (frame, lastFrame, stopped)
@@ -138,7 +151,7 @@ final class WiredIPhonePreview {
     init(_ phone: WiredIPhone) { self.phone = phone }
 
     // Called by the desktop's display timer. Never enqueue old video for rendering.
-    func update(now: TimeInterval) -> (frame: CVPixelBuffer?, live: Bool) {
+    func update(now: TimeInterval) -> (frame: Frame?, live: Bool) {
         lastVisible = now
         if let capture {
             let state = capture.read()
