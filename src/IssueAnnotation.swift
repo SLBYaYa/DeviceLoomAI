@@ -16,12 +16,54 @@ struct IssueAnnotation {
     let point: CGPoint  // Normalized with a top-left origin.
 
     // Serialize desktop edits and deletions with the Agent's claim and progress writes.
-    static func withStateLock(_ action: () throws -> Void) throws {
+    static func withStateLock<T>(_ action: () throws -> T) throws -> T {
         let lock = open(root.appendingPathComponent(".state.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard lock >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         defer { close(lock) }
         guard flock(lock, LOCK_EX) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
-        try action()
+        return try action()
+    }
+
+    // Shared with agent/issue_annotations.py. Position + 1 is the permanent number.
+    // Never remove a UUID here, even when its issue is moved to the Trash.
+    static func numbersLocked(adding newID: String? = nil, folders: [URL]? = nil) throws -> [String: Int] {
+        let index = root.appendingPathComponent("numbers.json")
+        var ids: [String]
+        do {
+            ids = try JSONDecoder().decode([String].self, from: Data(contentsOf: index))
+        } catch CocoaError.fileReadNoSuchFile {
+            ids = []
+        }
+        let known = Set(ids)
+        guard known.count == ids.count, ids.allSatisfy({ UUID(uuidString: $0)?.uuidString.lowercased() == $0 }) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        // Older versions did not reserve a number. Match the agent's backfill order.
+        var missing: [(String, String)] = []
+        let candidates = try folders ?? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil,
+                                                                                options: .skipsHiddenFiles)
+        for folder in candidates {
+            let key = folder.lastPathComponent
+            guard !known.contains(key), UUID(uuidString: key)?.uuidString.lowercased() == key else { continue }
+            let metadata = folder.appendingPathComponent("issue.json")
+            let screenshot = folder.appendingPathComponent("annotated.png")
+            guard [folder, metadata, screenshot].allSatisfy({
+                (try? $0.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false
+            }), (try? screenshot.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  let data = try? Data(contentsOf: metadata),
+                  let item = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  item["id"] as? String == key else { continue }
+            missing.append((item["created_at"] as? String ?? "", key))
+        }
+        ids.append(contentsOf: missing.sorted(by: <).map { $0.1 })
+        if let newID {
+            guard !ids.contains(newID) else { throw CocoaError(.fileWriteFileExists) }
+            ids.append(newID)
+        }
+        if ids.count != known.count {
+            try JSONEncoder().encode(ids).write(to: index, options: .atomic)
+        }
+        return Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset + 1) })
     }
 
     static func moveToTrash(_ ids: [String], validate: () throws -> Void) throws {
@@ -36,7 +78,8 @@ struct IssueAnnotation {
         }
     }
 
-    func save(note: String, device: String, name: String, root: URL = Self.root, source: String? = nil) throws -> String {
+    func save(note: String, device: String, name: String, root: URL = Self.root,
+              source: String? = nil) throws -> (id: String, number: Int?) {
         let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= Self.maximumLength else {
             throw CocoaError(.validationStringTooLong)
@@ -56,8 +99,17 @@ struct IssueAnnotation {
         if let source { metadata["source"] = source }
         try JSONSerialization.data(withJSONObject: metadata).write(to: draft.appendingPathComponent("issue.json"))
         try render(note: text).write(to: draft.appendingPathComponent("annotated.png"))
+        if root == Self.root {
+            return try Self.withStateLock {
+                let number = try Self.numbersLocked(adding: id)[id]
+                try files.moveItem(at: draft, to: destination)
+                return (id, number)
+            }
+        }
+        // The dashboard helper renders in a staging directory. Python reserves
+        // the real number only after confirming the session or de-duplicating.
         try files.moveItem(at: draft, to: destination)
-        return id
+        return (id, nil)
     }
 
     private func render(note: String) throws -> Data {

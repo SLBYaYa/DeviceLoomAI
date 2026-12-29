@@ -6,31 +6,7 @@ import IOSurface
 @_silgen_name("SGFetchBooted") func SGFetchBooted() -> NSArray?
 @_silgen_name("SGFrameForSize") func SGFrameForSize(_ dev: AnyObject, _ width: Int32, _ height: Int32) -> AnyObject?
 
-// Use the same display selection and clockwise rotation as the macOS preview.
-private struct Panel: Decodable {
-    struct List: Decodable { let displays: [Panel] }
-    let nativeSize: [Int32]
-    let uniqueId: String
-    let currentOrientation: String
-    let backlightState: String
-    var turns: Int { ["rot0", "rot90", "rot180", "rot270"].firstIndex(of: currentOrientation) ?? 0 }
-
-    static func active(_ data: Data) -> Panel? {
-        guard let list = try? JSONDecoder().decode(List.self, from: data) else { return nil }
-        let lit = list.displays.filter { ["activeOn", "activeDimmed"].contains($0.backlightState) }
-        guard lit.count == 1, lit[0].nativeSize.count == 2 else { return nil }
-        return lit[0]
-    }
-
-    func native(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-        switch turns {
-        case 1: return CGPoint(x: y, y: 1 - x)
-        case 2: return CGPoint(x: 1 - x, y: 1 - y)
-        case 3: return CGPoint(x: 1 - y, y: x)
-        default: return CGPoint(x: x, y: y)
-        }
-    }
-}
+private typealias Panel = SimulatorPanel.Screen
 
 // One encoder per watched display. A slow consumer can never queue additional render jobs.
 private final class Encoder {
@@ -93,7 +69,7 @@ struct Preview {
     private static var currentPanel: Panel?
     private static var lastObservation: TimeInterval = 0
 
-    private static func observePanels(id: String, helper: String) throws {
+    private static func observePanels(id: String, helper: String, foldable: Bool) throws {
         let process = try DeviceTools.process("xcrun", ["simctl", "spawn", id, helper, "panels-watch"])
         let pipe = Pipe()
         process.standardInput = FileHandle.nullDevice
@@ -108,7 +84,8 @@ struct Preview {
                 if chunk.isEmpty { break }
                 pending.append(chunk)
                 while let end = pending.firstIndex(of: 10) {
-                    let panel = Panel.active(pending[..<end])
+                    let panel = try? SimulatorPanel.active(in: pending[..<end], foldable: foldable)?
+                        .screen(foldable: foldable)
                     pending.removeSubrange(...end)
                     let timestamp = ProcessInfo.processInfo.systemUptime
                     DispatchQueue.main.async {
@@ -304,13 +281,13 @@ struct Preview {
         channel.prepare()
         var panel: Panel?
         onPanel = { current in
-            if foldable && panel == nil { channel.displayUUID = current.uniqueId.uppercased() }
+            if foldable && panel == nil { channel.displayUUID = current.uniqueId }
             channel.prepare()
         }
         func native(_ p: CGPoint) -> CGPoint { panel?.native(p.x, p.y) ?? p }
         readInput(ready: {
             guard let current = currentPanel else { return false }
-            if foldable { channel.displayUUID = current.uniqueId.uppercased() }
+            if foldable { channel.displayUUID = current.uniqueId }
             channel.prepare()
             return channel.readyForTouch && ProcessInfo.processInfo.systemUptime - lastObservation < 0.5
         }, hidStalled: {
@@ -324,7 +301,7 @@ struct Preview {
             guard let current = currentPanel,
                   ProcessInfo.processInfo.systemUptime - lastObservation < 0.5 else { return false }
             panel = current
-            if foldable { channel.displayUUID = current.uniqueId.uppercased() }
+            if foldable { channel.displayUUID = current.uniqueId }
             channel.prepare()
             return channel.readyForTouch && channel.begin(at: native(point))
         }, move: { channel.move(to: native($0)) }, end: { point, _, reply in
@@ -364,6 +341,13 @@ struct Preview {
 
     static func main() throws {
         let args = CommandLine.arguments
+        if args.count == 3, args[1] == "orient-iphone" {
+            let phone = WiredIPhone(udid: args[2], name: "")
+            let data = FileHandle.standardInput.readDataToEndOfFile()
+            guard let png = try? phone.orientScreenshot(data) else { exit(2) }
+            FileHandle.standardOutput.write(png)
+            return
+        }
         if args.count == 3, args[1] == "annotate" {
             // The host supplies a staging directory and a frame from its own preview.
             // Never pass guest text in arguments, file names or the process environment.
@@ -378,7 +362,7 @@ struct Preview {
                   let image = NSBitmapImageRep(data: data.suffix(from: split + 1))?.cgImage else { exit(2) }
             let annotation = IssueAnnotation(frame: image, point: CGPoint(x: mark.x, y: mark.y))
             print(try annotation.save(note: mark.note, device: mark.device, name: mark.name,
-                                      root: URL(fileURLWithPath: args[2], isDirectory: true), source: mark.source))
+                                      root: URL(fileURLWithPath: args[2], isDirectory: true), source: mark.source).id)
             return
         }
         guard args.count == 4 else { exit(2) }
@@ -393,10 +377,10 @@ struct Preview {
         } else if args[1] == "android" {
             try startAndroid(args[2], asset: args[3])
         } else {
-            try observePanels(id: args[2], helper: args[3])
             guard SGLoadFrameworks(), let records = SGFetchBooted() as? [[String:Any]],
                   let item = records.first(where: { ($0["udid"] as? String) == args[2] }),
                   let device = item["dev"], let foldable = item["foldable"] as? Bool else { finish() }
+            try observePanels(id: args[2], helper: args[3], foldable: foldable)
             if args[1] == "tap" { startInput(device as AnyObject, foldable: foldable) }
             else { startSimulator(device as AnyObject, foldable: foldable) }
         }

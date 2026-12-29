@@ -34,6 +34,7 @@ final class SimTile: NSView {
     private let wiredPreview: WiredIPhonePreview?
     private var wiredFrame: CVPixelBuffer?
     private var lastWiredVideoFrame: TimeInterval = 0
+    private var lastWiredScreenshotTurns = 0
     private let androidPreview: AndroidPreview?
     private let androidTouch: AndroidTouchStream?
     private var androidFrame: AndroidPreview.Frame?
@@ -173,7 +174,12 @@ final class SimTile: NSView {
     }
     private var hardwareTurns: Int {
         if android != nil { return androidViewport?.rotation ?? (previewAspect > 1 && !androidNaturallyLandscape ? 1 : 0) }
-        if wiredIPhone != nil { return ((surfW > surfH ? 1 : 0) + presentedTurns) % 4 }
+        if wiredIPhone != nil, surfW > surfH {
+            // A pre-rotated USB video frame has no left/right tag. Keep the case
+            // buttons on the same side as the last landscape still.
+            let landscape = lastWiredScreenshotTurns == 3 ? 3 : 1
+            return (landscape + presentedTurns) % 4
+        }
         return presentedTurns
     }
     var canShutDown: Bool { wiredIPhone == nil && (android?.supportsResourceTuning ?? true) }
@@ -244,13 +250,7 @@ final class SimTile: NSView {
     private(set) var foldPose: String?
     private(set) var hingeAngle: Double?
 
-    struct Panel: Decodable {
-        let nativeSize: [Int32]
-        let displayId: Int?
-        let primary: Bool?
-        let currentOrientation, backlightState, uniqueId: String?
-    }
-    private struct PanelTable: Decodable { let displays: [Panel] }
+    typealias Panel = SimulatorPanel
 
     var surfW: CGFloat = 0
     var surfH: CGFloat = 0
@@ -600,12 +600,10 @@ final class SimTile: NSView {
     }
 
     func showPanel(_ panel: Panel, clearPreviewRotation: Bool = false) {
-        let orientations = ["rot0": 0, "rot90": 1, "rot180": 2, "rot270": 3]
-        guard let uuid = panel.uniqueId, UUID(uuidString: uuid) != nil, panel.nativeSize.count == 2, panel.nativeSize.allSatisfy({ $0 > 0 }),
-              let turns = panel.currentOrientation.flatMap({ orientations[$0] }) else { return }
-        let size = (panel.nativeSize[0], panel.nativeSize[1])
-        let identity = uuid.uppercased()
-        let changedPanel = identity != panelIdentity || size != panelSize
+        guard let screen = panel.screen(foldable: foldable) else { return }
+        let turns = screen.turns
+        let size = (screen.nativeSize[0], screen.nativeSize[1])
+        let changedPanel = screen.uniqueId != panelIdentity || panel.displayId != activeDisplayID || size != panelSize
         let previousTurns = previewTurns
         // A successful orientation command only confirms the simulated sensor.
         // The app can stay locked, rotate later, or choose the opposite landscape.
@@ -613,9 +611,9 @@ final class SimTile: NSView {
         guard changedPanel || turns != panelTurns || (clearPreviewRotation && hasPreviewRotation) else { return }
         cancelContact()
         activeDisplayID = panel.displayId
-        panelIdentity = identity
+        panelIdentity = screen.uniqueId
         if foldable, changedPanel {
-            digitizer?.displayUUID = identity
+            digitizer?.displayUUID = screen.uniqueId
             digitizer?.prepare()
             awaitingPanelFrame = true
             panelIsCover = panel.primary ?? panelIsCover
@@ -647,15 +645,7 @@ final class SimTile: NSView {
     }
 
     nonisolated static func activePanel(in data: Data, foldable: Bool, pose: String? = nil) throws -> Panel? {
-        let records = try JSONDecoder().decode(PanelTable.self, from: data).displays
-        let active = records.filter { $0.backlightState == "activeOn" || $0.backlightState == "activeDimmed" }
-        // Screen Inspector may capture while the previous panel is still fading out.
-        // Background discovery without a confirmed posture still requires a single lit display.
-        if foldable, let pose {
-            return active.first { $0.primary == (pose == "closed") }
-        }
-        if active.count == 1 { return active.first }
-        return !foldable && records.count == 1 ? records.first : nil
+        try SimulatorPanel.active(in: data, foldable: foldable, pose: pose)
     }
 
     private func updateSimulatorPanel(_ now: TimeInterval) {
@@ -1002,8 +992,8 @@ final class SimTile: NSView {
     private func presentWiredFrame(_ contents: AnyObject, width: Int, height: Int, turns: Int) {
         let changedSize = surfW != CGFloat(width) || surfH != CGFloat(height)
         if turns != panelTurns || changedSize {
+            // Switching between video and a raw screenshot must preserve the user's preview offset.
             panelTurns = turns
-            manualTurns = 0
             needsLayout = true
             if !changedSize { onDisplayResize?() }
         }
@@ -1026,15 +1016,20 @@ final class SimTile: NSView {
         nextFrame = now + 1
         framePending = true
         let generation = displayGeneration
+        let previousTurns = lastWiredScreenshotTurns
         frames.async { [weak self] in
-            let result = Result { try phone.capture() }
+            let result = Result { try phone.capture(previousTurns: previousTurns) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.framePending = false
                 guard self.issueEditor == nil, self.displayGeneration == generation, self.lastWiredVideoFrame <= now else { return }
                 switch result {
                 case let .success(frame):
+                    self.lastWiredScreenshotTurns = frame.turns
                     self.presentWiredFrame(frame.image, width: frame.image.width, height: frame.image.height, turns: frame.turns)
+                case let .failure(error) where WiredIPhone.captureBusy(error):
+                    // Keep the last good surface (including its backing buffer) until the next tick.
+                    return
                 case let .failure(error):
                     self.nextFrame = ProcessInfo.processInfo.systemUptime + 3
                     self.rotatedScreen.contents = nil
@@ -1467,14 +1462,15 @@ final class SimTile: NSView {
         editor.onClose = { [weak self] in self?.endIssueAnnotation() }
         let target = wiredIPhone != nil || android != nil ? inventoryKey : udid.uppercased()
         let name = deviceName
-        editor.onSave = { [weak editor] note in
+        editor.onSave = { [weak self, weak editor] note in
             editor?.saving()
             DispatchQueue.global(qos: .userInitiated).async {
-                let saved = (try? draft.save(note: note, device: target, name: name)) != nil
-                DispatchQueue.main.async { [weak editor] in
-                    if saved {
+                let saved = try? draft.save(note: note, device: target, name: name)
+                DispatchQueue.main.async { [weak self, weak editor] in
+                    if let saved {
                         IssueInbox.shared.refreshIfVisible()
                         editor?.close()
+                        if let number = saved.number { self?.motion.issueSaved(number) }
                     } else {
                         editor?.failed()
                     }
@@ -2730,28 +2726,7 @@ extension Workspace: NSMenuDelegate {
         addPlatform("iOS · SimSlim", to: menu, choices: iOS, empty: iOSStatus, slim: true)
         let androidMenu = NSMenu()
         menu.addItem(withTitle: L("Android 模拟器"), action: nil, keyEquivalent: "").submenu = androidMenu
-        let startupStatus = ManagedAndroid.needsDownload ? L(" · 首次下载…") : L(" · 启动")
-        for profile in profiles {
-            let status = runningNames.contains(profile.avdName) ? L(" · 运行中") : startupStatus
-            let item = androidMenu.addItem(withTitle: profile.title + status,
-                                           action: #selector(selectManagedAndroid(_:)), keyEquivalent: "")
-            item.target = self
-            item.image = WorkbenchChrome.icon(profile.icon)
-            item.representedObject = profile
-            item.toolTip = L("首次使用时准备 Android 运行环境，启动后在工作台内显示画面。")
-        }
-        let slimMenu = NSMenu()
-        for profile in profiles where !runningNames.contains(profile.avdName) {
-            let item = slimMenu.addItem(withTitle: profile.title, action: #selector(selectManagedAndroid(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = profile
-            item.tag = 1
-            item.image = WorkbenchChrome.icon(profile.icon)
-            item.toolTip = L("启动后精简后台服务，保留动画、定位和同步。可从设备菜单恢复。")
-        }
-        if slimMenu.numberOfItems > 0 {
-            androidMenu.addItem(withTitle: L("内置设备 · 精简启动"), action: nil, keyEquivalent: "").submenu = slimMenu
-        }
+        addManagedAndroidDevices(to: androidMenu, runningNames: runningNames)
         androidMenu.addItem(.separator())
         addPlatform(L("本地 AVD · avdslim"), to: androidMenu, choices: android, empty: androidCatalogStatus, slim: true)
         guard !iOS.isEmpty || !android.isEmpty else { return }
@@ -2788,18 +2763,62 @@ extension Workspace: NSMenuDelegate {
         }
     }
 
-    @objc private func selectManagedAndroid(_ sender: NSMenuItem) {
-        guard let profile = sender.representedObject as? ManagedAndroid.Profile else { return }
-        if tiles.contains(where: { $0.android?.name == profile.avdName }) {
-            showManagedAndroid(profile)
-        } else {
-            startManagedAndroid(profile, slim: sender.tag == 1)
+    func addManagedAndroidDevices(to menu: NSMenu, runningNames: Set<String>) {
+        let profiles = ManagedAndroid.Profile.allCases
+        let running = profiles.filter { runningNames.contains($0.avdName) }
+        let stopped = profiles.filter { !runningNames.contains($0.avdName) }
+        let switchHint = L("切换模式请先关闭此模拟器，已安装的应用和数据会保留。")
+        func add(_ profile: ManagedAndroid.Profile, mode: ManagedAndroid.LaunchMode, to list: NSMenu,
+                 suffix: String = "", hint: String? = nil) {
+            let item = list.addItem(withTitle: profile.title + suffix, action: #selector(selectManagedAndroid(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = (profile, mode)
+            item.image = WorkbenchChrome.icon(profile.icon)
+            item.toolTip = hint ?? mode.detail
+        }
+        if !running.isEmpty {
+            menu.addItem(.sectionHeader(title: L("运行中 · 切换模式前请先关机")))
+            for profile in running {
+                let mode = profile.lastLaunchMode
+                let title: String?
+                if mode == .lowMemory, let memory = profile.lastLaunchMemoryMB {
+                    title = L("低内存 · \(memory) MB")
+                } else if mode == .minimal, let memory = profile.lastLaunchMemoryMB {
+                    title = L("极省内存 · \(memory) MB")
+                } else {
+                    title = mode?.title
+                }
+                add(profile, mode: mode ?? .lowMemory, to: menu, suffix: title.map { " · " + $0 } ?? "", hint: switchHint)
+            }
+        }
+        guard !stopped.isEmpty else { return }
+        menu.addItem(.sectionHeader(title: L("默认低内存 · 1.5 GB · 降低分辨率，关闭音频和相机")))
+        let suffix = ManagedAndroid.needsDownload ? L(" · 首次下载…") : L(" · 启动")
+        for profile in stopped { add(profile, mode: .lowMemory, to: menu, suffix: suffix) }
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: L("原始分辨率 · 保留音频和模拟摄像头")))
+        for mode in ManagedAndroid.LaunchMode.allCases where mode != .lowMemory {
+            if mode == .minimal { menu.addItem(.sectionHeader(title: L("轻量测试 · 大型应用可能卡顿"))) }
+            let list = NSMenu()
+            let group = menu.addItem(withTitle: mode.title, action: nil, keyEquivalent: "")
+            group.submenu = list
+            group.toolTip = mode.detail
+            for profile in stopped { add(profile, mode: mode, to: list) }
         }
     }
 
-    func startManagedAndroid(_ profile: ManagedAndroid.Profile, slim: Bool = false) {
+    @objc private func selectManagedAndroid(_ sender: NSMenuItem) {
+        guard let (profile, mode) = sender.representedObject as? (ManagedAndroid.Profile, ManagedAndroid.LaunchMode) else { return }
+        if tiles.contains(where: { $0.android?.name == profile.avdName }) {
+            showManagedAndroid(profile)
+        } else {
+            startManagedAndroid(profile, mode: mode)
+        }
+    }
+
+    func startManagedAndroid(_ profile: ManagedAndroid.Profile, mode: ManagedAndroid.LaunchMode) {
         guard launch.isEnabled, !managedAndroidPrompt else { return }
-        guard ManagedAndroid.needsApproval else { bootManagedAndroid(profile, slim: slim); return }
+        guard ManagedAndroid.needsApproval else { bootManagedAndroid(profile, mode: mode); return }
         guard let window else { return }
         let alert = NSAlert()
         alert.messageText = L("准备内置 Android 16")
@@ -2819,7 +2838,7 @@ extension Workspace: NSMenuDelegate {
             guard response == .alertFirstButtonReturn else { return }
             do {
                 try ManagedAndroid.approveDownload()
-                self.bootManagedAndroid(profile, slim: slim)
+                self.bootManagedAndroid(profile, mode: mode)
             } catch { self.presentError(error) }
         }
     }
@@ -2829,11 +2848,11 @@ extension Workspace: NSMenuDelegate {
         refreshDevices()
     }
 
-    private func bootManagedAndroid(_ profile: ManagedAndroid.Profile, slim: Bool) {
+    private func bootManagedAndroid(_ profile: ManagedAndroid.Profile, mode: ManagedAndroid.LaunchMode) {
         startDevice(L("正在准备 \(profile.title)…"), completion: { [weak self] in
             self?.pendingManagedProfile = profile
         }) { [weak self] in
-            _ = try ManagedAndroid.start(profile, slim: slim) { message in
+            _ = try ManagedAndroid.start(profile, mode: mode) { message in
                 DispatchQueue.main.async { self?.summary.stringValue = message }
             }
         }
@@ -2930,7 +2949,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         guard let workspace = window?.contentView as? Workspace else { pendingAndroidRequest = request; return }
         pendingAndroidRequest = nil
         window.makeKeyAndOrderFront(nil)
-        if request.setup { workspace.startManagedAndroid(request.profile) }
+        if request.setup { workspace.startManagedAndroid(request.profile, mode: request.mode) }
         else { workspace.showManagedAndroid(request.profile) }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -2961,15 +2980,18 @@ final class Delegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.dropFirst().first == "--start-managed-android" {
             do {
                 let args = CommandLine.arguments.dropFirst(2)
-                guard args.count <= 1, let profile = ManagedAndroid.Profile(rawValue: args.first ?? "phone") else {
-                    FileHandle.standardError.write(Data("Expected Android profile phone, tablet or fold.\n".utf8))
+                guard args.count <= 2, let profile = ManagedAndroid.Profile(rawValue: args.first ?? "phone"),
+                      let mode = ManagedAndroid.LaunchMode(rawValue: args.dropFirst().first ?? ManagedAndroid.LaunchMode.lowMemory.rawValue) else {
+                    FileHandle.standardError.write(Data("Expected [phone|tablet|fold] [low-memory|balanced|performance|minimal].\n".utf8))
                     exit(2)
                 }
-                var response = ["profile": profile.rawValue, "name": profile.title]
+                var response: [String: Any] = ["profile": profile.rawValue, "name": profile.title, "requested_mode": mode.rawValue]
                 if ManagedAndroid.needsDownload {
                     response["status"] = ManagedAndroid.needsApproval ? "approval_required" : "download_required"
                 } else {
-                    let device = try ManagedAndroid.start(profile)
+                    let device = try ManagedAndroid.start(profile, mode: mode)
+                    response["mode"] = profile.lastLaunchMode?.rawValue ?? "unknown"
+                    response["memory_mb"] = profile.lastLaunchMemoryMB
                     response["status"] = "ready"
                     response["device"] = "android:" + device.serial
                 }

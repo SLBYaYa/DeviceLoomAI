@@ -2,6 +2,43 @@ import CryptoKit
 import Foundation
 
 enum ManagedAndroid {
+    enum LaunchMode: String, CaseIterable {
+        case lowMemory = "low-memory", balanced, performance, minimal
+
+        var title: String {
+            switch self {
+            case .lowMemory: return L("低内存 · 1.5 GB")
+            case .minimal: return L("极省内存 · 1.25 GB（实验）")
+            case .balanced: return L("均衡 · 2 GB")
+            case .performance: return L("完整性能 · 4 GB")
+            }
+        }
+
+        var detail: String {
+            switch self {
+            case .lowMemory: return L("降低渲染分辨率并等比调整屏幕密度。关闭音频、相机和开机动画。原分辨率测试请选择均衡或完整性能。")
+            case .minimal: return L("仅用于轻量界面测试。降低分辨率，关闭音频和相机。大型应用可能启动缓慢或被回收。")
+            case .balanced: return L("适合日常开发。保留音频和模拟摄像头。")
+            case .performance: return L("适合视频和多任务测试。保留音频和模拟摄像头。")
+            }
+        }
+
+        var compact: Bool { self == .lowMemory || self == .minimal }
+
+        // High-resolution API 36 devices otherwise raise even an explicit 2048 MB to 4096 MB.
+        var options: [String] {
+            switch self {
+            case .lowMemory, .minimal:
+                return ["-memory", self == .minimal ? "1280" : "1536", "-lowram", "-no-audio",
+                        "-camera-back", "none", "-camera-front", "none", "-no-boot-anim"]
+            case .balanced:
+                return ["-memory", "2048", "-lowram", "-camera-back", "emulated", "-camera-front", "emulated"]
+            case .performance:
+                return ["-memory", "4096", "-camera-back", "emulated", "-camera-front", "emulated"]
+            }
+        }
+    }
+
     enum Profile: String, CaseIterable {
         case phone, tablet, fold
 
@@ -27,6 +64,35 @@ enum ManagedAndroid {
             return "DeviceLoomAI_Android_16_" + variant + ManagedAndroid.rootID
         }
 
+        // The emulator writes one argument per line. Only label launches we recognize,
+        // including when the workbench reconnects to an already running device.
+        private var launchArguments: [String] {
+            let file = ManagedAndroid.avds.appendingPathComponent("\(avdName).avd/emu-launch-params.txt")
+            guard let params = try? String(contentsOf: file, encoding: .utf8) else { return [] }
+            return params.split(whereSeparator: \.isNewline).map(String.init)
+        }
+
+        var lastLaunchMode: LaunchMode? {
+            let args = launchArguments
+            return LaunchMode.allCases.first { args.suffix($0.options.count).elementsEqual($0.options) }
+        }
+
+        var lastLaunchMemoryMB: Int? {
+            // Some emulator builds silently raise a small RAM request.
+            let file = ManagedAndroid.avds.appendingPathComponent("\(avdName).avd/hardware-qemu.ini")
+            if let ini = try? String(contentsOf: file, encoding: .utf8) {
+                for line in ini.split(whereSeparator: \.isNewline) where line.hasPrefix("hw.ramSize") {
+                    let parts = line.split(separator: "=", maxSplits: 1)
+                    if parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == "hw.ramSize" {
+                        return Int(parts[1].trimmingCharacters(in: .whitespaces))
+                    }
+                }
+            }
+            let args = launchArguments
+            guard let i = args.lastIndex(of: "-memory"), i + 1 < args.count else { return nil }
+            return Int(args[i + 1])
+        }
+
         static func matching(_ name: String) -> Self? {
             // Recognize devices launched from another workspace, but only reuse an exact AVD name.
             let prefix = "DeviceLoomAI_Android_16_"
@@ -42,21 +108,23 @@ enum ManagedAndroid {
         }
 
         // Hardware properties from the SDK's Pixel Tablet and Pixel 9 Pro Fold profiles.
-        var hardware: String {
+        // Scale both physical pixels and density to preserve the app's layout in dp.
+        // Keep the Fold's cover display and hinge in the same pixel coordinate space.
+        func hardware(compact: Bool) -> String {
             switch self {
             case .phone:
                 return """
-                hw.lcd.width=1080
-                hw.lcd.height=2400
-                hw.lcd.density=420
+                hw.lcd.width=\(compact ? 720 : 1080)
+                hw.lcd.height=\(compact ? 1600 : 2400)
+                hw.lcd.density=\(compact ? 280 : 420)
                 """
             case .tablet:
                 return """
                 hw.device.name=pixel_tablet
                 hw.device.manufacturer=Google
-                hw.lcd.width=2560
-                hw.lcd.height=1600
-                hw.lcd.density=320
+                hw.lcd.width=\(compact ? 1920 : 2560)
+                hw.lcd.height=\(compact ? 1200 : 1600)
+                hw.lcd.density=\(compact ? 240 : 320)
                 hw.sensor.hinge=no
                 hw.sensors.orientation=yes
                 vm.heapSize=192M
@@ -65,11 +133,11 @@ enum ManagedAndroid {
                 return """
                 hw.device.name=pixel_9_pro_fold
                 hw.device.manufacturer=Google
-                hw.lcd.width=2076
-                hw.lcd.height=2152
-                hw.lcd.density=390
-                hw.displayRegion.0.1.width=1080
-                hw.displayRegion.0.1.height=2424
+                hw.lcd.width=\(compact ? 1384 : 2076)
+                hw.lcd.height=\(compact ? 1434 : 2152)
+                hw.lcd.density=\(compact ? 260 : 390)
+                hw.displayRegion.0.1.width=\(compact ? 720 : 1080)
+                hw.displayRegion.0.1.height=\(compact ? 1616 : 2424)
                 hw.displayRegion.0.1.xOffset=0
                 hw.displayRegion.0.1.yOffset=0
                 hw.sensors.orientation=yes
@@ -77,7 +145,7 @@ enum ManagedAndroid {
                 hw.sensor.hinge.count=1
                 hw.sensor.hinge.type=1
                 hw.sensor.hinge.sub_type=1
-                hw.sensor.hinge.areas=1038-0-0-2152
+                hw.sensor.hinge.areas=\(compact ? 692 : 1038)-0-0-\(compact ? 1434 : 2152)
                 hw.sensor.hinge.defaults=180
                 hw.sensor.hinge.ranges=0-180
                 hw.sensor.hinge.resizable.config=1
@@ -92,6 +160,7 @@ enum ManagedAndroid {
 
     struct Request {
         let profile: Profile
+        let mode: LaunchMode
         let setup: Bool
 
         init?(url: URL) {
@@ -100,13 +169,16 @@ enum ManagedAndroid {
                   parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil,
                   ["/setup", "/show"].contains(parts.path) else { return nil }
             setup = parts.path == "/setup"
-            if let query = parts.queryItems {
-                guard query.count == 1, query[0].name == "profile", let name = query[0].value,
-                      let selected = Profile(rawValue: name) else { return nil }
-                profile = selected
-            } else {
-                profile = .phone
+            var fields: [String: String] = [:]
+            for item in parts.queryItems ?? [] {
+                guard item.name == "profile" || (setup && item.name == "mode"),
+                      let value = item.value, fields[item.name] == nil else { return nil }
+                fields[item.name] = value
             }
+            guard let profile = Profile(rawValue: fields["profile"] ?? Profile.phone.rawValue),
+                  let mode = LaunchMode(rawValue: fields["mode"] ?? LaunchMode.lowMemory.rawValue) else { return nil }
+            self.profile = profile
+            self.mode = mode
         }
     }
 
@@ -174,7 +246,8 @@ enum ManagedAndroid {
         try Data().write(to: approval, options: .atomic)
     }
 
-    static func start(_ profile: Profile = .phone, slim: Bool = false, report: @escaping (String) -> Void = { _ in }) throws -> AndroidDevice {
+    static func start(_ profile: Profile = .phone, mode: LaunchMode = .lowMemory,
+                      report: @escaping (String) -> Void = { _ in }) throws -> AndroidDevice {
         let avdName = profile.avdName
         let lease = try DeviceTools.Lease("start", directory: root, wait: true)
         return try withExtendedLifetime(lease) {
@@ -182,21 +255,40 @@ enum ManagedAndroid {
                 return try AndroidDevice.waitForAVD(named: avdName)
             }
             let engine = try installedSDK ?? downloadSDK(report: report)
-            try prepareAVD(profile)
+            let config = try prepareAVD(profile)
             let executable = engine.appendingPathComponent("emulator/emulator").path
             let environment = ["ANDROID_HOME": engine.path, "ANDROID_SDK_ROOT": engine.path, "ANDROID_AVD_HOME": avds.path]
-            report(L("正在启动 \(profile.title)…"))
-            // Start from the persistent disks so an incompatible Quick Boot snapshot cannot crash the emulator.
-            let started = try AndroidDevice.bootStockAVD(avdName, executable: executable,
-                                                  options: ["-accel", "on", "-gpu", "host", "-no-snapshot"],
-                                                  environment: environment)
-            // Reusing a running device above never changes its background services.
-            if slim {
-                report(L("正在精简后台服务…"))
-                let deviceLease = try DeviceTools.Lease("android:" + started.serial)
-                _ = try withExtendedLifetime(deviceLease) { try started.resources(.slim) }
+            report(L("正在启动 \(profile.title)…") + " · " + mode.title)
+            // Apply the budget only to this cold boot. Keep the data partition and
+            // leave persistent guest service changes to the explicit avdslim action.
+            func boot(_ options: [String]) throws -> AndroidDevice {
+                try AndroidDevice.bootStockAVD(avdName, executable: executable,
+                    options: ["-accel", "on", "-gpu", "host", "-no-snapshot"] + options,
+                    environment: environment)
             }
-            return started
+            guard mode.compact else { return try boot(mode.options) }
+
+            // The emulator reads display geometry at startup. Use the same disk and
+            // AVD identity, and leave custom profiles and unrelated settings alone.
+            let native = try String(contentsOf: config, encoding: .utf8)
+            let compact = native.replacingOccurrences(of: profile.hardware(compact: false),
+                                                      with: profile.hardware(compact: true))
+            if compact != native { try compact.write(to: config, atomically: true, encoding: .utf8) }
+            defer {
+                if compact != native, (try? String(contentsOf: config, encoding: .utf8)) == compact {
+                    try? native.write(to: config, atomically: true, encoding: .utf8)
+                }
+            }
+            do {
+                return try boot(mode.options)
+            } catch where mode == .minimal {
+                // Only retry a rejected RAM budget. A locked AVD or another
+                // startup failure must not trigger a second emulator process.
+                let rejection = #"(?i)(invalid|minimum|unsupported|out of range)[^\n]*(\bram\b|memory size|-memory)|(?:ram size|memory size|-memory)[^\n]*(minimum|too (?:low|small)|at least|out of range|must be|between)"#
+                guard error.localizedDescription.range(of: rejection, options: .regularExpression) != nil else { throw error }
+                report(L("当前模拟器需要更大内存，正在使用 1.5 GB 重试…"))
+                return try boot(LaunchMode.lowMemory.options)
+            }
         }
     }
 
@@ -260,7 +352,7 @@ enum ManagedAndroid {
                                                 "--output", zip.path, archive.url])
     }
 
-    private static func prepareAVD(_ profile: Profile) throws {
+    private static func prepareAVD(_ profile: Profile) throws -> URL {
         let avdName = profile.avdName
         let deviceFolder = avds.appendingPathComponent(avdName + ".avd", isDirectory: true)
         try files.createDirectory(at: deviceFolder, withIntermediateDirectories: true)
@@ -278,7 +370,7 @@ enum ManagedAndroid {
             hw.gpu.mode=host
             hw.keyboard=yes
             hw.mainKeys=no
-            \(profile.hardware)
+            \(profile.hardware(compact: false))
             hw.initialOrientation=Portrait
             disk.dataPartition.size=6G
             fastboot.forceFastBoot=yes
@@ -291,8 +383,15 @@ enum ManagedAndroid {
 
             """
             try Data(values.utf8).write(to: config, options: .atomic)
+        } else {
+            // Repair an interrupted launch before switching back to native pixels.
+            let previous = try String(contentsOf: config, encoding: .utf8)
+            let native = previous.replacingOccurrences(of: profile.hardware(compact: true),
+                                                       with: profile.hardware(compact: false))
+            if previous != native { try native.write(to: config, atomically: true, encoding: .utf8) }
         }
         let registration = "avd.ini.encoding=UTF-8\npath=\(deviceFolder.path)\ntarget=android-36\n"
         try Data(registration.utf8).write(to: avds.appendingPathComponent(avdName + ".ini"), options: .atomic)
+        return config
     }
 }

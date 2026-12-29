@@ -25,6 +25,35 @@ import IOSurface
         tile.showPanel(panel("rot90"))
         guard tile.labTurns == 1 else { throw DeviceTools.failure("Delayed sensor response left the screen inverted") }
 
+        // iPadOS 17.2 and 26.5 report an orientation and size, but no display UUID.
+        let ipad = SimTile(device: nil, name: "Tablet QA", udid: UUID().uuidString, index: 2, isPad: true)
+        ipad.surfW = 1668
+        ipad.surfH = 2388
+        for (rotation, expected) in [("rot270", 3), ("rot0", 0), ("rot90", 1), ("rot180", 2)] {
+            let snapshot = Data("""
+            {"displays":[{"nativeSize":[1668,2388],"displayId":1,"primary":true,
+                          "backlightState":"unknown","currentOrientation":"\(rotation)"}]}
+            """.utf8)
+            guard let screen = try SimTile.activePanel(in: snapshot, foldable: false),
+                  try SimTile.activePanel(in: snapshot, foldable: true) == nil else {
+                throw DeviceTools.failure("An unlit or unknown Duo panel must not be selected")
+            }
+            let point = CGPoint(x: 0.25, y: 0.75)
+            guard let preview = screen.screen(foldable: false), preview.turns == expected,
+                  preview.native(point.x, point.y) == LabGesture.rotate(point, by: -expected),
+                  screen.screen(foldable: true) == nil else {
+                throw DeviceTools.failure("Shared and local touch coordinates disagree on \(rotation)")
+            }
+            ipad.refreshSimulatorOrientation(screen)
+            guard ipad.labTurns == expected, ipad.activeDisplayID == 1,
+                  ipad.isDeviceLandscape == (expected % 2 != 0) else {
+                throw DeviceTools.failure("A single iPad display without a UUID ignored \(rotation)")
+            }
+        }
+        ipad.showPanel(SimTile.Panel(nativeSize: [0, 0], displayId: 1, primary: true,
+                                     currentOrientation: "rot0", backlightState: "unknown", uniqueId: nil))
+        guard ipad.labTurns == 2 else { throw DeviceTools.failure("Invalid screen size changed the rotation") }
+
         let switching = Data("""
         {"displays":[
           {"nativeSize":[1398,2034],"displayId":1,"primary":true,"currentOrientation":"rot0","backlightState":"activeOn"},

@@ -59,9 +59,9 @@ class Frames:
                 issue = await asyncio.to_thread(_render, folder, mark, image[offset:])
                 if not active():
                     raise ValueError("画面已过期，请重新标注。")
-                (Path(folder) / issue).rename(root / issue)
-                self.submitted = {key: issue}
-                return issue
+                number = await asyncio.to_thread(issue_annotations.publish_shared, Path(folder) / issue, active)
+                self.submitted = {key: (issue, number)}
+                return issue, number
         finally:
             self.saving = False
 

@@ -72,9 +72,11 @@ class SharedFeedback(unittest.IsolatedAsyncioTestCase):
         frames.remember("frame.1", self.device, "Fold", b"jpeg"+png, offset=4)
         mark = dict(device=self.device,frame="frame.1",note="中文标注",x=.25,y=.8)
         with TemporaryDirectory() as folder,patch.object(issue_annotations,"ROOT",Path(folder)):
-            issue = await frames.submit(mark,True,lambda:True)
-            self.assertEqual(await frames.submit(mark,True,lambda:True),issue)
+            issue, number = await frames.submit(mark,True,lambda:True)
+            self.assertEqual(number, 1)
+            self.assertEqual(await frames.submit(mark,True,lambda:True),(issue, number))
             item,shot = issue_annotations.get(issue)
+            self.assertEqual(item["issue_number"], number)
             self.assertEqual((item["status"],item["source"],item["note"]),("pending","guest","中文标注"))
             self.assertEqual((item["x"],item["y"],item["name"]),(.25,.8,"Fold"))
             self.assertNotEqual(png,shot)

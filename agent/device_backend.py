@@ -164,10 +164,32 @@ async def capture(run, device):
                 display = await simulator_display_args(device)
                 await run("xcrun", "simctl", "io", target, "screenshot", "--type=png", *display, str(path))
             else:
-                await run("xcrun", "devicectl", "device", "capture", "screenshot", "--device", target, "--destination", str(path))
+                for attempt in range(3):
+                    try:
+                        await run("xcrun", "devicectl", "device", "capture", "screenshot",
+                                  "--device", target, "--destination", str(path), "--timeout", "5")
+                        break
+                    except ValueError as exc:
+                        if attempt == 2 or "CoreDeviceError" not in str(exc) or "25003" not in str(exc):
+                            raise
+                        await asyncio.sleep((0.12, 0.25)[attempt])
             data = path.read_bytes()
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError("Device did not return a PNG screenshot")
+    if kind == "iphone":
+        # Use the same pixel order as the desktop for shared screens and issue pins.
+        # Source-only installs and older preview helpers can still return the original.
+        try:
+            from dashboard_preview import PREVIEW
+        except ImportError:
+            return data
+        if os.access(PREVIEW, os.X_OK):
+            try:
+                oriented = await run(str(PREVIEW), "orient-iphone", target, input_data=data, timeout=4)
+                if oriented.startswith(b"\x89PNG\r\n\x1a\n"):
+                    return oriented
+            except (OSError, ValueError, asyncio.TimeoutError):
+                pass
     return data
 
 

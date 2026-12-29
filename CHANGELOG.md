@@ -2,6 +2,13 @@
 
 [Back to README](README.md) · [Download the latest release](https://github.com/SLBYaYa/DeviceLoomAI/releases/latest)
 
+## [v0.4.5](https://github.com/SLBYaYa/DeviceLoomAI/releases/tag/v0.4.5)
+
+- **iPad rotation** now works when a single-screen simulator reports its orientation without a display UUID. The workbench and shared preview use the same screen information to keep the frame and touch coordinates aligned.
+- **USB iPhone and iPad screenshots** use device orientation when available. If another capture is in progress, DeviceLoomAI retries briefly before reporting a failure.
+- **[Built-in Android devices](README.md#quick-start)** start in Low Memory mode with 1536 MB of guest RAM, reduced resolution and matching display density. Balanced and Full Performance keep native resolution, audio and cameras. Minimal requests 1280 MB for light UI checks and may stall on larger apps. Shut down a running emulator before switching modes. Installed apps and data are preserved.
+- **[Issue numbers](README.md#issue-annotations-and-agent-workflow)** stay with each report on this Mac. Search by number, copy it from the inbox, or use it with an MCP agent. Shared annotations return the new number. **Deferred** keeps a report out of automatic claims. Reconnect your MCP client after updating.
+
 ## [v0.4.4](https://github.com/SLBYaYa/DeviceLoomAI/releases/tag/v0.4.4)
 
 - **[Issues](README.md#issue-annotations-and-agent-workflow)** is available from the workbench toolbar. Update a report in place or select several in the filtered list. Batch actions skip reports claimed by an agent. Confirming deletion moves the reports and their screenshots to the Trash.

@@ -10,11 +10,11 @@ When the same screen behaves differently on iOS and Android, compare requests, r
 
 [Download the latest release for macOS on Apple silicon](https://github.com/SLBYaYa/DeviceLoomAI/releases/latest) · [Version history](CHANGELOG.md)
 
-## What's new in [v0.4.4](CHANGELOG.md)
+## What's new in [v0.4.5](CHANGELOG.md)
 
-- **[Issues](#issue-annotations-and-agent-workflow)** opens from the workbench toolbar. Click a status to update one report, or select several to change their status or move them to the Trash.
-- **Codex and other MCP agents** can file an issue with a marked screenshot during a test and update its status through retesting. Reconnect your MCP client after upgrading to load the new tools.
-- **Device previews** follow iOS display orientation changes, including a 180° turn. Android previews prioritize the device you are using, and small trackpad movements no longer trigger accidental taps as a scroll ends.
+- **iPad rotation** keeps the picture, frame and taps aligned in the workbench and shared previews, including on iOS 17.2 and 26.5 simulators.
+- **[Android startup modes](#quick-start)** default to Low Memory on built-in phones, tablets and foldables. Choose Balanced or Full Performance for native resolution, audio and cameras. Minimal is experimental.
+- **[Issue numbers](#issue-annotations-and-agent-workflow)** let you ask an agent to look up or update a report by number. Set an issue to **Deferred** to keep it out of automatic claims.
 
 ## Features
 
@@ -25,7 +25,7 @@ When the same screen behaves differently on iOS and Android, compare requests, r
 - Choose **Start Device → Android Emulators → Built-in Pixel Tablet** to launch the Android tablet. The tablet, Android 16 phone, and Pixel 9 Pro Fold share one Android runtime and keep separate apps and data. DeviceLoomAI reuses compatible SDK components or downloads them on first use. [Device setup](docs/DEVICES.md)
 - iPad simulators require Xcode and an installed iOS Simulator runtime. Launch an existing iPad from **Start Device → Standard Boot → iOS**. With SimSlim installed, choose **Start Device → Create iOS Simulator…** and select a runtime and an iPad model to create one.
 - Use the card’s top-right controls or **Device Actions (•••) → Fold Posture** to switch between closed, half-open, and open. In the grid, tablets and unfolded devices use two phone columns when space allows. Folding a Pixel 9 Pro Fold or iPhone Duo to its cover display returns it to one column. Screenshots follow the active display.
-- An MCP agent can call `start_managed_android` with `profile` set to `phone` (default), `tablet`, or `fold`. After claiming the returned device ID, call `set_fold_posture` with `closed`, `half-open`, or `open` to test layout changes.
+- An MCP agent can call `start_managed_android` with `profile` set to `phone` (default), `tablet`, or `fold` and `mode` set to `low-memory` (default), `balanced`, `performance`, or `minimal` (experimental). After claiming the returned device ID, call `set_fold_posture` with `closed`, `half-open`, or `open` to test layout changes.
 - Launch iOS simulators with SimSlim or use avdslim for low-memory Android launches and background resource reduction. Inspect memory usage and restore defaults on both platforms. Measured memory usage on one iOS 18.6 simulator fell from 2.48 GiB to 1.27 GiB, a reduction of about 49%. [Benchmark conditions](STATUS.md)
 
 ### Share the dashboard on a LAN
@@ -111,7 +111,22 @@ open build/DeviceLoomAI.app
 
 The setup script installs any missing sim-use and SimSlim CLIs through Homebrew. If avdslim is missing or outdated, it downloads the official release, verifies its SHA-256 checksum, and installs it in `build/tools`. The script reuses compatible tools already on your Mac. If a resource management tool fails to install, you can still install the workbench and add the tool later using the links below. If Homebrew asks you to trust a third-party tap, follow its prompt and rerun setup.
 
-Choose **Start Device → iOS · SimSlim** or **Android Emulators → Local AVD · avdslim** for a lighter launch. **Android Emulators → Built-in devices · Slim start** applies background service reductions to a newly started built-in device. Already running devices keep their current settings. Use the device card’s memory and services menu to inspect usage or restore defaults if a test requires a disabled service. For Android element targeting and Unicode input, initialize the sim-use UI bridge from the device menu.
+Under **Start Device → Android Emulators**, select a built-in phone, tablet or foldable to start in **Low Memory** mode. For audio or camera tests, choose **Balanced** or **Full Performance** first, then select the device.
+
+| Startup mode | Android RAM | Audio and cameras | Best for |
+| --- | --- | --- | --- |
+| Low Memory (default) | 1.5 GB | Off | Running several devices together |
+| Balanced | 2 GB | Audio and emulated cameras | Everyday development |
+| Full Performance | 4 GB | Audio and emulated cameras | Video and multitasking |
+| Minimal (experimental) | 1.25 GB target | Off | Light UI checks only |
+
+All modes run headless with host GPU acceleration. These RAM figures apply to Android. macOS also accounts for graphics buffers and emulator overhead. **Minimal** requests 1280 MB, below the [documented minimum of 1536 MB](https://developer.android.com/studio/run/emulator-commandline). Some emulators increase it automatically. DeviceLoomAI retries at 1536 MB if the emulator explicitly rejects the smaller budget. Check the running-device menu for the effective RAM.
+
+Low Memory and Minimal skip the boot animation and scale pixels and density together to keep a similar layout. The built-in phone renders at 720 × 1600, the tablet at 1920 × 1200 and the foldable at 1384 × 1434 inside or 720 × 1616 outside. On Minimal, heavy apps may stall during launch or lose background state. Use **Balanced** or **Full Performance** for native screenshots, display checks or heavier workloads.
+
+To switch modes, shut down that emulator and start it in the desired mode. Installed apps and data stay on the device. Selecting a running device reconnects to it without changing its settings.
+
+For other devices, choose **Start Device → iOS · SimSlim** or **Android Emulators → Local AVD · avdslim** for a lighter launch. Use the device card’s memory and services menu to inspect usage, reduce background services or restore settings. For Android element targeting and Unicode input, initialize the sim-use UI bridge from the device menu.
 
 For MCP clients, configure `build/agent-venv/bin/python` and `agent/server.py` as a stdio server using absolute paths. The workbench's development agent panel can generate editor configurations. For Codex CLI, run the following from the repository root.
 
@@ -135,7 +150,11 @@ Hot refresh was verified on an iOS simulator. [Test results](docs/NATIVE_DEBUG.m
 
 Codex and other MCP agents can file defects directly in **Issues** during a test. Ask the agent to reproduce the problem and call `create_issue_annotation` on the claimed device while the problem is visible. DeviceLoomAI captures the current screen, marks the location, and keeps the report on this Mac. Identical submissions for an open agent issue return its existing ID. Reconnect existing MCP clients after updating.
 
-> Test the profile screen in portrait and landscape. File each confirmed layout defect in DeviceLoomAI with steps, expected and actual results. Return the issue IDs and leave the issues unclaimed.
+> Test the profile screen in portrait and landscape. File each confirmed layout defect in DeviceLoomAI with steps, expected and actual results. Return the issue numbers and leave the issues unclaimed.
+
+Each issue has a permanent number on this Mac. Click **#12** to copy it, search for **12** or **#12**, or ask your agent to “Show me the screenshot for #12” or “Mark #12 as Deferred.” Existing reports get numbers in creation order. Deleting a report never frees its number for reuse.
+
+**Deferred** keeps the issue and screenshot out of automatic claims. Reopen it by setting **To fix** or ask the agent to pick it up by number. For explicit status changes to unclaimed reports, agents can call `set_issue_annotation_status("#12", "deferred")`. Claimed reports still require the owning batch.
 
 1. Click the **Annotate Issue** speech bubble between the eye and the menu below the device. Click the affected spot on the preview, write a description, and save it. You can also use **Device Actions → Agent → Annotate Issue**.
 2. Open **Issues** from the top toolbar. Filter by device or status and click a thumbnail to see the marked screenshot. Click a row’s status to track **To fix → Reproduced → Fixing → To retest → Done**. Use the checkboxes, Command-click, Shift-click, or **Select All** to select issues in the filtered list. **Set Status** and **Delete Selected** apply to the selection and skip issues claimed by an agent. Confirming deletion moves the selected reports and screenshots to the Trash.

@@ -1,4 +1,6 @@
+import asyncio
 import json
+import shutil
 import struct
 import sys
 import tempfile
@@ -11,6 +13,7 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
 import server
 import dashboard_preview
+from mcp.server.fastmcp.exceptions import ToolError
 
 
 class AgentReportTest(unittest.IsolatedAsyncioTestCase):
@@ -60,6 +63,7 @@ class AgentReportTest(unittest.IsolatedAsyncioTestCase):
         reply = await server.create_issue_annotation(**self.report)
         self.capture.assert_awaited_once_with(server.run, self.device)
         key = reply["issue_id"]
+        self.assertEqual(reply["issue_number"], 1)
         self.assertTrue(reply["created"])
         self.assertEqual(reply["status"], "pending")
         row, = await server.list_issue_annotations(device=self.device)
@@ -72,10 +76,12 @@ class AgentReportTest(unittest.IsolatedAsyncioTestCase):
         for text in [*self.report["steps"], self.report["expected"], self.report["actual"], self.report["app"]]:
             self.assertIn(text, batch["document_markdown"])
         duplicate = await server.create_issue_annotation(**self.report)
+        self.assertEqual(duplicate["issue_number"], 1)
         self.assertEqual((duplicate["created"], duplicate["issue_id"], duplicate["claimed"]), (False, key, True))
         self.assertEqual(len(await server.list_issue_annotations()), 1)
         await server.update_issue_annotation_status(batch["batch_id"], key, "done")
         again = await server.create_issue_annotation(**self.report)
+        self.assertEqual(again["issue_number"], 2)
         self.assertTrue(again["created"])
         self.assertNotEqual(again["issue_id"], key)
         self.assertEqual(len(await server.list_issue_annotations()), 2)
@@ -95,6 +101,88 @@ class IssueAnnotationsTest(unittest.IsolatedAsyncioTestCase):
         }))
         (folder / "annotated.png").write_bytes(server.issue_annotations.PNG_HEADER)
         return issue
+
+    async def test_backfill_stable_numbers_before_filters_and_never_recycle(self):
+        store = server.issue_annotations
+        first = self.new_issue()
+        def add(date):
+            key = str(uuid4())
+            folder = store.ROOT / key
+            folder.mkdir()
+            (folder / "issue.json").write_text(json.dumps(dict(id=key, created_at=date, device="android:emulator-5556",
+                                                              name="Phone", note="test")))
+            (folder / "annotated.png").write_bytes(store.PNG_HEADER)
+            return key
+        newest = add("2026-10-01")
+        middle = add("2026-01-01")
+        rows = await asyncio.gather(*(server.list_issue_annotations(device="android:emulator-5556", limit=1)
+                                      for _ in range(5)))
+        self.assertTrue(all(page[0]["issue_number"] == 3 for page in rows))
+        for ref, key in [(1, first), ("#2", middle), ("3", newest), (middle, middle)]:
+            self.assertEqual(json.loads((await server.get_issue_annotation(ref))[0])["id"], key)
+        shutil.rmtree(store.ROOT / newest)
+        other = add("2025-01-01")
+        self.assertEqual(store.get(4)[0]["id"], other)
+        self.assertEqual(store.get(first)[0]["issue_number"], 1)
+        for bad in ("#3", 0, True, 1.5, "1.0", "#-1", "#", "../1", "#1abc", "1"*5000):
+            with self.assertRaises(ValueError):
+                store.get(bad)
+        with self.assertRaises(ValueError):
+            await server.claim_issue_annotations([middle, "#2"])
+        batch = await server.claim_issue_annotations(["#2", 1])
+        self.assertEqual(batch["issue_ids"], [middle, first])
+        self.assertEqual(batch["issue_numbers"], [2, 1])
+        self.assertIn("## #2", batch["document_markdown"])
+        await server.complete_issue_annotations(batch["batch_id"], ["#2"])
+        self.assertEqual(store.get(middle)[0]["status"], "done")
+        self.assertEqual(store.get(1)[0]["status"], "in_progress")
+
+    async def test_defer_by_number_skips_automatic_work_and_can_resume(self):
+        issue = self.new_issue()
+        tools = {t.name: t for t in await server.mcp.list_tools()}
+        self.assertIn("deferred", str(tools["update_issue_annotation_status"].inputSchema))
+        self.assertIn("set_issue_annotation_status", tools)
+        batch = await server.claim_issue_annotations(["#1"])
+        with self.assertRaises(ValueError):
+            await server.set_issue_annotation_status(1, "pending")
+        update = await server.update_issue_annotation_status(batch["batch_id"], "#1", "deferred")
+        self.assertEqual((update["issue_number"], update["issue_id"]), (1, issue))
+        row, = await server.list_issue_annotations(status="deferred")
+        self.assertFalse(row["claimed"])
+        with self.assertRaises(ValueError):
+            await server.claim_issue_annotations()
+        with self.assertRaises(ValueError):
+            await server.update_issue_annotation_status(batch["batch_id"], issue, "done")
+        resumed = await server.claim_issue_annotations([1])
+        await server.release_issue_annotations(resumed["batch_id"])
+        self.assertEqual(json.loads((await server.get_issue_annotation("1"))[0])["status"], "deferred")
+        await server.mcp.call_tool("set_issue_annotation_status", {"issue_id": "#1", "status": "pending"})
+        self.assertEqual((await server.claim_issue_annotations())["issue_ids"], [issue])
+
+    async def test_mcp_rejects_coercion_and_never_redirects_a_deleted_number(self):
+        issue = self.new_issue()
+        for ref in (True, 1.0, "#0", "#1a"):
+            with self.assertRaises(ToolError):
+                await server.mcp.call_tool("set_issue_annotation_status", {"issue_id": ref, "status": "deferred"})
+        row, = await server.list_issue_annotations()
+        self.assertEqual(row["status"], "pending")
+        shutil.rmtree(server.issue_annotations.ROOT / issue)
+        with self.assertRaises(ValueError):
+            await server.set_issue_annotation_status("#1", "reproduced")
+
+    async def test_deferred_item_is_excluded_from_remaining_batch(self):
+        first = self.new_issue()
+        root = server.issue_annotations.ROOT
+        second = str(uuid4())
+        shutil.copytree(root / first, root / second)
+        (root / second / "issue.json").write_text(json.dumps(dict(id=second, created_at="2026-10-01",
+                                                                 device="android:emulator-5556", name="QA", note="test")))
+        batch = await server.claim_issue_annotations([1, 2])
+        result = await server.update_issue_annotation_status(batch["batch_id"], 2, "deferred")
+        self.assertEqual(result["remaining_numbers"], [1])
+        await server.complete_issue_annotations(batch["batch_id"])
+        self.assertEqual(server.issue_annotations.get(2)[0]["status"], "deferred")
+        self.assertEqual(server.issue_annotations.get(1)[0]["status"], "done")
 
     async def test_mcp_workflow_guidance_and_progress(self):
         issue = self.new_issue()

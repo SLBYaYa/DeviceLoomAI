@@ -33,6 +33,29 @@ class DeviceLockContracts(unittest.TestCase):
 
 
 class DeviceAdapters(unittest.IsolatedAsyncioTestCase):
+    async def test_usb_capture_normalizes_the_original_frame_for_sharing_and_annotations(self):
+        target = "00008100-0123456789ABCDEF"
+        raw = b"\x89PNG\r\n\x1a\npanel"
+        upright = b"\x89PNG\r\n\x1a\nlandscape"
+        attempts = 0
+        async def run(*args, **kwargs):
+            nonlocal attempts
+            if args[0] == "xcrun":
+                self.assertEqual(args[args.index("--device") + 1], target)
+                attempts += 1
+                if attempts == 1:
+                    raise ValueError("com.apple.dt.CoreDeviceError error 25003 (0x61AB)")
+                Path(args[args.index("--destination") + 1]).write_bytes(raw)
+                return b""
+            self.assertEqual(args[1:], ("orient-iphone", target))
+            self.assertEqual(kwargs["input_data"], raw)
+            return upright
+        with patch("dashboard_preview.PREVIEW", Path(sys.executable)):
+            self.assertEqual(await capture(run, "iphone:" + target), upright)
+            self.assertEqual(attempts, 2)
+        with patch("dashboard_preview.PREVIEW", Path("/missing/preview")):
+            self.assertEqual(await capture(run, "iphone:" + target), raw)
+
     async def test_fold_capture_retries_with_the_lit_external_panel(self):
         image = b"\x89PNG\r\n\x1a\nouter"
         run = AsyncMock(side_effect=[b"[Warning] Multiple displays were found\n" + image,

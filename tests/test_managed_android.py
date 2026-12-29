@@ -12,6 +12,38 @@ if find_spec("mcp"):
 
 @unittest.skipUnless(find_spec("mcp"), "requires the agent environment")
 class ManagedAndroidTests(unittest.IsolatedAsyncioTestCase):
+    async def test_running_device_keeps_its_mode_without_restarting(self):
+        executable = Path("/Test/DeviceLoomAI.app/Contents/MacOS/DeviceLoomAI")
+        result = {"status": "ready", "profile": "fold", "device": "android:emulator-5556",
+                  "mode": "low-memory", "requested_mode": "performance"}
+        run = AsyncMock(return_value=json.dumps(result).encode())
+        with patch.object(server.sys, "platform", "darwin"), patch.object(
+            server, "managed_android_executable", return_value=executable
+        ), patch.object(server, "run", run):
+            response = await server.start_managed_android(show_in_workbench=False, profile="fold", mode="performance")
+        self.assertEqual(response["mode"], "low-memory")
+        self.assertIn("Shut it down", response["message"])
+        run.assert_awaited_once_with(str(executable), "--start-managed-android", "fold", "performance", timeout=1800)
+
+    async def test_optional_mode_reaches_cli_and_first_download(self):
+        executable = Path("/Test/DeviceLoomAI.app/Contents/MacOS/DeviceLoomAI")
+        for profile, mode in (("phone", "balanced"), ("fold", "performance"), ("tablet", "minimal")):
+            result = {"profile": profile, "status": "approval_required"}
+            run = AsyncMock(side_effect=[json.dumps(result).encode(), b""])
+            with patch.object(server.sys, "platform", "darwin"), patch.object(
+                server, "managed_android_executable", return_value=executable
+            ), patch.object(server, "run", run):
+                await server.start_managed_android(profile=profile, mode=mode)
+            self.assertEqual(run.await_args_list[0].args, (str(executable), "--start-managed-android", profile, mode))
+            self.assertEqual(run.await_args_list[1].args[-1],
+                             f"deviceloomai://android/setup?profile={profile}&mode={mode}")
+
+    async def test_invalid_mode_never_launches(self):
+        with patch.object(server.sys, "platform", "darwin"), patch.object(server, "run", AsyncMock()) as run:
+            with self.assertRaises(ValueError):
+                await server.start_managed_android(mode="--wipe-data")
+            run.assert_not_awaited()
+
     async def test_start_profiles_and_sdk_approval_use_the_same_device(self):
         executable = Path("/Test/DeviceLoomAI.app/Contents/MacOS/DeviceLoomAI")
         for profile, status in (("phone", "ready"), ("tablet", "approval_required"), ("fold", "ready")):

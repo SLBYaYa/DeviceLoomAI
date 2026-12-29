@@ -12,7 +12,20 @@ Android 的设备 ID 以 `android:` 开头，真机 iOS 的设备 ID 以 `iphone
 
 **内置 Android 16。** 在「启动设备 → Android 模拟器」中选择内置手机、Pixel Tablet 或 Pixel 9 Pro Fold。三台设备共享运行环境和系统镜像，分别保存应用和数据，可以同时在平铺视图中使用。再次选择已启动的机型会回到对应的设备卡片。已有匹配的官方运行组件会复用。首次需要下载时，在工作台确认 Android SDK 许可即可自动准备模拟器、调试工具和适配当前 Mac 的系统镜像。运行组件与模拟器数据保存在 `~/Library/Application Support/SimGrid/Android`。[Android SDK 许可](https://developer.android.com/studio/terms)
 
-调用 MCP 工具 `start_managed_android` 时，参数 `profile` 可选 `phone`（默认手机）、`tablet`（平板）和 `fold`（折叠屏）。首次需要下载时，先在工作台确认许可，等待启动后用相同参数再次调用。将返回的 `device` 传给 `claim_device`，再用 `set_fold_posture` 切换折叠屏的 `pose`，支持 `closed`、`half-open` 和 `open`。切换后重新截图，再按新屏幕坐标操作。
+调用 MCP 工具 `start_managed_android` 时，参数 `profile` 可选 `phone`（默认手机）、`tablet`（平板）和 `fold`（折叠屏）。首次需要下载时，先在工作台确认许可，等待启动后用相同参数再次调用。
+
+| `mode` | Android 内存 | 音频与摄像头 |
+| --- | --- | --- |
+| `low-memory`（默认） | 1.5 GB，降低渲染分辨率 | 关闭 |
+| `balanced` | 2 GB | 保留音频和模拟摄像头 |
+| `performance` | 4 GB | 保留音频和模拟摄像头 |
+| `minimal`（实验） | 目标 1.25 GB，仅用于轻量界面测试 | 关闭 |
+
+已运行的设备会原样复用。返回值中 `requested_mode` 是请求的模式，`mode` 是实际启动模式，`memory_mb` 是可读取到的 Android 内存配额。部分模拟器版本会提高配额，明确拒绝 1280 MB 时会以 1536 MB 重试。旧版设备的模式可能显示为 `unknown`。切换前请先关闭该模拟器，再用所需模式启动。应用和数据会保留。
+
+低内存和极省内存模式同时调整渲染分辨率和密度。自动化操作前请读当前屏幕尺寸，合屏和展开后重新读取。极省内存模式可能导致大型应用卡顿或被系统回收。需要原生像素截图、验证密度资源或多任务切换时，请使用 `balanced` 或 `performance`。
+
+将返回的 `device` 传给 `claim_device`，再用 `set_fold_posture` 切换折叠屏的 `pose`，支持 `closed`、`half-open` 和 `open`。切换后重新截图，再按新屏幕坐标操作。
 
 **Android 输入。** 主机安装 sim-use 时，第一次对已领取设备调用 `initialize_android_controls` 安装辅助功能桥，之后可按标签或 ID 点按、读取界面树及输入 Unicode 文本。仅安装 ADB 的主机通过 UIAutomator 获取 XML，支持按标签或资源 ID 点按及可打印 ASCII 输入。该模式使用 Android 自带的 `screenrecord` 录制 MP4。
 

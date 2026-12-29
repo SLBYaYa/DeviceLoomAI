@@ -479,10 +479,10 @@ def make_app(token, *, interface=None, control=False, preview_hub=None, claim_lo
                         return Response(status_code=413)
                     payload.extend(chunk)
                 async with previews.render_slots:
-                    issue = await session.frames.submit(json.loads(payload), guest, lambda: not unavailable())
+                    issue, number = await session.frames.submit(json.loads(payload), guest, lambda: not unavailable())
                 if guest:
                     previews.last_issue = issue
-                return JSONResponse({"saved": True}, status_code=201)
+                return JSONResponse({"saved": True, "issue_number": number}, status_code=201)
             if request.method == "POST" and path == "execute":
                 if session.host != "local":
                     raise ValueError("在工作流文件所在的主机执行测试")

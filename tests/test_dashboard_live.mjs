@@ -397,10 +397,11 @@ test('read-only guests annotate the frozen preview without sending input or acqu
     context.fetch = async (path,options) => {
         if (path !== '/api/annotations') return before(path,options);
         post = JSON.parse(options.body);
-        return {ok:true,json:async()=>({saved:true})};
+        return {ok:true,json:async()=>({saved:true,issue_number:42})};
     };
     await fields.issueEditor.onsubmit({preventDefault(){}});
     assert.deepEqual(post,{device:'test',frame:'shot.2',x:.25,y:.5,note:'列表超出屏幕'});
+    assert.match(fields.stageMessage.textContent, /^#42 /);
     assert.deepEqual(calls.map(c=>c.tool),['list_devices']);
     assert.equal(fields.issueEditor.hidden,true);
     fields.watch.onclick();

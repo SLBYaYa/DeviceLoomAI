@@ -36,7 +36,20 @@ iOS 模拟器的资源测量、服务精简、恢复和磁盘清理由单独安�
 
 「启动设备 → Android 模拟器」提供内置 Android 16 手机、Pixel Tablet 和 Pixel 9 Pro Fold。三种机型共用运行环境，应用和数据分别保存。工作台会复用本机兼容的 Android 组件，缺少时首次下载。启动或选择已运行的内置模拟器后，工作台会在全部设备的平铺视图里显示它。同一菜单中的「本地 AVD · avdslim」列出 Android SDK 里的其他 AVD。它会使用低内存参数冷启动并在开机后应用精简配置，继续使用设备的数据分区。「普通启动」沿用已有的设备设置。[avdslim 启动说明](https://github.com/kdbhalala/avdslim#12-start--launch-emulator-start-run-launch)
 
-运行中的 Android 模拟器也有「内存与服务」菜单。可以查看主机和模拟器内存、精简当前模拟器的后台组件，并恢复 avdslim 记录的设置。工作台保留动画、蓝牙、后台进程上限、同步、定位以及初始化设置。精简与恢复需要 avdslim 1.0.18 或更新版本。[avdslim](https://github.com/kdbhalala/avdslim) · [1.0.18 恢复行为修正](https://github.com/kdbhalala/avdslim/releases/tag/v1.0.18)
+内置机型均以无独立窗口（headless）方式运行。直接点击机型会使用**低内存模式（1536 MB）**。「极省内存 · 1.25 GB（实验）」只适合轻量界面测试。它请求的 1280 MB 低于 [Android 模拟器文档列出的最低值](https://developer.android.com/studio/run/emulator-commandline)，部分版本会自动上调配额。模拟器明确拒绝时，工作台会以 1536 MB 重试。运行中菜单显示这两档的实际配额，Mac 上的模拟器进程还会占用图形缓冲等额外内存。
+
+低内存和极省内存模式关闭音频、摄像头和开机动画，保留应用动画。工作台会同步降低屏幕分辨率和密度，让布局尺寸尽量接近原机型。
+
+| 机型 | 低内存 / 极省内存 | 均衡 / 完整性能 |
+| --- | --- | --- |
+| Android 16 手机 | 720 × 1600 | 1080 × 2400 |
+| Pixel Tablet | 1920 × 1200 | 2560 × 1600 |
+| Pixel 9 Pro Fold 内屏 | 1384 × 1434 | 2076 × 2152 |
+| Pixel 9 Pro Fold 外屏 | 720 × 1616 | 1080 × 2424 |
+
+极省内存模式下大型应用可能启动超时，切到后台的应用也可能更早被系统回收。需要原始分辨率、音视频测试或频繁切换应用时，先选「均衡 · 2 GB」或「完整性能 · 4 GB」，再选机型。切换前请先关闭对应模拟器，应用和数据会保留。
+
+运行中的 Android 模拟器也有「内存与服务」菜单。可以查看主机和模拟器内存、精简当前模拟器的后台组件，并恢复 avdslim 记录的设置。内置机型的启动模式不会自动停用后台组件，也不会恢复之前手动停用的服务。手动精简时保留动画、蓝牙、后台进程上限、同步、定位以及初始化设置。精简与恢复需要 avdslim 1.0.18 或更新版本。[avdslim](https://github.com/kdbhalala/avdslim) · [1.0.18 恢复行为修正](https://github.com/kdbhalala/avdslim/releases/tag/v1.0.18)
 
 ## 设备测试
 
@@ -181,6 +194,9 @@ AI 领取设备后可用 `list_network_requests`、`get_network_request` 和 `ex
 
 本机、共享访客和 Agent 提交的标注都从「待修复」开始。访客不能查看或修改问题清单。
 
+- **按编号找问题**。本机所有设备共用一套编号。旧单按创建时间从早到晚补号，新单依次递增，删除后不复用。点击列表里的 `#12` 可复制，在搜索框输入 `12` 或 `#12` 可精确查找，也可以同时筛选设备和状态。共享访客提交后会看到自己这条问题的编号。
+- **直接告诉 AI**。「读取 DeviceLoomAI 的 #12，看看截图」「把 #12 改成暂不处理」「把 #12 重新打开，改为待修复」。编号只在保存标注的这台 Mac 上有效，使用另一台主机时请先确认连接。
+- **暂不处理**。保留截图和进度，Agent 自动领取时会跳过。随时可以手动改回「待修复」，或明确指定编号让 Agent 继续处理。
 - **修改单条状态**。点击列表中这一行的状态，或单选后使用右侧的「状态」菜单。回归失败可退回「修复中」，已完成的问题也能重新打开。
 - **批量处理**。勾选截图旁的复选框，或用 ⌘ 点选、Shift 连选。顶部「全选」只选中当前筛选结果，再次点击可取消全选。多选后，右侧显示各状态的数量。点击顶部「修改状态」可统一更新进度，左侧的「全部状态」只用于筛选。
 - **删除问题**。点击「删除所选…」或在列表中按 Delete，核对数量后确认。问题及其截图会一起移到废纸篓。批量操作会跳过 Agent 已领取的问题。若弹出确认框后有新的领取或状态变更，工作台会停止本次操作并提示刷新。
@@ -189,7 +205,7 @@ AI 领取设备后可用 `list_network_requests`、`get_network_request` 和 `ex
 
 在已连接本机 DeviceLoomAI MCP 的项目里，可以直接交代测试范围和提单要求。
 
-> 测试个人主页的横竖屏和折叠适配。发现布局问题，先复现，停在出错画面，直接在 DeviceLoomAI 提单。写清复现步骤、预期和实际结果，最后给我问题 ID。这次只测试，不改代码。
+> 测试个人主页的横竖屏和折叠适配。发现布局问题，先复现，停在出错画面，直接在 DeviceLoomAI 提单。写清复现步骤、预期和实际结果，最后给我问题编号。这次只测试，不改代码。
 
 Agent 先用 `claim_device` 接管目标设备。发现问题后，在切换页面前调用 `create_issue_annotation`。工具会现场截图，按左上角为原点的比例坐标添加气泡。截图和说明保存在这台 Mac，提单前请避开敏感画面。测试结束后调用 `release_device`。单独运行测试或生成报告不会自动建单。
 
@@ -217,16 +233,20 @@ Agent 先用 `claim_device` 接管目标设备。发现问题后，在切换页�
 | 修复中 | `in_progress` | 开始修改，或回归未通过 |
 | 待回归 | `pending_regression` | 已修改，等待验证 |
 | 已完成 | `done` | 回归验证通过 |
+| 暂不处理 | `deferred` | 按用户要求搁置，跳过自动领取 |
 
 接入本机 DeviceLoomAI MCP 的客户端可以读取所有设备的问题，无需领取设备。升级后请重新连接 MCP 服务，让客户端加载新工具。
 
+工具返回的 `issue_number` 就是工作台显示的编号。`issue_id` 参数支持 `12`、`"12"`、`"#12"` 或原有 UUID，`issue_ids` 支持这些值组成的列表。批次 ID 仍使用领取时返回的 `batch_id`。
+
 | 工具 | 用途 |
 | --- | --- |
-| `create_issue_annotation` | 对已接管设备的当前画面截图并标注，返回问题 ID、是否新建、状态与领取情况。 |
+| `create_issue_annotation` | 对已接管设备的当前画面截图并标注，返回问题编号、UUID、是否新建、状态与领取情况。 |
 | `list_issue_annotations` | 读取问题说明、设备、坐标和状态，支持按设备、状态筛选和按 `offset` 翻页。 |
-| `get_issue_annotation` | 读取单条记录并返回内嵌标注 PNG。 |
-| `claim_issue_annotations` | 领取指定问题或最早的未完成、未领取问题，返回批次 ID、Markdown 和本机文档路径。 |
-| `update_issue_annotation_status` | 每次完成操作后用 `batch_id`、`issue_id` 和 `status` 回写这一条的实际进度。 |
+| `get_issue_annotation` | 按编号读取单条记录并返回内嵌标注 PNG，例如 `get_issue_annotation("#12")`。 |
+| `set_issue_annotation_status` | 用户明确要求时直接修改未领取的单，例如 `set_issue_annotation_status(12, "deferred")`。无法覆盖有效的领取。 |
+| `claim_issue_annotations` | 领取指定编号，或自动领取最早的可处理问题，返回批次 ID、编号、Markdown 和本机文档路径。 |
+| `update_issue_annotation_status` | 每次完成操作后用 `batch_id`、`issue_id` 和 `status` 回写实际进度。标为「暂不处理」时立即释放该单，其余单不受影响。 |
 | `complete_issue_annotations` | 只提交已通过回归的 ID。省略 ID 会将整批剩余问题标为已完成。 |
 | `release_issue_annotations` | 保留已回写的进度，交还尚未完成的问题并清理临时文件。 |
 

@@ -14,7 +14,7 @@ import Cocoa
             _ = try draft.save(note: "  ", device: "iphone:test", name: "QA", root: root)
             fatalError("Empty note was saved")
         } catch {}
-        let id = try draft.save(note: "按钮被截断", device: "iphone:test", name: "QA", root: root)
+        let id = try draft.save(note: "按钮被截断", device: "iphone:test", name: "QA", root: root).id
         let folder = root.appendingPathComponent(id)
         let metadata = try JSONSerialization.jsonObject(with: Data(contentsOf:
             folder.appendingPathComponent("issue.json"))) as! [String: Any]
@@ -148,6 +148,17 @@ import Cocoa
                   annotate.accessibilityLabel() == L("标注问题") else {
                 throw DeviceTools.failure("Annotation mode did not end for " + name)
             }
+            if save {
+                func hasReceipt(_ layer: CALayer) -> Bool {
+                    if let text = (layer as? CATextLayer)?.string as? String, text.contains(phone == nil ? "#1" : "#2") {
+                        return true
+                    }
+                    return layer.sublayers?.contains(where: hasReceipt) == true
+                }
+                guard let layer = tile.layer, hasReceipt(layer) else {
+                    throw DeviceTools.failure("Missing saved issue number on the device")
+                }
+            }
         }
         try await test("模拟器", save: true, size: CGSize(width: 290, height: 490),
                        corner: CGPoint(x: 0.92, y: 0.53), theme: .aqua)
@@ -204,7 +215,7 @@ import Cocoa
             $0.accessibilityLabel() == L("预览标注截图")
         }) else { throw DeviceTools.failure("The screenshot thumbnail has no preview action") }
         thumbnail.performClick(nil)
-        guard app.windows.contains(where: { $0.isVisible && $0.title == L("标注截图") }) else {
+        guard app.windows.contains(where: { $0.isVisible && $0.title.hasPrefix("#") && $0.title.hasSuffix(L("标注截图")) }) else {
             throw DeviceTools.failure("The thumbnail did not open the full-size preview")
         }
         print("Simulator and USB cards saved confirmed bubbles to one inbox; cancellation recorded nothing")

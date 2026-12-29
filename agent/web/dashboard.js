@@ -1080,10 +1080,11 @@ $("issueEditor").onsubmit = async event => {
   $("issueSave").textContent = uiText("提交中…");
   controls();
   try {
-    await api("annotations", "POST", {device:draft.device, frame:draft.frame, note, ...draft.point});
+    const result = await api("annotations", "POST", {device:draft.device, frame:draft.frame, note, ...draft.point});
     if (annotation !== draft) return;
     resumeAfterMark();
-    stageMessage(uiText("已同步到 DeviceLoomAI 问题清单"), "", 2400);
+    const number = result?.issue_number ? `#${result.issue_number} · ` : "";
+    stageMessage(number + uiText("已同步到 DeviceLoomAI 问题清单"), "", 4000);
   } catch (error) {
     if (annotation !== draft) return;
     draft.saving = false;

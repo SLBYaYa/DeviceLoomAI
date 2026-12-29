@@ -99,7 +99,11 @@ import Cocoa
         display(success ? title : L("切换失败"), pending: false)
     }
 
-    private func display(_ text: String, pending: Bool) {
+    func issueSaved(_ number: Int) {
+        display(L("已保存 #\(number)"), pending: false, duration: 2.5)
+    }
+
+    private func display(_ text: String, pending: Bool, duration: Double = 1.15) {
         dismissal?.cancel()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -115,6 +119,6 @@ import Cocoa
         }
         let hide = DispatchWorkItem { [weak self] in self?.badge.opacity = 0 }
         dismissal = hide
-        DispatchQueue.main.asyncAfter(deadline: .now() + (pending ? 12 : 1.15), execute: hide)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (pending ? 12 : duration), execute: hide)
     }
 }

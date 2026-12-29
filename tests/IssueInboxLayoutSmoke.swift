@@ -35,7 +35,7 @@ import AppKit
         var idsByNote: [String: String] = [:]
         for number in 1...3 {
             let note = "第 \(number) 条问题的说明"
-            idsByNote[note] = try issue.save(note: note, device: "simulator-test", name: "iPhone 测试")
+            idsByNote[note] = try issue.save(note: note, device: "simulator-test", name: "iPhone 测试").id
         }
 
         IssueInbox.shared.show()
@@ -66,6 +66,22 @@ import AppKit
         }
 
         try verifyList()
+        func column(_ id: String) -> Int { table.column(withIdentifier: .init(id)) }
+        guard column("number") >= 0,
+              let search = views(content).compactMap({ $0 as? NSSearchField }).first else {
+            throw failure("Missing permanent issue numbers or number search")
+        }
+        func searchFor(_ query: String) {
+            search.stringValue = query
+            search.sendAction(search.action, to: search.target)
+        }
+        searchFor("#2")
+        guard table.numberOfRows == 1,
+              let cell = table.view(atColumn: column("number"), row: 0, makeIfNecessary: true),
+              let number = cell.subviews.compactMap({ $0 as? NSButton }).first, number.title == "#2",
+              (table.view(atColumn: column("note"), row: 0, makeIfNecessary: true) as? NSTableCellView)?
+                .textField?.stringValue == "第 2 条问题的说明" else { throw failure("Incorrect issue number lookup") }
+        searchFor("")
         guard let deleteButton = views(content).compactMap({ $0 as? NSButton }).first(where: { $0.title == L("删除…") }),
               !deleteButton.isEnabled else { throw failure("Deletion must be disabled without a selection") }
         table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
@@ -81,18 +97,18 @@ import AppKit
         print("The issue list shows all three rows on opening and at minimum size; the selected screenshot fits.")
 
         guard deleteButton.isEnabled, content.bounds.contains(content.convert(deleteButton.bounds, from: deleteButton)),
-              let note = (table.view(atColumn: 4, row: 0, makeIfNecessary: true) as? NSTableCellView)?.textField?.stringValue,
+              let note = (table.view(atColumn: column("note"), row: 0, makeIfNecessary: true) as? NSTableCellView)?.textField?.stringValue,
               let selectedID = idsByNote[note] else { throw failure("The selected issue has no visible delete action") }
         let selectedFolder = IssueAnnotation.root.appendingPathComponent(selectedID).path
         let pickers = views(content).compactMap { $0 as? NSPopUpButton }
-        let titles = [L("待修复"), L("已复现"), L("修复中"), L("待回归"), L("已完成")]
+        let titles = [L("待修复"), L("已复现"), L("修复中"), L("待回归"), L("已完成"), L("暂不处理")]
         guard let filter = pickers.first(where: { $0.itemTitles == [L("全部状态")] + titles }),
               let editor = pickers.first(where: { $0.identifier?.rawValue == "issueDetailStatus" && $0.itemTitles == titles }),
               editor.title == titles[0], editor.isEnabled else {
-            throw failure("The five issue stages must be available for editing and filtering")
+            throw failure("All six issue statuses must be available for editing and filtering")
         }
         let stateFile = IssueAnnotation.root.appendingPathComponent("state.json")
-        for (index, key) in ["pending", "reproduced", "in_progress", "pending_regression", "done"].enumerated().dropFirst() {
+        for (index, key) in ["pending", "reproduced", "in_progress", "pending_regression", "done", "deferred"].enumerated().dropFirst() {
             editor.selectItem(at: index)
             editor.sendAction(editor.action, to: editor.target)
             for _ in 0..<80 where !editor.isEnabled { try await Task.sleep(for: .milliseconds(30)) }
@@ -107,7 +123,7 @@ import AppKit
             filter.selectItem(at: 0)
             filter.sendAction(filter.action, to: filter.target)
         }
-        print("All five issue stages can be selected, saved and filtered.")
+        print("All six issue statuses can be selected, saved and filtered.")
         // Have a separate agent process read the desktop edit and update the same record.
         func agent(_ action: String, id: String? = nil) throws {
             let process = Process()
@@ -122,8 +138,10 @@ import AppKit
             key = sys.argv[2]
             if sys.argv[3] == 'claim':
                 assert issues.get(key)[0]['status'] == 'pending'
-                batch = issues.claim([key])
-                issues.update_status(batch['batch_id'], key, 'pending_regression')
+                number = issues.get(key)[0]['issue_number']
+                assert issues.get(f'#{number}')[0]['id'] == key
+                batch = issues.claim([number])
+                issues.update_status(batch['batch_id'], f'#{number}', 'pending_regression')
             elif sys.argv[3] == 'reserve':
                 issues.claim([key])
             else:
@@ -167,7 +185,7 @@ import AppKit
         print("Cancelling leaves the issue intact. Confirming moves only the selected issue to Trash.")
 
         let agentID = try issue.save(note: "Button clipped", device: "android:emulator-5554",
-                                     name: "Fold", source: "agent")
+                                     name: "Fold", source: "agent").id
         let file = IssueAnnotation.root.appendingPathComponent(agentID).appendingPathComponent("issue.json")
         var report = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
         report["app"] = "org.example.demo"
@@ -178,7 +196,7 @@ import AppKit
         IssueInbox.shared.refreshIfVisible()
         for _ in 0..<90 where table.numberOfRows != 3 { try await Task.sleep(for: .milliseconds(40)) }
         guard let row = (0..<table.numberOfRows).first(where: {
-            (table.view(atColumn: 1, row: $0, makeIfNecessary: true) as? NSTableCellView)?
+            (table.view(atColumn: column("name"), row: $0, makeIfNecessary: true) as? NSTableCellView)?
                 .textField?.stringValue == "AI · Fold"
         }) else { throw failure("Missing Agent source in issue list") }
         let beforeSelection = content.bounds.size
@@ -187,7 +205,7 @@ import AppKit
         content.layoutSubtreeIfNeeded()
         guard content.bounds.size == beforeSelection else { throw failure("Long reports must not resize the window") }
         guard let text = views(content).compactMap({ $0 as? NSTextView }).first(where: {
-            $0.string.contains("Button clipped") && $0.string.contains("org.example.demo") &&
+            $0.string.contains("#4") && $0.string.contains("Button clipped") && $0.string.contains("org.example.demo") &&
             $0.string.contains("Unfold the device") && $0.string.contains("Save stays visible") &&
             $0.string.contains("Save disappears")
         }), text.isSelectable, !text.isEditable, text.enclosingScrollView?.hasVerticalScroller == true,
@@ -217,7 +235,7 @@ import AppKit
         try checkbox(others[0]).performClick(nil)
         try checkbox(others[1]).performClick(nil)
         guard table.selectedRowIndexes == IndexSet(others), all.state == .mixed, trash.isEnabled,
-              let cell = table.view(atColumn: 3, row: row, makeIfNecessary: true),
+              let cell = table.view(atColumn: column("state"), row: row, makeIfNecessary: true),
               let inline = views(cell).compactMap({ $0 as? NSPopUpButton }).first else {
             throw failure("Checkbox selection or inline status is missing")
         }

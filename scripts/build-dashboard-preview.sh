@@ -15,8 +15,8 @@ for unit in Shim TouchChannel AndroidVideo; do
     xcrun --sdk macosx clang -target "$target" -O2 "$flags" -c "src/$unit.m" -o "$tmp/$unit.o"
 done
 xcrun --sdk macosx swiftc -target "$target" -parse-as-library -O -import-objc-header src/TouchChannel.h \
-    src/dashboard/Preview.swift src/IssueAnnotation.swift src/SimulatorFramebuffer.swift src/DeviceTools.swift src/AppLanguage.swift \
-    src/AndroidFramedPreview.swift src/AndroidTouchStream.swift "$tmp"/*.o -o "$tmp/preview" \
+    src/dashboard/Preview.swift src/IssueAnnotation.swift src/SimulatorFramebuffer.swift src/SimulatorPanel.swift src/DeviceTools.swift src/AppLanguage.swift \
+    src/AndroidFramedPreview.swift src/AndroidTouchStream.swift src/WiredIPhone.swift "$tmp"/*.o -o "$tmp/preview" \
     -framework Cocoa -framework IOSurface -framework VideoToolbox -framework CoreMedia -framework CoreVideo
 mv -f "$tmp/panels" "$out/panels"
 mv -f "$tmp/preview" "$out/preview"

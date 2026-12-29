@@ -159,7 +159,7 @@ async function showIssueLink(row) {
         if (!view.isConnected || byId('workspace-title').textContent !== uiText('关联到问题标注')) return;
         if (!issues.length) add(view, 'p', uiText('这台设备还没有问题标注。'), 'empty');
         for (const issue of issues) {
-            dialogAction(view, issue.note, async () => {
+            dialogAction(view, issue.issue_number ? `#${issue.issue_number} · ${issue.note}` : issue.note, async () => {
                 await workspaceRequest('linkIssue', {id: row.id, issue: issue.id});
                 status.textContent = uiText('已关联。以后领取此问题时会附带此请求。');
             }, status);

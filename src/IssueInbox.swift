@@ -32,7 +32,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     static let shared = IssueInbox()
 
     private enum Status: String, Decodable, CaseIterable {
-        case pending, reproduced, inProgress = "in_progress", pendingRegression = "pending_regression", done
+        case pending, reproduced, inProgress = "in_progress", pendingRegression = "pending_regression", done, deferred
 
         var title: String {
             switch self {
@@ -41,6 +41,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             case .inProgress: return L("修复中")
             case .pendingRegression: return L("待回归")
             case .done: return L("已完成")
+            case .deferred: return L("暂不处理")
             }
         }
 
@@ -51,6 +52,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             case .inProgress: return .systemBlue
             case .pendingRegression: return .systemPurple
             case .done: return .systemGreen
+            case .deferred: return .systemGray
             }
         }
 
@@ -66,6 +68,8 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let source: String?
         let app, expected, actual: String?
         let steps: [String]?
+        var number: Int?
+        var reference: String { number.map { "#\($0)" } ?? "" }
         var status: Status { state ?? .pending }
         var state: Status?
         var claimed: Bool?
@@ -130,6 +134,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                                   backing: .buffered, defer: false)
     private let device = NSPopUpButton()
     private let status = NSPopUpButton()
+    private let search = NSSearchField()
     private let progressPicker = NSPopUpButton()
     private let progressLabel = NSTextField(labelWithString: L("状态"))
     private let table = IssueTable()
@@ -225,7 +230,16 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         }
         count.textColor = .secondaryLabelColor
         count.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        let controls = NSStackView(views: [device, status, NSView(), count, selectAll, batchStatus, batchDelete])
+        count.setContentCompressionResistancePriority(.init(240), for: .horizontal)
+        count.lineBreakMode = .byTruncatingTail
+        search.placeholderString = L("编号")
+        search.setAccessibilityLabel(L("按编号搜索"))
+        search.toolTip = L("输入编号，如 #12 或 12")
+        search.sendsSearchStringImmediately = true
+        search.target = self
+        search.action = #selector(applyFilters)
+        search.widthAnchor.constraint(equalToConstant: 96).isActive = true
+        let controls = NSStackView(views: [device, status, search, NSView(), count, selectAll, batchStatus, batchDelete])
         controls.spacing = 8
         controls.detachesHiddenViews = false
         let scroll = NSScrollView()
@@ -242,13 +256,14 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         table.onDelete = { [weak self] in self?.confirmDeletion() }
         table.usesAlternatingRowBackgroundColors = true
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        for (id, title, width) in [("image", L("截图"), 76.0), ("name", L("设备"), 106.0),
+        for (id, title, width) in [("image", L("截图"), 76.0), ("number", L("编号"), 64.0), ("name", L("设备"), 106.0),
                                    ("time", L("时间"), 114.0), ("state", L("状态"), 114.0),
                                    ("note", L("问题说明"), 150.0)] {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
             column.title = title
             column.width = width
             if id == "image" { column.minWidth = 74 }
+            if id == "number" { column.minWidth = 56 }
             if id == "state" { column.minWidth = 110 }
             if id == "note" { column.minWidth = 76 }
             table.addTableColumn(column)
@@ -345,8 +360,9 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     private func fitColumns() {
         guard let width = table.enclosingScrollView?.contentSize.width, width > 0 else { return }
-        let compact = width < 510
+        let compact = width < 550
         batchDelete.title = compact ? L("删除…") : L("删除所选…")
+        table.tableColumn(withIdentifier: .init("time"))?.isHidden = compact
         table.tableColumn(withIdentifier: .init("name"))?.width = compact ? 72 : min(168, width * 0.21)
         table.tableColumn(withIdentifier: .init("time"))?.width = compact ? 76 : 88
         table.sizeLastColumnToFit()
@@ -365,6 +381,9 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil,
                          options: .skipsHiddenFiles)) ?? []
             let decoder = JSONDecoder()
+            let numbers = folders.isEmpty ? [:] : (try? IssueAnnotation.withStateLock {
+                try IssueAnnotation.numbersLocked(folders: folders)
+            }) ?? [:]
             let state = try? State()
             let now = Date().timeIntervalSince1970
             let issues = folders.compactMap { folder -> Issue? in
@@ -374,10 +393,11 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
                       var issue = try? decoder.decode(Issue.self, from: data), issue.id == id,
                       FileManager.default.fileExists(atPath: issue.screenshot.path) else { return nil }
                 let progress = state?.progress(id, now: now)
+                issue.number = numbers[id]
                 issue.state = progress?.status
                 issue.claimed = progress?.claimed
                 return issue
-            }.sorted { ($0.created_at, $0.id) > ($1.created_at, $1.id) }
+            }.sorted { ($0.created_at, $0.number ?? 0) > ($1.created_at, $1.number ?? 0) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.loading = false
@@ -411,9 +431,14 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let selected = Set(selection.map(\.id))
         let target = device.selectedItem?.representedObject as? String
         let state = status.selectedItem?.representedObject as? String
+        let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let number = Int(query.hasPrefix("#") ? String(query.dropFirst()) : query)
         reloading = true
         table.deselectAll(nil)
-        visible = rows.filter { (target == nil || $0.device == target) && (state == nil || $0.status.rawValue == state) }
+        visible = rows.filter {
+            (target == nil || $0.device == target) && (state == nil || $0.status.rawValue == state) &&
+                (query.isEmpty || (number != nil && $0.number == number))
+        }
         table.reloadData()
         let indexes = IndexSet(visible.indices.filter { selected.contains(visible[$0].id) })
         table.selectRowIndexes(indexes, byExtendingSelection: false)
@@ -445,9 +470,37 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     func numberOfRows(in tableView: NSTableView) -> Int { visible.count }
 
+    @objc private func copyNumber(_ sender: NSButton) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(sender.title, forType: .string)
+        sender.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: L("已复制"))
+        sender.imagePosition = .imageOnly
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak sender] in
+            sender?.imagePosition = .noImage
+        }
+    }
+
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row index: Int) -> NSView? {
         let issue = visible[index]
         let cell = NSTableCellView()
+        if column?.identifier.rawValue == "number" {
+            let button = NSButton(title: issue.number == nil ? "—" : issue.reference, target: self, action: #selector(copyNumber(_:)))
+            button.isEnabled = issue.number != nil
+            button.isBordered = false
+            button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+            button.alignment = .left
+            button.toolTip = L("点击复制问题编号") + " " + issue.reference
+            button.setAccessibilityLabel(button.toolTip)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(button)
+            NSLayoutConstraint.activate([
+                button.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+                button.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
+                button.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            ])
+            return cell
+        }
         if column?.identifier.rawValue == "image" {
             let checkbox = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggleRow(_:)))
             checkbox.identifier = .init("issueCheckbox")
@@ -526,7 +579,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             text.usesSingleLineMode = false
         }
         text.lineBreakMode = .byTruncatingTail
-        text.toolTip = value
+        text.toolTip = column?.identifier.rawValue == "name" ? value + "\n" + issue.created_at : value
         text.translatesAutoresizingMaskIntoConstraints = false
         cell.textField = text
         cell.addSubview(text)
@@ -554,7 +607,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 
     private func showReport(_ issue: Issue?) {
-        let title = issue?.note ?? (rows.isEmpty ? L("暂无问题标注") : L("选择一条问题查看截图"))
+        let title = issue.map { "\($0.reference)  \($0.note)" } ?? (rows.isEmpty ? L("暂无问题标注") : L("选择一条问题查看截图"))
         let text = NSMutableAttributedString(string: title, attributes: [
             .font: NSFont.systemFont(ofSize: 13, weight: issue?.source == "agent" ? .semibold : .regular),
             .foregroundColor: NSColor.labelColor
@@ -698,7 +751,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let alert = NSAlert()
         if selected.count == 1 {
             alert.messageText = L("删除这条问题？")
-            alert.informativeText = L("\(first.name)\n\(first.note)\n\n问题和截图将移到废纸篓。")
+            alert.informativeText = first.reference + "  " + L("\(first.name)\n\(first.note)\n\n问题和截图将移到废纸篓。")
         } else {
             alert.messageText = L("删除选中的 \(targets.count) 条问题？")
             alert.informativeText = L("所选问题及其截图将移到废纸篓。")
@@ -748,6 +801,7 @@ final class IssueInbox: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         guard let image = detail.image else { return }
         previewedIssueID = visible[row].id
+        previewWindow.title = visible[row].reference + "  " + L("标注截图")
         largeImage.image = image
         if !previewWindow.isVisible {
             let screen = window.screen?.visibleFrame ?? window.frame

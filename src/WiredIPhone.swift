@@ -1,3 +1,4 @@
+import CoreImage
 import Foundation
 import ImageIO
 import IOKit
@@ -71,10 +72,24 @@ struct WiredIPhone: Equatable {
 
     var isAttachedViaUSB: Bool { Self.attachedUSBSerials().contains(Self.serialKey(udid)) }
 
-    func screenshot() throws -> Data {
+    static func captureBusy(_ error: Error) -> Bool {
+        let message = error.localizedDescription
+        return message.contains("CoreDeviceError") && message.contains("25003")
+    }
+
+    private func rawScreenshot() throws -> Data {
         let data = try Self.withDeviceOutput("screen.png") { output in
-            _ = try DeviceTools.run("xcrun", ["devicectl", "device", "capture", "screenshot",
-                                              "--device", udid, "--destination", output.path, "--timeout", "5"])
+            // CoreDevice allows only one outstanding capture per device. The
+            // preview and the dashboard can ask for a still at the same time.
+            for attempt in 0...2 {
+                do {
+                    _ = try DeviceTools.run("xcrun", ["devicectl", "device", "capture", "screenshot",
+                                                      "--device", udid, "--destination", output.path, "--timeout", "5"])
+                    return
+                } catch where attempt < 2 && Self.captureBusy(error) {
+                    Thread.sleep(forTimeInterval: attempt == 0 ? 0.12 : 0.25)
+                }
+            }
         }
         guard data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) else {
             throw DeviceTools.failure(L("真机未返回 PNG 截图。"))
@@ -83,7 +98,6 @@ struct WiredIPhone: Equatable {
     }
 
     // ImageIO and video attachments use EXIF orientation, not degrees.
-    // Untagged USB frames are already in presentation order.
     static func displayTurns(_ orientation: NSNumber?) -> Int {
         switch orientation?.intValue {
         case 6: return 1
@@ -93,14 +107,58 @@ struct WiredIPhone: Equatable {
         }
     }
 
-    func capture() throws -> (image: CGImage, turns: Int) {
-        let data = try screenshot()
+    // CoreDevice screenshots can use the panel's portrait pixel order even
+    // when AVFoundation delivers landscape video from the same device.
+    private func screenshotTurns() -> Int? {
+        let data = try? Self.withDeviceOutput("orientation.json") { output in
+            _ = try DeviceTools.run("xcrun", ["devicectl", "device", "orientation", "get",
+                "--device", udid, "--timeout", "5", "--json-output", output.path], timeout: 1)
+        }
+        guard let data,
+              let output = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = output["result"] as? [String: Any] else { return nil }
+        // The physical turn is the inverse of the correction applied to the pixels.
+        for key in ["deviceOrientation", "deviceOrientationNonFlat"] {
+            switch result[key] as? String {
+            case "portrait": return 0
+            case "landscapeLeft": return 3
+            case "portraitUpsideDown": return 2
+            case "landscapeRight": return 1
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    private func decodeScreen(_ data: Data, previousTurns: Int) throws -> (image: CGImage, turns: Int) {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw DeviceTools.failure(L("无法读取真机屏幕。"))
         }
         let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-        return (image, Self.displayTurns(metadata?[kCGImagePropertyOrientation] as? NSNumber))
+        let tag = metadata?[kCGImagePropertyOrientation] as? NSNumber
+        let turns = tag == nil && image.width < image.height
+            ? (screenshotTurns() ?? previousTurns) : Self.displayTurns(tag)
+        return (image, turns)
+    }
+
+    func capture(previousTurns: Int = 0) throws -> (image: CGImage, turns: Int) {
+        try decodeScreen(rawScreenshot(), previousTurns: previousTurns)
+    }
+
+    func screenshot() throws -> Data {
+        try orientScreenshot(rawScreenshot())
+    }
+
+    func orientScreenshot(_ data: Data) throws -> Data {
+        let frame = try decodeScreen(data, previousTurns: 0)
+        guard frame.turns != 0 else { return data }
+        let image = CIImage(cgImage: frame.image).oriented(forExifOrientation: [1, 6, 3, 8][frame.turns])
+        guard let png = CIContext().pngRepresentation(of: image, format: .RGBA8,
+                colorSpace: frame.image.colorSpace ?? CGColorSpaceCreateDeviceRGB()) else {
+            throw DeviceTools.failure(L("无法读取真机屏幕。"))
+        }
+        return png
     }
 
     private static func withDeviceOutput(_ name: String, _ command: (URL) throws -> Void) throws -> Data {

@@ -33,6 +33,74 @@ import ImageIO
         }
     }
 
+    @MainActor static func checkScreenshotOrientation(_ phone: WiredIPhone, in directory: URL) async throws {
+        let frame = directory.appendingPathComponent("frame.png")
+        let original = try Data(contentsOf: frame)
+        defer { try? original.write(to: frame) }
+        let orientation = directory.appendingPathComponent("orientation.json")
+        func setOrientation(_ value: String, nonFlat: String = "unknown") throws {
+            try JSONSerialization.data(withJSONObject: ["result": [
+                "deviceOrientation": value, "deviceOrientationNonFlat": nonFlat
+            ]]).write(to: orientation)
+        }
+        func makeFrame(width: Int, height: Int, tag: Int? = nil) throws {
+            let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            bitmap.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+            bitmap.fill(CGRect(x: 0, y: 0, width: width, height: height / 2))
+            bitmap.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+            bitmap.fill(CGRect(x: 0, y: height / 2, width: width, height: height / 2))
+            let destination = CGImageDestinationCreateWithURL(frame as CFURL, "public.png" as CFString, 1, nil)!
+            let properties = tag.map { [kCGImagePropertyOrientation: $0] as CFDictionary }
+            CGImageDestinationAddImage(destination, bitmap.makeImage()!, properties)
+            guard CGImageDestinationFinalize(destination) else { throw DeviceTools.failure("Cannot write USB fixture") }
+        }
+        try makeFrame(width: 8, height: 16)
+        try Data().write(to: directory.appendingPathComponent("busy"))
+        for (name, turns) in [("landscapeLeft", 3), ("landscapeRight", 1), ("portraitUpsideDown", 2), ("portrait", 0)] {
+            try setOrientation(name)
+            guard try phone.capture().turns == turns else { throw DeviceTools.failure("Wrong USB rotation for \(name)") }
+        }
+        try setOrientation("faceUp", nonFlat: "landscapeLeft")
+        guard try phone.capture().turns == 3,
+              let saved = NSBitmapImageRep(data: try phone.screenshot()), saved.pixelsWide == 16, saved.pixelsHigh == 8,
+              saved.colorAt(x: 1, y: 1)!.redComponent > 0.9, saved.colorAt(x: 14, y: 1)!.blueComponent > 0.9 else {
+            throw DeviceTools.failure("Landscape USB export must place the original top edge on the left")
+        }
+        try makeFrame(width: 12, height: 16)
+        let tile = SimTile(device: nil, name: phone.name, udid: phone.udid, index: 1, wiredIPhone: phone)
+        tile.frame = NSRect(x: 0, y: 0, width: 900, height: 720)
+        tile.tick()
+        try await wait { tile.displayedScreenContents != nil }
+        tile.layoutSubtreeIfNeeded()
+        guard tile.labTurns == 3, tile.bezel.quarterTurns == 3, tile.cardPreview.span == 2,
+              tile.displayView.bounds.width > tile.displayView.bounds.height else {
+            throw DeviceTools.failure("The iPad case and screen must both be landscape")
+        }
+        tile.togglePreviewRotation()
+        guard !tile.isDeviceLandscape else { throw DeviceTools.failure("USB manual offset was ignored") }
+        tile.showDeviceOrientation(turns: 0)
+        guard tile.isDeviceLandscape else { throw DeviceTools.failure("Follow device did not restore landscape") }
+        try setOrientation("portrait")
+        tile.tick()
+        try await wait { tile.labTurns == 0 }
+        tile.layoutSubtreeIfNeeded()
+        guard tile.displayView.bounds.width < tile.displayView.bounds.height else {
+            throw DeviceTools.failure("Returning to portrait must resize the same raw panel")
+        }
+        tile.pausePreviews(now: ProcessInfo.processInfo.systemUptime, immediately: true)
+        try setOrientation("landscapeLeft")
+        try makeFrame(width: 16, height: 8)
+        guard try phone.capture().turns == 0 else { throw DeviceTools.failure("Wide USB frame was rotated twice") }
+        try makeFrame(width: 8, height: 16, tag: 6)
+        guard try phone.capture().turns == 1 else { throw DeviceTools.failure("Explicit PNG orientation must win") }
+        try makeFrame(width: 8, height: 16)
+        try Data("invalid".utf8).write(to: orientation)
+        guard try phone.capture().turns == 0, try phone.capture(previousTurns: 3).turns == 3 else {
+            throw DeviceTools.failure("Unreadable orientation must retain the last known USB rotation")
+        }
+    }
+
     @MainActor static func main() async throws {
         try checkFrameOrientation()
         let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -67,6 +135,7 @@ import ImageIO
         }
 
         _ = NSApplication.shared
+        try await checkScreenshotOrientation(phone, in: directory)
         guard SGLoadFrameworks() else { throw DeviceTools.failure("Could not load CoreSimulator") }
         let workspace = Workspace(frame: NSRect(x: 0, y: 0, width: 1000, height: 800), preferences: preferences)
         let window = NSWindow(contentRect: workspace.bounds, styleMask: [.titled], backing: .buffered, defer: false)

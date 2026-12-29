@@ -19,6 +19,15 @@ cat >"$scratch/xcrun" <<'SH'
 if [ "$1" != devicectl ]; then exec /usr/bin/xcrun "$@"; fi
 printf '%s\n' "$*" >> "$WIRED_QA_ROOT/calls"
 shift
+if [[ "$1 $2 $3" == "device orientation get" ]]; then
+    [[ "$4" == --device && "$5" == 00008110-001C24580280401E ]] || exit 1
+    exec cp "$WIRED_QA_ROOT/orientation.json" "${!#}"
+fi
+if [[ "$1 $2 $3" == "device capture screenshot" && -f "$WIRED_QA_ROOT/busy" ]]; then
+    mv "$WIRED_QA_ROOT/busy" "$WIRED_QA_ROOT/retried"
+    echo "A screenshot capture is already in progress. (com.apple.dt.CoreDeviceError error 25003 (0x61AB))" >&2
+    exit 1
+fi
 source_file=
 destination=
 while [ "$#" -gt 0 ]; do
